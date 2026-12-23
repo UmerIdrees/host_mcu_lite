@@ -137,7 +137,7 @@ hml_status hml_accel_backend_describe(void *impl, char *buf, size_t cap) {
   if (buf == NULL || cap == 0) return HML_ERR_ARG;
 
   struct ibv_impl *st = (struct ibv_impl *)impl;
-  char tmp[HML_ACCEL_BACKEND_MAX];
+  char tmp[64];
   if (st == NULL) {
     (void)snprintf(tmp, sizeof(tmp), "cpu");
   } else {

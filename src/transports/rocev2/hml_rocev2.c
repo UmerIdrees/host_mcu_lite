@@ -1,96 +1,33 @@
 /*
- * M3 / T1a -- socket-crafted RoCEv2 "UC RDMA WRITE" transmitter, modelled on the
- * NVIDIA HSB Emulator RoCEv2Transmitter: no libibverbs, no ConnectX, just a UDP
- * socket carrying a hand-rolled IP/UDP/BTH/RETH/ICRC datagram.
+ * M3 / T1a -- IBTA Annex A17 wire-compliant RoCEv2 (UC/RC RDMA WRITE ONLY &
+ * RDMA WRITE ONLY WITH IMMEDIATE) packetizer.
  *
- * ---------------------------------------------------------------------------
- * EXACT WIRE LAYOUT. "off" is the absolute byte offset from the first byte of
- * the datagram, "sz" the field size in bytes. Total = 60 + payload_len.
- * ---------------------------------------------------------------------------
- *   off sz  field                       encoding
- *   --- --  --------------------------  ---------------------------------------
- *    0   1  ver/IHL                     0x45 = IPv4, IHL 5 (no options)
- *    1   1  DSCP/ECN                    0x00
- *    2   2  IP total length             BE = 60 + payload_len
- *    4   2  identification              BE, +1 per emitted datagram
- *    6   2  flags / fragment offset     0x4000 = "don't fragment"
- *    8   1  time to live                dest->hop_limit (0 => 64)
- *    9   1  protocol                    17 (UDP)
- *   10   2  IP header checksum          ones-complement 16-bit, mandatory
- *   12   4  source IPv4                 BE, see note (1)
- *   16   4  destination IPv4            BE = dest->ipv4
- *   20   2  UDP source port             BE, mirrors the destination port (2)
- *   22   2  UDP destination port        BE, dest->udp_port (4791 in production)
- *   24   2  UDP length                  BE = 40 + payload_len
- *   26   2  UDP checksum                0 -- see note (3)
- *   28  12  BTH                         see below
- *   40  16  RETH                        see below
- *   56   n  RDMA write payload
- * 56+n   4  ICRC                        LITTLE-endian, see note (4)
+ * Produces genuine IBTA Volume 1 + Annex A17 IPv4 RoCEv2 packets with:
+ *   - Standard 12-byte IBTA BTH (OpCode, SE/M/PadCnt/TVer, P_Key, Resv8a,
+ *     24-bit DestQP, AckReq/Resv7, 24-bit PSN)
+ *   - Standard 16-byte IBTA RETH (64-bit VA, 32-bit R_Key, 32-bit DMALen)
+ *   - Optional 4-byte IBTA ImmDt (for opcodes 0x2B UC / 0x0B RC)
+ *   - Mandatory 4-byte payload alignment zero-padding (PadCnt in BTH[1][5:4])
+ *   - Spec-exact IBTA Annex A17 Invariant CRC (ICRC):
+ *       8x 0xFF LRH placeholder (precomputed seed 0xDEBB20E3)
+ *       + IPv4 header with ToS=0xFF, TTL=0xFF, Checksum=0xFFFF
+ *       + UDP  header with Checksum=0xFFFF
+ *       + BTH  header with byte[4]=0xFF
+ *       + RETH + [ImmDt] + payload + zero pad
+ *     stored little-endian as the final 4 bytes (bit-identical to Linux
+ *     drivers/infiniband/sw/rxe/rxe_icrc.c and Mellanox/NVIDIA ConnectX NICs).
  *
- * BTH (12 bytes; offsets are relative to off 28):
- *    0   1   OpCode = 0x2A                transport-service UC (0b001) << 5
- *                                        | RDMA opcode 0x0A  -> 0x20 | 0x0A
- *    1   1   Flags = 0x00                 RDMA Write: SE=0, DNC=0, Fenced=0
- *    2   1   Reserved = 0x00
- *    3   3   PSN (24-bit, big-endian)     low 24 bits of psn
- *    6   2   AETH = 0x0000                SYN-ACK, no syndrome
- *    8   4   Reserved = 0
- *
- * RETH (16 bytes; offsets are relative to off 40):
- *    0   8   Virtual Address              BE u64 = dest->remote_addr + frame off
- *    8   4   Remote Key (rkey)            BE u32 = dest->rkey
- *   12   4   Remote Segment Length        BE u32 = payload_len (D bit = 0)
- *
- * notes
- * (1) Source IP: 127.0.0.1 when the destination is loopback, else 0.0.0.0. The
- *     frozen hml_sock interface is an ordinary SOCK_DGRAM socket, so on the wire
- *     the kernel supplies its own outer IPv4/UDP header and our whole buffer
- *     (including the IP/UDP bytes below) rides as the UDP payload; the receiver
- *     therefore sees this exact buffer back from hml_sock_recv() and the demux
- *     strips the 20/8-byte IP/UDP prefix of it. The crafted IP header is
- *     byte-exact and is what the golden-vector tests assert, and it is exactly
- *     what a raw-socket / IP_HDRINCL sender would put on the wire.
- * (2) Real RoCE NICs use 4791 on both source and destination; mirrored here.
- * (3) A zero UDP checksum is legal for IPv4 (RFC 768) and saves a pseudo-header
- *     implementation. IPv4 over Ethernet actually has a usable checksum, but on
- *     a link-layer CRC'd fabric the ICRC below is the real integrity mechanism,
- *     and Linux fills the UDP checksum in for us on send anyway.
- * (4) ICRC = CRC-32/IEEE over the BTH through the end of the payload: coverage
- *     EXCLUDES the IP and UDP headers and the ICRC field itself, which is the
- *     RoCEv2 rule. The 32-bit value is transmitted LITTLE-ENDIAN (InfiniBand
- *     puts the CRC on the wire least-significant byte first) while every other
- *     multi-byte field here is big-endian. The value is bit-identical to
- *     hml_crc32_ieee(); it is produced by the table-driven twin below because
- *     the frozen bitwise loop costs ~100 us per KiB, which is far too slow for a
- *     1.5 KiB-per-packet data path. tests/m3/test_roce_hdr.c pins the two
- *     against each other.
- *
- * ---------------------------------------------------------------------------
- * EOF / frame-completion design
- * ---------------------------------------------------------------------------
- * There is no trailer and no implicit length, so the receiver cannot know that a
- * frame is complete. T1a therefore adds a *meta slot*: one dedicated 20-byte
- * RDMA WRITE to VA = dest->remote_addr + dest->frame_size, i.e. immediately past
- * the data window. The slot address is derived purely from the control-plane
- * hml_dest_cfg, so the host demux recognises it with zero out-of-band state and
- * with no extra control message. Exactly one metadata packet per frame is
- * emitted: on the HML_FLAG_END data fragment, and flush() is only a safety net
- * for a stream that sets END without a trailing data fragment.
- *
- * Meta payload (LITTLE-endian, host-local RDMA memory):
- *   [0]  u32 magic       = HML_MAGIC_FRAME
- *   [4]  u16 stream_id
- *   [6]  u16 flags       = HML_FLAG_* of the last fragment
- *   [8]  u32 frame_seq
- *   [12] u32 frame_bytes
- *   [16] u32 frame_crc32 = CRC-32/IEEE over the assembled frame payload
- * (4+2+2+4+4+4 = 20 bytes; the "16-byte" figure in the M3 notes was a miscount,
- * the explicit field list is authoritative.)
- *
- * PRIVILEGED PORT: production uses UDP 4791 (HML_ROCE_PORT), which is below 1024
- * and therefore needs root or CAP_NET_BIND_SERVICE. dest->udp_port makes it fully
- * configurable; every test in tests/m3 uses 14791.
+ * Three wire transmission modes (all share the exact same packet builder):
+ *   1. HML_ROCE_WIRE_ENCAP_UDP (default): sends the complete IPv4+UDP+IBTA
+ *      packet through portable hml_sock_send() to host/roce_demux (zero root,
+ *      verifies the full Annex A17 ICRC over loopback).
+ *   2. HML_ROCE_WIRE_UDP_PAYLOAD: sends only [BTH..ICRC] as the UDP payload on
+ *      a standard UDP socket to dst_ip:4791 (on POSIX/Linux, sets
+ *      IP_PMTUDISC_DO so the kernel emits ip_id=0, DF=1 matching the ICRC with
+ *      no root privileges; directly accepted by Linux rdma_rxe and ConnectX).
+ *   3. HML_ROCE_WIRE_RAW_IP: transmits the exact [IPv4|UDP|BTH|RETH|...|ICRC]
+ *      buffer via POSIX SOCK_RAW + IP_HDRINCL (requires root / CAP_NET_RAW;
+ *      single IP/UDP header on the wire with full IP header control).
  */
 
 #include "hml_roce_priv.h"
@@ -102,11 +39,14 @@
 
 static hml_roce_fault_fn hml_roce_fault = NULL;
 static void *hml_roce_fault_ctx = NULL;
+static const hml_roce_wire_ops *hml_roce_wire_backend = NULL;
 
 void hml_roce_set_fault_hook(hml_roce_fault_fn fn, void *ctx) {
   hml_roce_fault = fn;
   hml_roce_fault_ctx = ctx;
 }
+
+void hml_roce_set_wire_ops(const hml_roce_wire_ops *ops) { hml_roce_wire_backend = ops; }
 
 /* ---- helpers ------------------------------------------------------------ */
 
@@ -119,12 +59,9 @@ static uint16_t roce_ip_csum16(const uint8_t *h, size_t n) {
 }
 
 /*
- * CRC-32/IEEE table (reflected, poly 0xEDB88320), generated as
- *   tab[i] = the byte-wise reflected CRC-32 of the value i
- * It is the standard zlib-style table; hml_crc32_ieee() walks the same algorithm
- * one bit at a time and costs ~100 us per KiB on the reference host, which is
- * ~100x too slow for a 1.5 KiB-per-packet data path. Every use of this table is
- * pinned against hml_crc32_ieee() by tests/m3/test_roce_hdr.c.
+ * CRC-32/IEEE table (reflected, poly 0xEDB88320).
+ * Every use of this table is pinned against hml_crc32_ieee() by
+ * tests/m3/test_roce_hdr.c.
  */
 static const uint32_t hml_roce_crc32_tab[256] = {
     0x00000000U, 0x77073096U, 0xEE0E612CU, 0x990951BAU, 0x076DC419U, 0x706AF48FU,
@@ -180,6 +117,39 @@ uint32_t hml_roce_crc32_update(uint32_t state, const void *data, size_t n) {
   return crc;
 }
 
+uint32_t hml_roce_icrc_ipv4(const uint8_t *ip_pkt, size_t len_no_icrc) {
+  if (!ip_pkt || len_no_icrc < HML_ROCE_IP_HDR_LEN + HML_ROCE_UDP_HDR_LEN + HML_ROCE_BTH_LEN) {
+    return 0u;
+  }
+  const size_t ihl = (size_t)(ip_pkt[0] & 0x0Fu) * 4u;
+  if (ihl < 20u || ihl > 60u) return 0u;
+  const size_t hdr_len = ihl + HML_ROCE_UDP_HDR_LEN + HML_ROCE_BTH_LEN;
+  if (len_no_icrc < hdr_len) return 0u;
+
+  /* Masked invariant pseudo-header (max 60 IP + 8 UDP + 12 BTH = 80 B). */
+  uint8_t pshdr[80];
+  memcpy(pshdr, ip_pkt, hdr_len);
+
+  /* IBTA Annex A17 / Linux drivers/infiniband/sw/rxe/rxe_icrc.c masks:
+   *   IPv4: ToS=0xFF, TTL=0xFF, Header Checksum=0xFFFF
+   *   UDP : Checksum=0xFFFF
+   *   BTH : byte 4 (FECN/BECN/Resv6)=0xFF */
+  pshdr[1] = 0xFFu;
+  pshdr[8] = 0xFFu;
+  pshdr[10] = 0xFFu;
+  pshdr[11] = 0xFFu;
+  pshdr[ihl + 6u] = 0xFFu;
+  pshdr[ihl + 7u] = 0xFFu;
+  pshdr[ihl + HML_ROCE_UDP_HDR_LEN + HML_ROCE_BTH_RESV8A] = 0xFFu;
+
+  uint32_t crc = HML_ROCE_ICRC_SEED;
+  crc = hml_roce_crc32_update(crc, pshdr, hdr_len);
+  if (len_no_icrc > hdr_len) {
+    crc = hml_roce_crc32_update(crc, ip_pkt + hdr_len, len_no_icrc - hdr_len);
+  }
+  return hml_roce_crc32_done(crc);
+}
+
 static void roce_put_le16(uint8_t *p, uint16_t v) {
   p[0] = (uint8_t)v;
   p[1] = (uint8_t)(v >> 8);
@@ -193,6 +163,7 @@ static void roce_put_le32(uint8_t *p, uint32_t v) {
 }
 
 static uint32_t roce_src_ip(const hml_roce_ctx *c) {
+  if (c->src_ip != 0u) return c->src_ip;
   return (c->dest.ipv4 == HML_ROCE_LOOPBACK_IP) ? HML_ROCE_LOOPBACK_IP : 0u;
 }
 
@@ -203,74 +174,109 @@ static uint8_t roce_ttl(const hml_roce_ctx *c) {
 size_t hml_roce_build_datagram(uint8_t *out, size_t cap, const hml_roce_wire_cfg *w,
                                const uint8_t *payload, size_t len) {
   if (!out || !w || (!payload && len)) return 0;
-  if (len > HML_ROCE_MAX_PAYLOAD) return 0;
 
   const size_t imm_len = w->has_imm ? HML_ROCE_IMM_LEN : 0u;
-  const size_t total = HML_ROCE_WIRE_OVERHEAD + imm_len + len;
-  if (cap < total) return 0;
+  const size_t pad_len = (4u - (len & 3u)) & 3u;
+  const size_t max_pay = w->has_imm ? HML_ROCE_MAX_PAYLOAD_IMM : HML_ROCE_MAX_PAYLOAD;
+  if (len > max_pay) return 0;
+
+  const size_t total = HML_ROCE_WIRE_OVERHEAD + imm_len + len + pad_len;
+  if (total > HML_ROCE_DG_MAX || cap < total) return 0;
 
   uint8_t *ip = out + HML_ROCE_OFF_IP;
   uint8_t *udp = out + HML_ROCE_OFF_UDP;
   uint8_t *bth = out + HML_ROCE_OFF_BTH;
   uint8_t *reth = out + HML_ROCE_OFF_RETH;
   uint8_t *pay = out + (w->has_imm ? HML_ROCE_OFF_IMM_PAYLOAD : HML_ROCE_OFF_PAYLOAD);
-  uint8_t *icrc = pay + len;
+  uint8_t *icrc = pay + len + pad_len;
 
   memset(out, 0, total);
 
-  /* IP: IHL=5 (no options), DSCP 0, DF set, protocol UDP. */
-  ip[0] = 0x45;
-  ip[1] = 0x00;
+  /* IPv4: IHL=5 (20 B), DSCP/ECN=0, DF=1 (0x4000), proto=17 (UDP). */
+  ip[0] = 0x45u;
+  ip[1] = 0x00u;
   hml_put_be16(ip + 2, (uint16_t)total);
   hml_put_be16(ip + 4, w->ip_id);
-  hml_put_be16(ip + 6, 0x4000);
-  ip[8] = w->ttl;
-  ip[9] = 17;
+  hml_put_be16(ip + 6, 0x4000u);
+  ip[8] = w->ttl ? w->ttl : (uint8_t)HML_ROCE_DEFAULT_TTL;
+  ip[9] = 17u;
   hml_put_be32(ip + 12, w->src_ip);
   hml_put_be32(ip + 16, w->dst_ip);
   hml_put_be16(ip + 10, roce_ip_csum16(ip, HML_ROCE_IP_HDR_LEN));
 
-  /* UDP: source port mirrors the destination port; checksum left at 0. */
-  hml_put_be16(udp + 0, w->udp_port);
+  /* UDP: sport (mirror dport if 0), dport, len, checksum=0 (IBTA IPv4 rule). */
+  const uint16_t sport = w->src_port ? w->src_port : w->udp_port;
+  hml_put_be16(udp + 0, sport);
   hml_put_be16(udp + 2, w->udp_port);
   hml_put_be16(udp + 4, (uint16_t)(HML_ROCE_UDP_HDR_LEN + HML_ROCE_BTH_RETH_LEN + imm_len + len +
-                                    HML_ROCE_ICRC_LEN));
+                                   pad_len + HML_ROCE_ICRC_LEN));
 
-  /* BTH: Select opcode based on qp_type and has_imm */
+  /* IBTA Base Transport Header (12 bytes):
+   *   [0]     OpCode
+   *   [1]     SE(1) | M(1) | PadCnt(2) | TVer(4)
+   *   [2..3]  P_Key (BE, default 0xFFFF)
+   *   [4]     FECN|BECN|Resv6 (0x00 on wire)
+   *   [5..7]  DestQP (24-bit BE)
+   *   [8]     AckReq(1) | Resv7(7)
+   *   [9..11] PSN (24-bit BE) */
   uint8_t opcode;
-  if (w->qp_type == 1 /* RC */) {
+  if (w->qp_type == 1u /* RC */) {
     opcode = w->has_imm ? HML_ROCE_OPCODE_RC_RDMA_WRITE_WITH_IMM : HML_ROCE_OPCODE_RC_RDMA_WRITE;
   } else {
     opcode = w->has_imm ? HML_ROCE_OPCODE_UC_RDMA_WRITE_WITH_IMM : HML_ROCE_OPCODE_UC_RDMA_WRITE;
   }
-  bth[HML_ROCE_BTH_OPCODE] = opcode;
-  bth[HML_ROCE_BTH_FLAGS] = 0x00;
-  bth[HML_ROCE_BTH_RSVD] = 0x00;
-  bth[HML_ROCE_BTH_PSN + 0] = (uint8_t)((w->psn >> 16) & 0xFFu);
-  bth[HML_ROCE_BTH_PSN + 1] = (uint8_t)((w->psn >> 8) & 0xFFu);
-  bth[HML_ROCE_BTH_PSN + 2] = (uint8_t)(w->psn & 0xFFu);
-  hml_put_be16(bth + HML_ROCE_BTH_AETH, 0x0000);
+  const uint16_t pkey = w->pkey ? w->pkey : (uint16_t)HML_ROCE_DEFAULT_PKEY;
+  const uint32_t dqp = w->dest_qp & 0x00FFFFFFu;
+  const uint32_t psn = w->psn & 0x00FFFFFFu;
 
-  /* RETH: VA, rkey, segment length, all big-endian. */
+  bth[HML_ROCE_BTH_OPCODE] = opcode;
+  bth[HML_ROCE_BTH_FLAGS] =
+      (uint8_t)((w->solicited ? 0x80u : 0x00u) | ((pad_len & 3u) << 4));
+  hml_put_be16(bth + HML_ROCE_BTH_PKEY, pkey);
+  bth[HML_ROCE_BTH_RESV8A] = 0x00u;
+  bth[HML_ROCE_BTH_DEST_QP + 0] = (uint8_t)((dqp >> 16) & 0xFFu);
+  bth[HML_ROCE_BTH_DEST_QP + 1] = (uint8_t)((dqp >> 8) & 0xFFu);
+  bth[HML_ROCE_BTH_DEST_QP + 2] = (uint8_t)(dqp & 0xFFu);
+  bth[HML_ROCE_BTH_ACK_REQ] = w->ack_req ? 0x80u : 0x00u;
+  bth[HML_ROCE_BTH_PSN + 0] = (uint8_t)((psn >> 16) & 0xFFu);
+  bth[HML_ROCE_BTH_PSN + 1] = (uint8_t)((psn >> 8) & 0xFFu);
+  bth[HML_ROCE_BTH_PSN + 2] = (uint8_t)(psn & 0xFFu);
+
+  /* IBTA RETH (16 bytes): VA, R_Key, unpadded DMALen (all BE). */
   hml_put_be64(reth, w->va);
   hml_put_be32(reth + 8, w->rkey);
   hml_put_be32(reth + 12, (uint32_t)len);
 
-  /* Immediate Data */
+  /* Optional IBTA Immediate Data (4 bytes BE). */
   if (w->has_imm) {
     hml_put_be32(out + HML_ROCE_OFF_IMM, w->imm_data);
   }
 
   if (len) memcpy(pay, payload, len);
+  /* Zero padding bytes [pay + len .. icrc) are already zeroed by memset(). */
 
-  /* ICRC: CRC-32/IEEE over BTH..end-of-payload, stored little-endian. */
-  uint32_t ic = hml_roce_crc32_done(hml_roce_crc32_update(HML_ROCE_CRC32_INIT, bth,
-                                                          (size_t)(icrc - bth)));
+  /* IBTA Annex A17 Invariant CRC, stored little-endian. */
+  const uint32_t ic = hml_roce_icrc_ipv4(out, (size_t)(icrc - out));
   roce_put_le32(icrc, ic);
   return total;
 }
 
 /* ---- emission ----------------------------------------------------------- */
+
+static hml_status roce_tx_wire(hml_roce_ctx *c, const uint8_t *dg, size_t n) {
+  if (c->wire_mode == HML_ROCE_WIRE_ENCAP_UDP) {
+    return hml_sock_send(c->sock, dg, n);
+  }
+  if (c->wire_ops && c->wire_ops->send) {
+    return c->wire_ops->send(c->wire_ctx, c->wire_mode, c->dest.ipv4, c->port, dg, n);
+  }
+  /* Portable UDP payload send via hml_sock (e.g. MCU lwIP UDP socket). */
+  if (c->wire_mode == HML_ROCE_WIRE_UDP_PAYLOAD) {
+    if (n <= HML_ROCE_IC_HDR_LEN) return HML_ERR_ARG;
+    return hml_sock_send(c->sock, dg + HML_ROCE_OFF_BTH, n - HML_ROCE_IC_HDR_LEN);
+  }
+  return HML_ERR_NOTSUP;
+}
 
 static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const uint8_t *payload,
                             size_t len, bool has_imm, uint32_t imm_data) {
@@ -278,9 +284,22 @@ static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const u
   memset(&w, 0, sizeof(w));
   w.src_ip = roce_src_ip(c);
   w.dst_ip = c->dest.ipv4;
+  w.src_port = c->src_port ? c->src_port : c->port;
   w.udp_port = c->port;
   w.ttl = roce_ttl(c);
-  w.ip_id = c->ip_id;
+  /* RFC 6864: Linux UDP sockets with IP_PMTUDISC_DO emit ip_id = 0 for DF=1
+   * atomic datagrams; match that in UDP_PAYLOAD mode. Conversely, Linux
+   * SOCK_RAW + IP_HDRINCL overwrites ip_id == 0 via ip_select_ident(), so
+   * RAW_IP always emits a non-zero ip_id to keep the ICRC intact on the wire. */
+  if (c->wire_mode == HML_ROCE_WIRE_UDP_PAYLOAD) {
+    w.ip_id = 0u;
+  } else if (c->wire_mode == HML_ROCE_WIRE_RAW_IP) {
+    w.ip_id = (c->ip_id == 0u) ? 1u : c->ip_id;
+  } else {
+    w.ip_id = c->ip_id;
+  }
+  w.pkey = c->pkey ? c->pkey : (uint16_t)HML_ROCE_DEFAULT_PKEY;
+  w.dest_qp = c->dest.qp & 0x00FFFFFFu;
   w.psn = c->psn & 0x00FFFFFFu;
   w.va = va;
   w.rkey = rkey;
@@ -292,7 +311,7 @@ static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const u
   if (n == 0) return HML_ERR_TOOLARGE;
 
   const uint32_t psn = w.psn;
-  const uint16_t ip_id = w.ip_id;
+  const uint16_t ip_id = c->ip_id;
   const unsigned idx = c->dg_index++;
 
   if (hml_roce_fault) {
@@ -306,7 +325,7 @@ static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const u
     if (hook_len != n) return HML_ERR_STATE;
   }
 
-  hml_status st = hml_sock_send(c->sock, c->buf, n);
+  hml_status st = roce_tx_wire(c, c->buf, n);
   if (st != HML_OK) {
     /* Keep psn/ip_id untouched so the caller can retry a byte-identical packet. */
     c->dg_index = idx;
@@ -335,6 +354,16 @@ static hml_status roce_emit_meta(hml_roce_ctx *c) {
   return st;
 }
 
+static void roce_close_wire_ctx(hml_roce_ctx *c) {
+  if (c && c->wire_ops && c->wire_ops->close && c->wire_ctx) {
+    c->wire_ops->close(c->wire_ctx);
+  }
+  if (c) {
+    c->wire_ctx = NULL;
+    c->wire_ops = NULL;
+  }
+}
+
 /* ---- hml_xport_ops ------------------------------------------------------ */
 
 static hml_status roce_open_ex(hml_xport_t *x, const hml_dest_cfg *dest, uint16_t stream_id,
@@ -352,8 +381,14 @@ static hml_status roce_open_ex(hml_xport_t *x, const hml_dest_cfg *dest, uint16_
   c->stream_id = stream_id;
   c->psn = dest->psn & 0x00FFFFFFu;
   c->ip_id = 0;
+  c->pkey = (uint16_t)HML_ROCE_DEFAULT_PKEY;
   c->crc_state = HML_ROCE_CRC32_INIT;
   c->port = dest->udp_port ? dest->udp_port : (uint16_t)HML_ROCE_PORT;
+  c->src_port = src_port;
+  c->emit_meta = true;
+  c->wire_mode = HML_ROCE_WIRE_ENCAP_UDP;
+  c->wire_ops = NULL;
+  c->wire_ctx = NULL;
 
   hml_status st = hml_sock_udp_create(&c->sock, 0, src_port, false);
   if (st == HML_OK) st = hml_sock_set_dest(c->sock, dest->ipv4, c->port);
@@ -396,20 +431,46 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
   }
   c->seq_in_frame++;
 
+  const bool is_end = (hdr->flags & HML_FLAG_END) != 0u;
+  const bool imm_on_data = is_end && !c->emit_meta && c->use_imm;
+
   if (payload_len) {
-    uint64_t va = c->dest.remote_addr + c->remote_cursor;
-    hml_status st = roce_emit(c, va, c->dest.rkey, payload, payload_len, false, 0);
-    if (st != HML_OK) return st;
-    c->crc_state = hml_roce_crc32_update(c->crc_state, payload, payload_len);
-    c->remote_cursor += payload_len;
-    c->frame_bytes = c->remote_cursor;
+    const size_t ceiling = imm_on_data ? HML_ROCE_MAX_PAYLOAD_IMM : HML_ROCE_MAX_PAYLOAD;
+    const size_t max_chunk = (c->pmtu > 0u && c->pmtu < ceiling) ? c->pmtu : ceiling;
+    size_t off = 0u;
+    while (off < payload_len) {
+      size_t take = payload_len - off;
+      if (take > max_chunk) take = max_chunk;
+      const bool last_sub = (off + take == payload_len);
+      const bool with_imm = imm_on_data && last_sub;
+      const uint32_t imm_val = c->imm_val ? c->imm_val : (uint32_t)hdr->seq;
+
+      uint64_t va = c->dest.remote_addr + c->remote_cursor;
+      hml_status st = roce_emit(c, va, c->dest.rkey, payload + off, take, with_imm, imm_val);
+      if (st != HML_OK) return st;
+
+      c->crc_state = hml_roce_crc32_update(c->crc_state, payload + off, take);
+      c->remote_cursor += take;
+      c->frame_bytes = c->remote_cursor;
+      off += take;
+      if (with_imm) c->meta_sent = true;
+    }
   }
 
-  if (hdr->flags & HML_FLAG_END) {
+  if (is_end) {
     c->end_seen = true;
     c->frame_seq = hdr->seq;
     c->frame_flags = hdr->flags;
-    return roce_emit_meta(c);
+    if (c->emit_meta) {
+      return roce_emit_meta(c);
+    }
+    if (c->use_imm && !c->meta_sent) {
+      /* Zero-payload EOF-only flush with Immediate notification (DMALen=0). */
+      const uint32_t imm_val = c->imm_val ? c->imm_val : (uint32_t)c->frame_seq;
+      hml_status st = roce_emit(c, c->dest.remote_addr, c->dest.rkey, NULL, 0u, true, imm_val);
+      if (st == HML_OK) c->meta_sent = true;
+      return st;
+    }
   }
   return HML_OK;
 }
@@ -417,7 +478,15 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
 static hml_status roce_flush(hml_xport_t *x) {
   if (!x || !x->impl) return HML_ERR_ARG;
   hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
-  if (c->end_seen && !c->meta_sent) return roce_emit_meta(c);
+  if (c->end_seen && !c->meta_sent) {
+    if (c->emit_meta) return roce_emit_meta(c);
+    if (c->use_imm) {
+      const uint32_t imm_val = c->imm_val ? c->imm_val : (uint32_t)c->frame_seq;
+      hml_status st = roce_emit(c, c->dest.remote_addr, c->dest.rkey, NULL, 0u, true, imm_val);
+      if (st == HML_OK) c->meta_sent = true;
+      return st;
+    }
+  }
   return HML_OK;
 }
 
@@ -425,6 +494,7 @@ static void roce_close(hml_xport_t *x) {
   if (!x) return;
   hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
   if (!c) return;
+  roce_close_wire_ctx(c);
   hml_sock_close(c->sock);
   c->sock = NULL;
   free(c);
@@ -456,4 +526,66 @@ hml_status hml_roce_set_imm_mode(hml_xport_t *x, bool enable, uint32_t imm_val) 
   c->use_imm = enable;
   c->imm_val = imm_val;
   return HML_OK;
+}
+
+hml_status hml_roce_set_meta_mode(hml_xport_t *x, bool emit_meta) {
+  if (!x || !x->impl) return HML_ERR_ARG;
+  hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
+  c->emit_meta = emit_meta;
+  return HML_OK;
+}
+
+hml_status hml_roce_set_pmtu(hml_xport_t *x, size_t pmtu) {
+  if (!x || !x->impl) return HML_ERR_ARG;
+  if (pmtu != 0u && (pmtu < 64u || pmtu > HML_ROCE_MAX_PAYLOAD)) return HML_ERR_ARG;
+  hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
+  c->pmtu = pmtu;
+  return HML_OK;
+}
+
+hml_status hml_roce_set_pkey(hml_xport_t *x, uint16_t pkey) {
+  if (!x || !x->impl) return HML_ERR_ARG;
+  hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
+  c->pkey = pkey ? pkey : (uint16_t)HML_ROCE_DEFAULT_PKEY;
+  return HML_OK;
+}
+
+hml_status hml_roce_set_wire_mode(hml_xport_t *x, hml_roce_wire_mode mode, uint32_t src_ip,
+                                  uint16_t src_port) {
+  if (!x || !x->impl) return HML_ERR_ARG;
+  hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
+  roce_close_wire_ctx(c);
+
+  if (mode == HML_ROCE_WIRE_ENCAP_UDP) {
+    c->wire_mode = mode;
+    c->src_ip = src_ip;
+    if (src_port) c->src_port = src_port;
+    return HML_OK;
+  }
+
+  if (mode == HML_ROCE_WIRE_UDP_PAYLOAD || mode == HML_ROCE_WIRE_RAW_IP) {
+    if (hml_roce_wire_backend && hml_roce_wire_backend->open) {
+      void *wctx = NULL;
+      uint32_t sip = src_ip;
+      uint16_t sport = src_port;
+      hml_status st =
+          hml_roce_wire_backend->open(mode, c->dest.ipv4, c->port, &sip, &sport, &wctx);
+      if (st != HML_OK) return st;
+      c->wire_ops = hml_roce_wire_backend;
+      c->wire_ctx = wctx;
+      c->wire_mode = mode;
+      c->src_ip = sip;
+      c->src_port = sport ? sport : c->port;
+      return HML_OK;
+    }
+    if (mode == HML_ROCE_WIRE_UDP_PAYLOAD) {
+      c->wire_mode = mode;
+      c->src_ip = src_ip;
+      c->src_port = src_port ? src_port : c->port;
+      return HML_OK;
+    }
+    return HML_ERR_NOTSUP;
+  }
+
+  return HML_ERR_ARG;
 }

@@ -123,7 +123,12 @@ static void emit_text(const char *prefix, const char *text, size_t n) {
   line o = ln(out, sizeof(out));
   o = put_str(o, prefix);
   o = put_str(o, " ");
-  for (size_t i = 0; i < n && o.n + 1u < o.cap; i++) o.d[o.n++] = text[i];
+  size_t avail = (o.cap > o.n + 1u) ? (o.cap - o.n - 1u) : 0u;
+  size_t copy = (n < avail) ? n : avail;
+  if (copy > 0u && text != NULL) {
+    memcpy(o.d + o.n, text, copy);
+    o.n += copy;
+  }
   o.d[o.n] = '\0';
   if (g_ctx.io != NULL && g_ctx.io->puts != NULL) g_ctx.io->puts(g_ctx.io->ctx, out);
 }

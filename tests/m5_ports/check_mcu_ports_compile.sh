@@ -178,6 +178,7 @@ COMMON_FLAGS=(
   -DHML_NO_POSIX=1
   "-I${ROOT_DIR}/include"
   "-I${ROOT_DIR}/src/transports/udp"
+  "-I${ROOT_DIR}/src/transports/rocev2"
   "-I${ROOT_DIR}/src/control"
   "-I${ROOT_DIR}/src/bridge"
 )
@@ -191,6 +192,7 @@ MCU_SRCS=(
   src/core/hml_latency.c
   src/core/hml_reasm.c
   src/transports/udp/hml_udp.c
+  src/transports/rocev2/hml_rocev2.c
   src/control/hml_ctrl_codec.c
   src/control/hml_discovery.c
   src/control/hml_control.c

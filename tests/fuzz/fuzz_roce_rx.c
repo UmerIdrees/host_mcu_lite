@@ -89,49 +89,53 @@ static void on_frame(void *ctx, uint32_t frame_seq, const uint8_t *frame, size_t
   p->frames++;
 }
 
-/* Build a structurally valid RoCEv2 UC RDMA WRITE datagram around the input so
- * the accept path is reachable: correct ICRC, correct RETH length, and a UDP
- * destination port the receiver is actually listening on. */
+/* Build a structurally valid IBTA Annex A17 RoCEv2 UC RDMA WRITE datagram
+ * around the input so the accept path is reachable: valid Annex A17 ICRC,
+ * 4-byte aligned payload + PadCnt, valid BTH/RETH, and live UDP dest port. */
 static size_t seal_datagram(const uint8_t *data, size_t n, uint16_t port, uint8_t *out,
                             size_t cap) {
   const size_t ip_hdr = 20u;
   const size_t bth = 12u;
   const size_t reth = 16u;
   const size_t icrc = 4u;
-  if (cap < ip_hdr + 8u + bth + reth + icrc) return 0;
+  const size_t overhead = ip_hdr + 8u + bth + reth + icrc;
+  if (cap < overhead) return 0;
 
   size_t wlen = n > 1u ? (size_t)(((uint32_t)data[0] << 8) | data[1]) : 0u;
-  /* Two ceilings, and both matter. cap is the output buffer. RX_MAX_DG is the
-   * receiver's own buffer: a datagram larger than that is silently clipped on
-   * arrival, so the RETH length would then describe more bytes than the demux ever
-   * saw and a valid packet would be rejected. That is the demux behaving correctly
-   * on a truncated read, and it would be a false finding here -- so the sealed
-   * write is clamped to what the receiver can actually take. */
-  const size_t overhead = ip_hdr + 8u + bth + reth + icrc;
-  const size_t maxw = (RX_MAX_DG > overhead ? RX_MAX_DG - overhead : 0u);
+  const size_t cap_body = (cap > overhead ? cap - overhead : 0u);
+  const size_t rx_body = (RX_MAX_DG > overhead ? RX_MAX_DG - overhead : 0u);
+  const size_t maxw = (cap_body < rx_body ? cap_body : rx_body) & ~(size_t)3u;
   if (wlen > maxw) wlen = maxw;
-  if (wlen + overhead > cap) wlen = cap - overhead;
+  const size_t pad = (4u - (wlen & 3u)) & 3u;
 
-  const size_t total = ip_hdr + 8u + bth + reth + wlen + icrc;
+  const size_t total = overhead + wlen + pad;
   memset(out, 0, total);
-  out[0] = 0x45u;                     /* version 4, IHL 5 */
-  out[2] = (uint8_t)(total >> 8);
-  out[3] = (uint8_t)total;
-  out[8] = 64u;                       /* ttl */
-  out[9] = 17u;                       /* UDP */
-  hml_put_be16(out + 10, 0u);         /* ip checksum: not verified by the demux */
+  out[0] = 0x45u; /* version 4, IHL 5 */
+  hml_put_be16(out + 2, (uint16_t)total);
+  hml_put_be16(out + 6, 0x4000u); /* DF */
+  out[8] = 64u;                   /* ttl */
+  out[9] = 17u;                   /* UDP */
+  hml_put_be32(out + 12, 0x7f000001u);
+  hml_put_be32(out + 16, 0x7f000001u);
 
   uint8_t *udp = out + ip_hdr;
-  hml_put_be16(udp + 0, 0x1000u);     /* source port */
-  hml_put_be16(udp + 2, port);        /* destination port: the receiver's */
-  hml_put_be16(udp + 4, (uint16_t)(8u + bth + reth + wlen + icrc));
-  hml_put_be16(udp + 6, 0u);          /* udp checksum: accepted, not verified */
+  hml_put_be16(udp + 0, 0x1000u); /* source port */
+  hml_put_be16(udp + 2, port);    /* destination port: the receiver's */
+  hml_put_be16(udp + 4, (uint16_t)(8u + bth + reth + wlen + pad + icrc));
+  hml_put_be16(udp + 6, 0u); /* udp checksum */
 
   uint8_t *bh = udp + 8u;
-  bh[0] = 0x2au;                      /* BTH OpCode: UC RDMA Write */
-  hml_put_be32(bh + 3, 1u);           /* PSN, 24-bit BE at bytes 3..5 */
-  hml_put_be16(bh + 6, 0u);           /* AETH */
-  hml_put_be32(bh + 8, 0u);           /* reserved */
+  bh[0] = 0x2au;                        /* IBTA OpCode: UC RDMA Write Only */
+  bh[1] = (uint8_t)((pad & 3u) << 4);   /* PadCnt */
+  hml_put_be16(bh + 2, 0xffffu);        /* P_Key */
+  bh[4] = 0u;                           /* Resv8a */
+  bh[5] = 0u;
+  bh[6] = 0u;
+  bh[7] = 1u;                           /* DestQP = 1 */
+  bh[8] = 0u;                           /* AckReq/Resv7 */
+  bh[9] = 0u;
+  bh[10] = 0u;
+  bh[11] = 1u;                          /* PSN = 1 */
 
   uint8_t *rh = bh + bth;
   hml_put_be64(rh + 0, RX_WINDOW_BASE);
@@ -141,12 +145,23 @@ static size_t seal_datagram(const uint8_t *data, size_t n, uint16_t port, uint8_
   uint8_t *pay = rh + reth;
   for (size_t i = 0; i < wlen; i++) pay[i] = (n > 2u) ? data[2u + (i % (n - 2u))] : (uint8_t)i;
 
-  const size_t cov = bth + reth + wlen;
-  uint32_t c = hml_crc32_ieee(bh, cov); /* the ICRC is little-endian on the wire */
-  pay[wlen + 0u] = (uint8_t)c;
-  pay[wlen + 1u] = (uint8_t)(c >> 8);
-  pay[wlen + 2u] = (uint8_t)(c >> 16);
-  pay[wlen + 3u] = (uint8_t)(c >> 24);
+  /* IBTA Annex A17 ICRC over [8x 0xFF | masked IPv4 | masked UDP | masked BTH | rest]. */
+  uint8_t crcbuf[8u + RX_MAX_DG];
+  const size_t len_no_icrc = total - icrc;
+  memset(crcbuf, 0xff, 8u);
+  memcpy(crcbuf + 8u, out, len_no_icrc);
+  crcbuf[8u + 1u] = 0xffu;
+  crcbuf[8u + 8u] = 0xffu;
+  crcbuf[8u + 10u] = 0xffu;
+  crcbuf[8u + 11u] = 0xffu;
+  crcbuf[8u + ip_hdr + 6u] = 0xffu;
+  crcbuf[8u + ip_hdr + 7u] = 0xffu;
+  crcbuf[8u + ip_hdr + 8u + 4u] = 0xffu;
+  uint32_t c = hml_crc32_ieee(crcbuf, 8u + len_no_icrc);
+  pay[wlen + pad + 0u] = (uint8_t)c;
+  pay[wlen + pad + 1u] = (uint8_t)(c >> 8);
+  pay[wlen + pad + 2u] = (uint8_t)(c >> 16);
+  pay[wlen + pad + 3u] = (uint8_t)(c >> 24);
   return total;
 }
 

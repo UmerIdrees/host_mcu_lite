@@ -139,9 +139,9 @@ static bool fault_hook(void *ctx, unsigned idx, uint8_t *dg, size_t *len) {
   } else {
     return false;
   }
-  /* The RETH is inside the ICRC coverage, so refresh it: the receiver has to
-   * report a protocol error, not a link error. */
-  uint32_t ic = hml_crc32_ieee(dg + HML_ROCE_OFF_BTH, *len - 4u - HML_ROCE_OFF_BTH);
+  /* The RETH is inside the IBTA Annex A17 ICRC coverage, so refresh it: the
+   * receiver has to report a protocol error, not a link error. */
+  uint32_t ic = hml_roce_icrc_ipv4(dg, *len - 4u);
   dg[*len - 4u] = (uint8_t)ic;
   dg[*len - 3u] = (uint8_t)(ic >> 8);
   dg[*len - 2u] = (uint8_t)(ic >> 16);

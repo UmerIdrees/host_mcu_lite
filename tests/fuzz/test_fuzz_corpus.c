@@ -196,6 +196,10 @@ static bool cfg_ok(const uint8_t *d, size_t n) {
 #define ROCE_PAY_OFF (ROCE_RETH_OFF + 16u)
 #define ROCE_ICRC (4u)
 
+static bool roce_op_valid(uint8_t op) {
+  return op == 0x2au || op == 0x2bu || op == 0x0au || op == 0x0bu;
+}
+
 static bool roce_shape_ok(const uint8_t *d, size_t n) {
   if (n < ROCE_PAY_OFF + ROCE_ICRC) return false;
   if ((d[0] >> 4) != 4u) return false;
@@ -203,10 +207,8 @@ static bool roce_shape_ok(const uint8_t *d, size_t n) {
   if (ihl < 20u || ihl > 60u) return false;
   if (d[9] != 17u) return false;
   if (n < ihl + 8u + 12u + 16u + ROCE_ICRC) return false;
-  if (d[ihl + 8u] != 0x2au && d[ihl + 8u] != 0x0au) return false;
+  if (!roce_op_valid(d[ihl + 8u])) return false;
 
-  /* The IP total length and the UDP length both have to agree with the datagram, or
-   * "the payload length" is whatever the reader believes. */
   size_t iplen = hml_get_be16(d + 2);
   if (iplen > n) return false;
   size_t udplen = hml_get_be16(d + ihl + 4u);
@@ -217,10 +219,24 @@ static bool roce_shape_ok(const uint8_t *d, size_t n) {
   size_t paylen = udplen - 8u;
   if (paylen < 12u + 16u + ROCE_ICRC) return false;
   size_t cov = paylen - ROCE_ICRC;
-  const uint8_t *bth = d + ihl + 8u;
-  uint32_t got = (uint32_t)bth[cov + 0u] | ((uint32_t)bth[cov + 1u] << 8) |
-                 ((uint32_t)bth[cov + 2u] << 16) | ((uint32_t)bth[cov + 3u] << 24);
-  return got == hml_crc32_ieee(bth, cov);
+  size_t len_no_icrc = ihl + 8u + cov;
+  if (len_no_icrc + ROCE_ICRC > 4096u) return false;
+
+  uint8_t crcbuf[8u + 4096u];
+  memset(crcbuf, 0xff, 8u);
+  memcpy(crcbuf + 8u, d, len_no_icrc);
+  crcbuf[8u + 1u] = 0xffu;
+  crcbuf[8u + 8u] = 0xffu;
+  crcbuf[8u + 10u] = 0xffu;
+  crcbuf[8u + 11u] = 0xffu;
+  crcbuf[8u + ihl + 6u] = 0xffu;
+  crcbuf[8u + ihl + 7u] = 0xffu;
+  crcbuf[8u + ihl + 8u + 4u] = 0xffu;
+
+  const uint8_t *ic = d + len_no_icrc;
+  uint32_t got = (uint32_t)ic[0] | ((uint32_t)ic[1] << 8) | ((uint32_t)ic[2] << 16) |
+                 ((uint32_t)ic[3] << 24);
+  return got == hml_crc32_ieee(crcbuf, 8u + len_no_icrc);
 }
 
 /* ---- the per-row contract ------------------------------------------------ */
@@ -287,7 +303,7 @@ static void check_row(const char *harness, const char *file, const char *tags, c
     else if (is_dev) wrong = hml_get_be32(d) != HML_MAGIC_CTRL;
     else if (is_cfg) wrong = d[HML_OFF_CFG_KIND] != (uint8_t)HML_XPORT_UDP &&
                              d[HML_OFF_CFG_KIND] != (uint8_t)HML_XPORT_ROCEV2;
-    else wrong = d[ROCE_BTH_OFF] != 0x2au && d[ROCE_BTH_OFF] != 0x0au;
+    else wrong = !roce_op_valid(d[ROCE_BTH_OFF]);
     CHECK(wrong, label, "tagged bad_magic but the magic/opcode is still the good one");
   }
 
@@ -301,7 +317,7 @@ static void check_row(const char *harness, const char *file, const char *tags, c
   }
 
   if (has_tag(tags, "bad_opcode")) {
-    CHECK(is_roce && n > ROCE_BTH_OFF && d[ROCE_BTH_OFF] != 0x2au && d[ROCE_BTH_OFF] != 0x0au, label,
+    CHECK(is_roce && n > ROCE_BTH_OFF && !roce_op_valid(d[ROCE_BTH_OFF]), label,
           "tagged bad_opcode but the BTH opcode is one the demux accepts");
   }
   if (has_tag(tags, "bad_proto")) {

@@ -843,41 +843,47 @@ static int corpus_ctrl_device(manifest *m) {
  * reached. */
 static void roce_set_icrc(uint8_t *out, unsigned ipopt, size_t wlen, bool good);
 
-/* IP | UDP | BTH | RETH | write data | ICRC.
- *
- * `ipopt` bytes of IPv4 options are inserted between the UDP header and the BTH.
- * The ICRC does not cover them, so the checksum is unaffected. The UDP destination
- * port is left at 0x1000: both the harness and the demux rewrite it to the live one. */
+/* IP | UDP | IBTA BTH | IBTA RETH | write data | pad(0..3) | IBTA Annex A17 ICRC. */
 static size_t build_roce(uint8_t *out, size_t cap, unsigned ipopt, uint64_t va, uint32_t rkey,
                          size_t wlen, uint32_t psn, bool good_icrc, const uint8_t *fill) {
   const size_t fixed = ROCE_PAY_OFF + ipopt + ROCE_ICRC_OFF;
   if (cap < fixed) return 0u;
-  if (wlen > cap - fixed) wlen = cap - fixed;
-  const size_t total = fixed + wlen;
+  if (wlen > cap - fixed) wlen = (cap - fixed) & ~(size_t)3u;
+  const size_t pad = (4u - (wlen & 3u)) & 3u;
+  if (wlen + pad > cap - fixed) return 0u;
+  const size_t total = fixed + wlen + pad;
   memset(out, 0, total);
 
   const unsigned ihl = 5u + (ipopt / 4u);
   out[0] = (uint8_t)(0x40u | ihl);
   hml_put_be16(out + 2, (uint16_t)total);
+  hml_put_be16(out + 6, 0x4000u);
   out[8] = 64u;
   out[9] = 17u;
+  hml_put_be32(out + 12, 0x7f000001u);
+  hml_put_be32(out + 16, 0x7f000001u);
   for (unsigned i = 0; i < ipopt; i++) out[20u + i] = 0x01u; /* NOP options */
 
-  /* The UDP header follows the IP options, so it moves with ipopt. Getting this
-   * wrong is invisible until the demux compares the destination port against the
-   * live one, which then fails for a reason that has nothing to do with options. */
   uint8_t *u = out + ROCE_IP_OFF + ipopt;
   hml_put_be16(u + 0, 0x1000u);
   hml_put_be16(u + 2, 0u);
-  /* The UDP length counts from the UDP header, which sits *after* the IP options,
-   * so ipopt is not part of it. The IP total length above is what carries ipopt. */
-  hml_put_be16(u + 4, (uint16_t)(8u + 12u + 16u + wlen + ROCE_ICRC_OFF));
+  hml_put_be16(u + 4, (uint16_t)(8u + 12u + 16u + wlen + pad + ROCE_ICRC_OFF));
   hml_put_be16(u + 6, 0u);
 
+  /* Standard IBTA BTH: OpCode(0), PadCnt(1), P_Key(2..3), Resv8a(4), DestQP(5..7),
+   * AckReq(8), PSN(9..11). */
   uint8_t *b = out + ROCE_BTH_OFF + ipopt;
   b[0] = 0x2au;
-  hml_put_be32(b + 3, psn & 0x00ffffffu);
-  hml_put_be32(b + 8, 0u);
+  b[1] = (uint8_t)((pad & 3u) << 4);
+  hml_put_be16(b + 2, 0xffffu);
+  b[4] = 0u;
+  b[5] = 0u;
+  b[6] = 0u;
+  b[7] = 1u;
+  b[8] = 0u;
+  b[9] = (uint8_t)((psn >> 16) & 0xffu);
+  b[10] = (uint8_t)((psn >> 8) & 0xffu);
+  b[11] = (uint8_t)(psn & 0xffu);
 
   uint8_t *r = b + 12u;
   hml_put_be64(r + 0, va);
@@ -891,15 +897,25 @@ static size_t build_roce(uint8_t *out, size_t cap, unsigned ipopt, uint64_t va, 
   return total;
 }
 
-/* The ICRC covers BTH..payload, so every RETH/BTH mutation has to recompute it.
- * Without this, a case that sets a bad rkey or a wild VA is really only testing the
- * ICRC check, and the field it is named for is never reached. */
+/* Recompute IBTA Annex A17 ICRC over [8x 0xFF | masked IPv4 | masked UDP |
+ * masked BTH | RETH | payload | pad]. */
 static void roce_set_icrc(uint8_t *out, unsigned ipopt, size_t wlen, bool good) {
-  uint8_t *bth = out + ROCE_BTH_OFF + ipopt;
-  const size_t cov = 12u + 16u + wlen;
-  uint32_t c = hml_crc32_ieee(bth, cov);
+  const size_t ihl = ROCE_IP_OFF + ipopt;
+  const size_t pad = (4u - (wlen & 3u)) & 3u;
+  const size_t len_no_icrc = ihl + 8u + 12u + 16u + wlen + pad;
+  uint8_t crcbuf[8u + 4096u];
+  memset(crcbuf, 0xff, 8u);
+  memcpy(crcbuf + 8u, out, len_no_icrc);
+  crcbuf[8u + 1u] = 0xffu;
+  crcbuf[8u + 8u] = 0xffu;
+  crcbuf[8u + 10u] = 0xffu;
+  crcbuf[8u + 11u] = 0xffu;
+  crcbuf[8u + ihl + 6u] = 0xffu;
+  crcbuf[8u + ihl + 7u] = 0xffu;
+  crcbuf[8u + ihl + 8u + 4u] = 0xffu;
+  uint32_t c = hml_crc32_ieee(crcbuf, 8u + len_no_icrc);
   if (!good) c ^= 0x00000001u;
-  uint8_t *p = bth + 12u + 16u + wlen;
+  uint8_t *p = out + len_no_icrc;
   p[0] = (uint8_t)c;
   p[1] = (uint8_t)(c >> 8);
   p[2] = (uint8_t)(c >> 16);

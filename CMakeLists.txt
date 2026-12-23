@@ -85,6 +85,7 @@ foreach(_d
     ports/freertos_lwip
     ports/esp_idf
     renode
+    examples/hello
     examples/holoscan_ai_ingest
     examples/holoscan_operator
     examples/holoscan_ai_pipeline)

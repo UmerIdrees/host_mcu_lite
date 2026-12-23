@@ -1,0 +1,36 @@
+menu "Host MCU Lite (HML) ESP32 Sender"
+
+config HML_WIFI_SSID
+    string "Wi-Fi SSID"
+    default "Wokwi-GUEST"
+    help
+        Wi-Fi SSID to connect to (Wokwi-GUEST works out of the box in Wokwi).
+
+config HML_WIFI_PASSWORD
+    string "Wi-Fi Password"
+    default ""
+    help
+        Wi-Fi password (leave empty for open Wokwi-GUEST network).
+
+config HML_DEST_IP
+    string "Host Receiver IPv4 Address"
+    default "192.168.1.100"
+    help
+        IPv4 address of the host running hml_host or holoscan_ai_pipeline --live.
+
+config HML_DEST_PORT
+    int "Host Receiver UDP Port"
+    default 55101
+    range 1 65535
+
+config HML_FRAME_SAMPLES
+    int "Float32 samples per frame (e.g. 256 = 1024 bytes)"
+    default 256
+    range 16 16384
+
+config HML_FRAME_INTERVAL_MS
+    int "Delay between frames (ms)"
+    default 50
+    range 1 10000
+
+endmenu

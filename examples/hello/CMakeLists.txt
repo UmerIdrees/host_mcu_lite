@@ -1,0 +1,5 @@
+add_executable(hello_hml hello_hml.c)
+target_link_libraries(hello_hml PRIVATE hml_core hml_protocol hml_port_posix)
+if(HML_BUILD_TESTS)
+  add_test(NAME example_hello_hml COMMAND hello_hml)
+endif()

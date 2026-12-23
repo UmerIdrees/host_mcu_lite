@@ -1,0 +1,4 @@
+[wokwi]
+version = 1
+firmware = "build/esp32_hml_sender.bin"
+elf = "build/esp32_hml_sender.elf"

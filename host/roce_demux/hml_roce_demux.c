@@ -1,38 +1,29 @@
 /*
- * M3 / T1a -- host-side RoCEv2 receiver / demux ("software NIC").
+ * M3 / T1a -- host-side IBTA Annex A17 RoCEv2 receiver / demux ("software NIC").
  *
- * Parsed datagram layout (offsets from the first byte received):
+ * Parsed datagram layout (offsets from IP byte 0):
  *
- *    0   ..  IHL*4   IPv4 header; IHL is read from the low nibble of byte 0 and
- *                     options are skipped, so IHL > 5 is handled. Requires
- *                     version 4, IHL >= 5 and protocol 17.
+ *    0   ..  IHL*4   IPv4 header (version 4, IHL >= 5, protocol 17)
  *  IHL   + 0  2      UDP source port
  *  IHL   + 2  2      UDP destination port (must equal cfg->udp_port)
  *  IHL   + 4  2      UDP length (clamped to what actually arrived)
- *  IHL   + 6  2      UDP checksum (accepted, not verified -- the ICRC is the
- *                     integrity mechanism on a link-layer CRC'd fabric)
- *  IHL+8  + 0  1      BTH OpCode: 0x2A UC RDMA Write (also accepts 0x0A RC)
- *             + 1  1   BTH flags
- *             + 2  1   BTH reserved
- *             + 3  3   PSN, 24-bit big-endian
- *             + 6  2   AETH
- *             + 8  4   BTH reserved
- *  IHL+8  +12  8      RETH virtual address, big-endian
- *             +20  4   RETH rkey, big-endian
- *             +24  4   RETH length, big-endian (low 24 bits; bit 31 is "D")
- *  IHL+8  +28  n      write payload
- *  IHL+8  +28+n 4     ICRC, LITTLE-endian = CRC-32/IEEE over [BTH .. payload),
- *                             i.e. excluding the IP/UDP headers and the ICRC
- *
- * Frame completion: one write whose VA is exactly cfg->window_base +
- * cfg->frame_size is the meta slot (it may sit just past window_len_bytes, so
- * it is recognised before the window bounds are applied). Its payload is the
- * 20-byte little-endian record {u32 magic, u16 stream_id, u16 flags,
- * u32 frame_seq, u32 frame_bytes, u32 frame_crc32}. On magic + CRC match the
- * assembled window is delivered once to the callback and the window is zeroed for
- * the next frame. A meta whose frame_seq repeats the last delivered frame is
- * ignored, so a frame is never delivered twice, and a meta arriving with a
- * stale (backwards) PSN is ignored without touching any counter.
+ *  IHL   + 6  2      UDP checksum (accepted; masked to 0xFFFF in Annex A17 ICRC)
+ *  IHL+8  + 0  1     IBTA BTH OpCode:
+ *                      0x2A UC RDMA Write Only, 0x2B UC RDMA Write Only w/ Imm
+ *                      0x0A RC RDMA Write Only, 0x0B RC RDMA Write Only w/ Imm
+ *             + 1  1 SE(1) | M(1) | PadCnt(2) | TVer(4)
+ *             + 2  2 P_Key (BE u16)
+ *             + 4  1 FECN|BECN|Resv6 (masked to 0xFF in Annex A17 ICRC)
+ *             + 5  3 DestQP (24-bit BE)
+ *             + 8  1 AckReq(1) | Resv7(7)
+ *             + 9  3 PSN (24-bit BE)
+ *  IHL+8  +12  8     IBTA RETH virtual address (BE u64)
+ *             +20  4 IBTA RETH rkey (BE u32)
+ *             +24  4 IBTA RETH DMALen (BE u32, unpadded payload length)
+ *  IHL+8  +28 0|4    Optional IBTA ImmDt (BE u32, iff OpCode is 0x2B or 0x0B)
+ *  ...        wlen   RDMA write payload
+ *  ...        pad    0..3 zero padding bytes (so wlen + pad is a multiple of 4)
+ *  end-4       4     IBTA Annex A17 ICRC (LITTLE-endian)
  */
 
 #include "hml_roce_demux.h"
@@ -45,22 +36,37 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- receive-side wire constants (mirror of src/transports/rocev2) -------- */
+/* ---- IBTA Annex A17 receive-side wire constants ------------------------- */
 #define HML_RX_IP_MIN 20u
 #define HML_RX_IP_MAX 60u
 #define HML_RX_UDP_LEN 8u
 #define HML_RX_PROTO_UDP 17u
 #define HML_RX_BTH_LEN 12u
 #define HML_RX_RETH_LEN 16u
+#define HML_RX_IMM_LEN 4u
+#define HML_RX_ICRC_LEN 4u
+
 #define HML_RX_BTH_OFF_OPCODE 0u
-#define HML_RX_BTH_OFF_PSN 3u /* 24-bit, big-endian */
+#define HML_RX_BTH_OFF_FLAGS 1u
+#define HML_RX_BTH_OFF_PKEY 2u
+#define HML_RX_BTH_OFF_RESV8A 4u
+#define HML_RX_BTH_OFF_DEST_QP 5u /* 24-bit BE */
+#define HML_RX_BTH_OFF_PSN 9u     /* 24-bit BE */
+
 #define HML_RX_RETH_OFF_VA 0u
 #define HML_RX_RETH_OFF_RKEY 8u
 #define HML_RX_RETH_OFF_LEN 12u
-#define HML_RX_ICRC_LEN 4u
+
 #define HML_RX_PSN_MASK 0x00FFFFFFu
+#define HML_RX_QPN_MASK 0x00FFFFFFu
+
 #define HML_RX_OPCODE_UC_RDMA_WRITE 0x2Au
+#define HML_RX_OPCODE_UC_RDMA_WRITE_IMM 0x2Bu
 #define HML_RX_OPCODE_RC_RDMA_WRITE 0x0Au
+#define HML_RX_OPCODE_RC_RDMA_WRITE_IMM 0x0Bu
+
+#define HML_RX_ICRC_SEED 0xDEBB20E3u /* crc32_raw(0xFFFFFFFF, 8x0xFF) */
+
 #define HML_RX_META_LEN 20u
 #define HML_RX_MAX_DG 2048u
 #define HML_RX_MAX_WINDOW (16u * 1024u * 1024u)
@@ -80,12 +86,7 @@ struct hml_roce_rx {
 };
 
 /*
- * CRC-32/IEEE table (reflected, poly 0xEDB88320), generated as
- *   tab[i] = the byte-wise reflected CRC-32 of the value i
- * It is the standard zlib-style table; hml_crc32_ieee() walks the same algorithm
- * one bit at a time and costs ~100 us per KiB on the reference host, which is
- * ~100x too slow for a 1.5 KiB-per-packet data path. Every use of this table is
- * pinned against hml_crc32_ieee() by tests/m3/test_roce_hdr.c.
+ * CRC-32/IEEE table (reflected, poly 0xEDB88320).
  */
 static const uint32_t hml_rx_crc32_tab[256] = {
     0x00000000U, 0x77073096U, 0xEE0E612CU, 0x990951BAU, 0x076DC419U, 0x706AF48FU,
@@ -132,7 +133,7 @@ static const uint32_t hml_rx_crc32_tab[256] = {
     0x54DE5729U, 0x23D967BFU, 0xB3667A2EU, 0xC4614AB8U, 0x5D681B02U, 0x2A6F2B94U,
     0xB40BBE37U, 0xC30C8EA1U, 0x5A05DF1BU, 0x2D02EF8DU
 };
-/* Table-driven twin of hml_crc32_ieee(); pinned against it by tests/m3. */
+
 static uint32_t rx_crc32(uint32_t state, const void *data, size_t n) {
   const uint8_t *p = (const uint8_t *)data;
   uint32_t crc = state;
@@ -143,6 +144,29 @@ static uint32_t rx_crc32(uint32_t state, const void *data, size_t n) {
 
 static uint32_t rx_crc32_all(const void *data, size_t n) {
   return ~rx_crc32(0xFFFFFFFFu, data, n);
+}
+
+/* IBTA Annex A17 Invariant CRC over [d .. d + ihl + 8 + cov), bit-identical to
+ * Linux drivers/infiniband/sw/rxe/rxe_icrc.c. */
+static uint32_t rx_icrc_ipv4(const uint8_t *d, size_t ihl, size_t cov) {
+  const size_t hdr_len = ihl + HML_RX_UDP_LEN + HML_RX_BTH_LEN;
+  uint8_t pshdr[HML_RX_IP_MAX + HML_RX_UDP_LEN + HML_RX_BTH_LEN];
+  memcpy(pshdr, d, hdr_len);
+
+  pshdr[1] = 0xFFu;
+  pshdr[8] = 0xFFu;
+  pshdr[10] = 0xFFu;
+  pshdr[11] = 0xFFu;
+  pshdr[ihl + 6u] = 0xFFu;
+  pshdr[ihl + 7u] = 0xFFu;
+  pshdr[ihl + HML_RX_UDP_LEN + HML_RX_BTH_OFF_RESV8A] = 0xFFu;
+
+  uint32_t crc = HML_RX_ICRC_SEED;
+  crc = rx_crc32(crc, pshdr, hdr_len);
+  if (cov > HML_RX_BTH_LEN) {
+    crc = rx_crc32(crc, d + hdr_len, cov - HML_RX_BTH_LEN);
+  }
+  return ~crc;
 }
 
 /* ---- little-endian record access ---------------------------------------- */
@@ -164,8 +188,8 @@ static void rx_meta(hml_roce_rx_t *r, const uint8_t *m, uint32_t len) {
     return;
   }
   uint32_t magic = rx_le32(m + 0);
-  const uint16_t stream_id = rx_le16(m + 4); /* informational: one window == one stream */
-  const uint16_t mflags = rx_le16(m + 6);    /* HML_FLAG_* of the last fragment */
+  const uint16_t stream_id = rx_le16(m + 4);
+  const uint16_t mflags = rx_le16(m + 6);
   uint32_t frame_seq = rx_le32(m + 8);
   uint32_t frame_bytes = rx_le32(m + 12);
   uint32_t frame_crc = rx_le32(m + 16);
@@ -236,20 +260,45 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
   }
 
   const uint8_t *bth = udp + HML_RX_UDP_LEN;
-  const size_t cov = paylen - HML_RX_ICRC_LEN; /* ICRC coverage = BTH..payload */
+  const size_t cov = paylen - HML_RX_ICRC_LEN; /* BTH .. end-of-pad */
   const uint8_t *icrc = bth + cov;
 
   /* ICRC first: an integrity failure invalidates everything behind it. */
   if (r->cfg.verify_icrc) {
     uint32_t got = rx_le32(icrc);
-    if (got != rx_crc32_all(bth, cov)) {
+    if (got != rx_icrc_ipv4(d, ihl, cov)) {
       r->st.icrc_err++;
       return;
     }
   }
 
   uint8_t op = bth[HML_RX_BTH_OFF_OPCODE];
-  if (op != HML_RX_OPCODE_UC_RDMA_WRITE && op != HML_RX_OPCODE_RC_RDMA_WRITE) {
+  bool has_imm = false;
+  if (op == HML_RX_OPCODE_UC_RDMA_WRITE || op == HML_RX_OPCODE_RC_RDMA_WRITE) {
+    has_imm = false;
+  } else if (op == HML_RX_OPCODE_UC_RDMA_WRITE_IMM || op == HML_RX_OPCODE_RC_RDMA_WRITE_IMM) {
+    has_imm = true;
+  } else {
+    r->st.proto_err++;
+    return;
+  }
+
+  const size_t imm_len = has_imm ? HML_RX_IMM_LEN : 0u;
+  if (cov < fixed + imm_len) {
+    r->st.proto_err++;
+    return;
+  }
+
+  /* Verify IBTA BTH TVer == 0 and optional DestQP filter. */
+  if ((bth[HML_RX_BTH_OFF_FLAGS] & 0x0Fu) != 0u) {
+    r->st.proto_err++;
+    return;
+  }
+  const uint32_t pad_cnt = (uint32_t)((bth[HML_RX_BTH_OFF_FLAGS] >> 4) & 3u);
+  const uint32_t dest_qp = ((uint32_t)bth[HML_RX_BTH_OFF_DEST_QP] << 16) |
+                           ((uint32_t)bth[HML_RX_BTH_OFF_DEST_QP + 1] << 8) |
+                           (uint32_t)bth[HML_RX_BTH_OFF_DEST_QP + 2];
+  if (r->cfg.dest_qp != 0u && dest_qp != (r->cfg.dest_qp & HML_RX_QPN_MASK)) {
     r->st.proto_err++;
     return;
   }
@@ -257,9 +306,17 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
   const uint8_t *reth = bth + HML_RX_BTH_LEN;
   uint64_t va = hml_get_be64(reth + HML_RX_RETH_OFF_VA);
   uint32_t rkey = hml_get_be32(reth + HML_RX_RETH_OFF_RKEY);
-  uint32_t wlen = hml_get_be32(reth + HML_RX_RETH_OFF_LEN) & HML_RX_PSN_MASK;
-  const uint8_t *pay = reth + HML_RX_RETH_LEN;
-  if (wlen != cov - fixed) { /* no immediate, no padding inside the datagram */
+  uint32_t wlen = hml_get_be32(reth + HML_RX_RETH_OFF_LEN);
+  const uint8_t *pay = reth + HML_RX_RETH_LEN + imm_len;
+
+  /* IBTA alignment rule: payload + pad_cnt must equal remaining bytes and be a
+   * multiple of 4 bytes, with minimal pad_cnt == (4 - (wlen & 3)) & 3. */
+  const size_t wire_body = cov - fixed - imm_len;
+  if (wire_body < pad_cnt || (wire_body & 3u) != 0u) {
+    r->st.proto_err++;
+    return;
+  }
+  if (wlen != (uint32_t)(wire_body - pad_cnt) || pad_cnt != ((4u - (wlen & 3u)) & 3u)) {
     r->st.proto_err++;
     return;
   }
@@ -278,8 +335,8 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
     }
   }
 
-  /* PSN continuity. Packets dropped above (bad ICRC / bad rkey / bad VA) never
-   * advance the receiver PSN, so they show up as a gap on the next datagram. */
+  /* PSN continuity (IBTA BTH bytes 9..11). Packets dropped above never advance
+   * receiver PSN, so they surface as a gap on the next datagram. */
   uint32_t psn = ((uint32_t)bth[HML_RX_BTH_OFF_PSN] << 16) |
                  ((uint32_t)bth[HML_RX_BTH_OFF_PSN + 1] << 8) |
                  (uint32_t)bth[HML_RX_BTH_OFF_PSN + 2];
@@ -293,11 +350,18 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
   r->have_psn = true;
   r->last_psn = psn;
 
+  if (has_imm) {
+    r->st.imm_pkts++;
+    r->st.last_imm = hml_get_be32(reth + HML_RX_RETH_LEN);
+  }
+
   if (is_meta) {
     rx_meta(r, pay, wlen);
     return;
   }
-  memcpy(r->win + (size_t)(va - r->cfg.window_base), pay, wlen);
+  if (wlen > 0u) {
+    memcpy(r->win + (size_t)(va - r->cfg.window_base), pay, wlen);
+  }
   r->st.writes++;
   r->st.bytes += wlen;
 }

@@ -32,7 +32,7 @@ static void on_signal(int sig) {
 static void usage(const char *argv0) {
   fprintf(stderr,
           "usage: %s [--port N] [--window-base HEX] [--window-len N] [--frame-size N]\n"
-          "          [--rkey HEX] [--frames N] [--no-icrc] [--verbose]\n",
+          "          [--rkey HEX] [--qp N] [--frames N] [--no-icrc] [--verbose]\n",
           argv0);
 }
 
@@ -111,6 +111,8 @@ int main(int argc, char **argv) {
       cfg.frame_size = (uint32_t)v;
     } else if (strcmp(a, "--rkey") == 0) {
       cfg.rkey = (uint32_t)v;
+    } else if (strcmp(a, "--qp") == 0) {
+      cfg.dest_qp = (uint32_t)v;
     } else if (strcmp(a, "--frames") == 0) {
       want_frames = v;
     } else {

@@ -100,6 +100,52 @@ void hml_verbs_cfg_default(hml_verbs_cfg *cfg) {
 }
 
 #if VERBS_NATIVE
+/* Detect an IPv4-mapped RoCEv2 GID (::ffff:a.b.c.d with sysfs type "RoCE v2")
+ * when the caller left gid_idx == 0 and GID[0] is IPv6 link-local. */
+static uint8_t select_ipv4_rocev2_gid_idx(struct ibv_context *ctx, const char *dev_name,
+                                          uint8_t port, uint8_t requested_idx) {
+  if (requested_idx != 0u || !ctx || !dev_name) return requested_idx;
+  struct ibv_port_attr pattr;
+  if (ibv_query_port(ctx, port, &pattr) != 0) return requested_idx;
+  int tbl_len = pattr.gid_tbl_len;
+  if (tbl_len > 64) tbl_len = 64;
+
+  uint8_t fallback_v4 = requested_idx;
+  bool found_v4 = false;
+
+  for (int idx = 0; idx < tbl_len; idx++) {
+    union ibv_gid g;
+    if (ibv_query_gid(ctx, port, idx, &g) != 0) continue;
+    /* Check IPv4-mapped IPv6 prefix: 10 zero bytes, 0xFF, 0xFF, non-zero IPv4. */
+    bool is_v4 = (g.raw[10] == 0xFFu && g.raw[11] == 0xFFu &&
+                  (g.raw[12] | g.raw[13] | g.raw[14] | g.raw[15]) != 0u);
+    for (int k = 0; k < 10 && is_v4; k++) {
+      if (g.raw[k] != 0u) is_v4 = false;
+    }
+    if (!is_v4) continue;
+
+    /* Linux ib_cache populates RoCE v1 then RoCE v2 for each IP; keep the
+     * latest IPv4 entry as fallback if sysfs gid_attrs/types is unavailable. */
+    fallback_v4 = (uint8_t)idx;
+    found_v4 = true;
+
+    /* Prefer explicit "RoCE v2" GID type if sysfs exposes gid_attrs/types. */
+    char path[256];
+    snprintf(path, sizeof(path), "/sys/class/infiniband/%s/ports/%u/gid_attrs/types/%d",
+             dev_name, (unsigned)port, idx);
+    FILE *fp = fopen(path, "r");
+    if (fp) {
+      char line[64] = {0};
+      if (fgets(line, sizeof(line), fp) && strstr(line, "RoCE v2") != NULL) {
+        (void)fclose(fp);
+        return (uint8_t)idx;
+      }
+      (void)fclose(fp);
+    }
+  }
+  return found_v4 ? fallback_v4 : requested_idx;
+}
+
 static hml_status modify_qp_to_rtr(struct ibv_qp *qp, hml_verbs_qp_type_t qp_type,
                                    uint8_t port, uint8_t gid_idx, uint8_t hop_limit,
                                    uint8_t sl, uint32_t remote_qp, uint32_t remote_psn,
@@ -127,6 +173,8 @@ static hml_status modify_qp_to_rtr(struct ibv_qp *qp, hml_verbs_qp_type_t qp_typ
   }
 
   if (ibv_modify_qp(qp, &attr, flags) != 0) {
+    fprintf(stderr, "hml_verbs_rx: ibv_modify_qp(RTR) failed: errno=%d (%s) port=%u gid_idx=%u\n",
+            errno, strerror(errno), (unsigned)port, (unsigned)gid_idx);
     return HML_ERR_STATE;
   }
   return HML_OK;
@@ -149,6 +197,8 @@ static hml_status modify_qp_to_rts(struct ibv_qp *qp, hml_verbs_qp_type_t qp_typ
   }
 
   if (ibv_modify_qp(qp, &attr, flags) != 0) {
+    fprintf(stderr, "hml_verbs_rx: ibv_modify_qp(RTS) failed: errno=%d (%s)\n", errno,
+            strerror(errno));
     return HML_ERR_STATE;
   }
   return HML_OK;
@@ -275,6 +325,8 @@ hml_status hml_verbs_rx_open(hml_verbs_rx_t **out, const hml_verbs_cfg *cfg) {
                   rx->rkey     = rx->mr->rkey;
                   rx->lkey     = rx->mr->lkey;
 
+                  rx->cfg.gid_idx = select_ipv4_rocev2_gid_idx(rx->ctx, rx->dev_name,
+                                                               attr.port_num, rx->cfg.gid_idx);
                   (void)ibv_query_gid(rx->ctx, attr.port_num, rx->cfg.gid_idx,
                                       (union ibv_gid *)rx->local_gid);
 

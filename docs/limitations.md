@@ -58,36 +58,37 @@ interoperability. A real NIC may reject or mis-parse our packets.
 
 ---
 
-## 3. MCU readiness: **not ready on a small MCU**
+## 3. MCU readiness: **cross-compiled, not yet hardware-benchmarked on silicon**
 
-The project is named for MCUs, but **`v0.2.0-ship` does not fit on a small MCU.**
-This is a design gap, not a tuning problem.
+### 3.1 Reassembly memory and static-buffer profile
 
-### 3.1 The 2 MiB blocker
+* **`hml_reasm_open(r, 0)`** still allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB
+  of heap** (staging + gather) by default, plus ~9.8 KiB of fixed per-context
+  state — do **not** call it with `cap = 0` on a small MCU.
+* **`hml_reasm_open_buffers()`** provides a zero-heap, caller-supplied
+  static-buffer reassembly API (verified in `examples/hello/hello_hml.c`), and
+  an MCU **sender** does not need the reassembler at all (**1,790 B Flash**
+  sender-only core on ARM Cortex-M4 `-Os`).
+* Note that `capacity` is a hard ceiling: a frame larger than `capacity` is
+  **poisoned and dropped whole** (`frames_dropped++`), never delivered. Pair it
+  with `hml_stream_cfg.max_frame_bytes` at the sender.
 
-`hml_reasm_open(r, 0)` allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB of heap**
-(staging + gather) by default, plus ~9 KiB of fixed per-context state.
-
-**There is no static-buffer or caller-buffer reassembly API.** If your MCU has
-less than ~2 MiB of free heap, this library does not fit.
-
-The partial workaround is a smaller `cap`, but understand what it does: a frame
-larger than `cap` is **poisoned and dropped whole** (`frames_dropped++`), never
-delivered. So `cap` is a promise that frames never exceed it, not a buffer knob.
-Pair it with `hml_stream_cfg.max_frame_bytes`, which also enforces the limit at
-the sender. This works, but it means **MCU frames must be well under 1 MiB.**
-
-### 3.2 The two MCU ports are unverified
+### 3.2 MCU ports are cross-compiled, not yet run on physical silicon
 
 `ports/freertos_lwip` and `ports/esp_idf` each have a real path **and** a
-host-buildable stub. The host build compiles the stub, so:
+host-buildable stub:
 
-* **A green host build proves nothing about the real MCU path.**
-* Neither port has been compiled by its own toolchain (ESP-IDF, arm-none-eabi).
-* Neither has been run on hardware.
-* **No measured task stack depths exist for any port.**
+* Both real paths (`HML_PORT_HAVE_ESP_IDF=1` using thread-safe `lwip/sockets.h`
+  + `esp_timer`, and `HML_PORT_HAVE_FREERTOS=1` using lwIP raw UDP PCBs +
+  `LOCK_TCPIP_CORE`) are cross-compiled cleanly with `arm-none-eabi-gcc -Os -Werror`
+  by `tests/m5_ports/check_mcu_ports_compile.sh` (run in CI), alongside 5
+  multi-vendor Cortex-M Renode ELFs and an ESP-IDF v5 + Wokwi project in
+  `examples/esp32_sender/`.
+* **Neither port has been flashed or benchmarked on physical ESP32/STM32 silicon.**
+* **No measured task stack depths, hardware throughput, latency, or power figures
+  exist for any MCU port.**
 
-Also: the MCU RX queue is a **hardcoded 8 datagrams** (~11 KiB) in both ports,
+Also: the FreeRTOS raw-PCB RX queue is a **hardcoded 8 datagrams** (~11 KiB),
 and its overflow has **no counter** — a dropped datagram surfaces only later as
 reassembly `gaps`, indistinguishable from wire loss.
 

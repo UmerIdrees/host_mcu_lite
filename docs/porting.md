@@ -3,9 +3,10 @@
 How to bring HML to a new target, and the constraints you will hit. Written for
 an engineer who has the source and an MCU toolchain, and wants T0 frames flowing.
 
-**Read [limitations.md](limitations.md) first.** The single hardest constraint —
-a 2 MiB reassembly allocation with no static alternative — may stop you before
-you write a line of code.
+**Read [limitations.md](limitations.md) first.** Note the memory difference
+between an MCU sender (~1.8 KB Flash, no reassembler needed) and a receiver
+(`hml_reasm_open(r, 0)` defaults to 2 MiB heap, whereas `hml_reasm_open_buffers()`
+takes caller-supplied static buffers of any bounded frame size).
 
 ---
 
@@ -109,10 +110,10 @@ wrong is the most common way to port this badly:
   (8 items on the MCU ports) and **drop with `pbuf_free` when it is full**, with
   no counter. See [backpressure.md](backpressure.md) §2.4. Size this deliberately;
   the hardcoded 8 is a starting point, not a recommendation.
-* **`SO_RCVBUF` sizing.** No port calls it. The POSIX port therefore inherits
-  the kernel's `net.core.rmem_max` default and silently drops datagrams when the
-  consumer falls behind, with no counter. If your port can size it, do. This is
-  the single highest-value port improvement you can make.
+* **`SO_RCVBUF` sizing.** `ports/posix/hml_port_posix.c` now requests a 2 MiB
+  receive buffer (best-effort; kernel clamps to `net.core.rmem_max`). On MCU
+  ports, configure lwIP's mailbox/receive buffers explicitly (`CONFIG_LWIP_SO_RCVBUF`
+  / `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE`) to avoid silent drops under bursts.
 
 ---
 
@@ -147,13 +148,15 @@ FreeRTOS, so the two share a tag and differ by build rules, not by tag.
 | Port | Directory | Tag | Status |
 | --- | --- | --- | --- |
 | POSIX host | `ports/posix` | `HML_PORT_POSIX` | **fully built and tested** on Linux |
-| FreeRTOS/lwIP | `ports/freertos_lwip` | `HML_PORT_FREERTOS` | **real and stub paths; never compiled by its own toolchain** |
-| ESP-IDF | `ports/esp_idf` | `HML_PORT_FREERTOS` | **real and stub paths; never compiled by its own toolchain** |
+| FreeRTOS/lwIP | `ports/freertos_lwip` | `HML_PORT_FREERTOS` | **real path cross-compiled (`arm-none-eabi-gcc -Os -Werror`, 616 B Flash); not yet run on physical silicon** |
+| ESP-IDF | `ports/esp_idf` | `HML_PORT_FREERTOS` | **real BSD lwIP + `esp_timer` path cross-compiled (`-Os -Werror`, 640 B Flash) + `examples/esp32_sender/`; not yet run on physical silicon** |
 
-**The honest caveat:** only the POSIX port is actually verified. The two MCU
-ports contain a real implementation guarded by `#if`s *and* a host-buildable
-stub path, and because the stub path is what the host build compiles, **a green
-host build tells you nothing about the real MCU path.** See §7.
+**The honest caveat:** only the POSIX port has been executed end-to-end on real
+sockets here. The real paths of `ports/freertos_lwip` and `ports/esp_idf` are
+verified to cross-compile cleanly with `-Werror` under `arm-none-eabi-gcc` via
+`tests/m5_ports/check_mcu_ports_compile.sh` (run in CI), while the Linux host
+CMake build compiles their stub paths. Neither MCU port has been benchmarked on
+physical hardware yet. See §7.
 
 Installed target: only `hml::hml_port_posix` is exported by `install.cmake` — an
 MCU port is a static library you link into your firmware image, not something
@@ -238,43 +241,42 @@ histogram's tail is unresolved — see [backpressure.md](backpressure.md) §4.
 
 ## 7. The MCU reality check
 
-Before you start, confirm the target can hold the memory.
+Before you start, confirm which profile your target needs:
 
-**`hml_reasm_open(r, 0)` allocates `2 * HML_MAX_FRAME_SIZE` = 2 MiB of heap**
-(staging plus gather) by default, plus roughly 9 KiB of fixed per-context state
-(two slots, each with a 92-byte presence bitmap and 735-entry offset/length
-tables for `HML_MAX_FRAGS` = 735).
-
-**There is no static or caller-buffer reassembly API.** This is the blocker, and
-it is a design gap, not a configuration problem:
-
-* If your MCU has **less than ~2 MiB of free heap**, `v0.2.0-ship` does not fit,
-  full stop. Many small MCUs have less total RAM than the allocation.
-* The obvious workaround — call `hml_reasm_open(r, cap)` with a smaller `cap` —
-  trades memory for correctness: a frame larger than `cap` is **poisoned and
-  dropped whole** (`frames_dropped++`), never delivered. So `cap` is effectively
-  a *maximum frame size you promise never to exceed*, not a buffer knob. Set it
-  and then guarantee it at the sender with
-  `hml_stream_cfg.max_frame_bytes`.
-* `max_frame_bytes` also caps the stream (`HML_ERR_TOOLARGE` past it), so this
-  is a coherent configuration — but it means **MCU frames must be smaller than
-  1 MiB**, and typically far smaller.
+* **MCU sender-only profile** (typical sensor node, e.g. `examples/esp32_sender/`):
+  does **not** link `hml_reasm.c` at all. Measured ARM Cortex-M4 (`-Os`) Flash
+  footprint is **1,790 B** (`crc` + `protocol` + `stream` + `transport` + `udp`)
+  plus **616–640 B** for the FreeRTOS/ESP-IDF port, with **32 B `.bss`** and a
+  single 1,458-byte datagram buffer.
+* **MCU receiver / reassembler**:
+  * **`hml_reasm_open(r, 0)`** allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB of
+    heap** (staging plus gather) by default, plus ~9.8 KiB of fixed per-context
+    state (two slots, each with a 92-byte presence bitmap and 735-entry
+    offset/length tables for `HML_MAX_FRAGS` = 735). Do **not** pass `0` on a
+    small MCU.
+  * **`hml_reasm_open_buffers(out, ctx_mem, ctx_mem_size, staging_buf, gather_buf, capacity)`**
+    provides a **zero-heap, caller-supplied static-buffer** reassembly API (use
+    `hml_reasm_ctx_size()` to size `ctx_mem`). See `examples/hello/hello_hml.c`
+    for a complete working example.
+  * Remember that `capacity` is a hard frame-size ceiling: any frame larger than
+    `capacity` is poisoned and dropped whole (`frames_dropped++`). Pair it with
+    `hml_stream_cfg.max_frame_bytes` at the sender.
 
 Also budget for:
 
-* The **8-deep** MCU receive queue (~11 KiB of datagrams), whose overflow is
-  unaccounted — it shows up only as reassembly `gaps`.
-* FreeRTOS **config knobs** documented at the top of `ports/esp_idf/hml_port_esp.c`:
-  `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE`, `CONFIG_LWIP_TCPIP_MBOX_SIZE`, and
-  `CONFIG_LWIP_SO_RCVBUF`.
-* **Task stack depth.** No measured figures exist for any port. Measure
-  `hml_control_poll` and the demux loop on your target; this is unverified
-  everywhere.
+* The **8-deep** FreeRTOS/lwIP raw-PCB receive queue (~11 KiB of datagrams),
+  whose overflow is unaccounted — it shows up only as reassembly `gaps`. (The
+  ESP-IDF port uses thread-safe `lwip/sockets.h` BSD sockets instead of raw PCBs.)
+* ESP-IDF / lwIP **config knobs** in `examples/esp32_sender/sdkconfig.defaults`
+  (e.g. `CONFIG_LWIP_SO_RCVBUF=y`, `CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144`).
+* **Task stack depth.** No measured silicon figures exist for any port. Measure
+  `hml_control_poll` and the sender/demux loop on your target board.
 
-The honest summary: **T0 on a desktop is not evidence that T0 fits on your
-MCU**, and the two MCU ports in the tree have never been run on real hardware or
-compiled by their own toolchains. Plan for a porting effort, not a config flip.
-The first thing to build is the static-buffer reassembly API.
+The honest summary: the embedded core and real MCU port paths now cross-compile
+cleanly with `arm-none-eabi-gcc -Os -Werror` (`tests/m5_ports/check_mcu_ports_compile.sh`)
+and have a zero-heap static-buffer reassembly API, **but neither MCU port has
+been flashed or benchmarked on physical hardware yet.** Plan for hardware
+bring-up and stack/buffer tuning on your board.
 
 ---
 

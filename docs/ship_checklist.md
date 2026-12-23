@@ -16,19 +16,21 @@ Version: `0.2.0` (from `include/hml/hml_version.h`). Protocol version: `1`
 | **T0** | Framed UDP data plane, `hml_gen` -> `hml_host`, all platforms | **DONE** (host & Renode emulated MCU) |
 | **T1a** | Socket-crafted RoCEv2 + EOF metadata, `hml_gen_roce` -> `hml_host` | **DONE as a self-test**; zero drop over 65,000 pkts |
 | **T1b** | Soft-RoCE (`rdma_rxe` / `rxe0`) over TAP (`tap0`) verbs lab | **DONE & VERIFIED** (kernel module + Renode MAC bridge) |
-| **Holoscan AI** | NVIDIA Holoscan Custom Operator (`HmlReceiverOp` -> DLPack -> AI Inference) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, 1,332 MB/s) |
-| **Renode E2E** | STM32F767ZI Cortex-M7 DMA -> lwIP ARP -> Wire -> Holoscan Graph | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, Test #66) |
-| **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 47/47 tests passed, zero defects) |
+| **Holoscan AI** | NVIDIA Holoscan Custom Operator (`HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` + `hml_dlpack_receiver.py --selftest`) |
+| **Renode E2E** | STM32F767ZI Cortex-M7 DMA -> lwIP ARP -> Wire -> Holoscan Graph | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, skips with 77 when Renode absent) |
+| **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 48/48 tests passed, zero defects) |
+| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 7,127 B full / 1,790 B sender-only Flash; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |
 | **M6b** | hololink / Emulator control interop (BOOTP + ECB + DataChannel) | **NOT IMPLEMENTED** — out of scope by user decision |
 
-**The verified summary:** this release ships a working, fully-tested T0 and RoCEv2
-pipeline connecting physical and Renode-emulated microcontrollers to both Linux
-Kernel Soft-RoCE (`rdma_rxe`) and NVIDIA Holoscan AI application graphs. Full memory
-safety has been verified under GCC 15 AddressSanitizer and UndefinedBehaviorSanitizer.
+**The verified summary:** this release ships a working, tested T0 UDP and experimental
+RoCEv2 pipeline with cross-compiled MCU ports, Renode-emulated Cortex-M images,
+Linux Soft-RoCE (`rdma_rxe`) support, and a multi-tier C++/Python DLPack receiver
+bridge (`HmlReceiverEngine` + `libhml_py_bridge.so`). Full memory safety has been
+verified under GCC 15 AddressSanitizer and UndefinedBehaviorSanitizer.
 
 Build health: **clean** with `-DHML_WARNINGS_AS_ERRORS=ON` (exit 0, zero warnings).
-Test suite: **66 registered tests** in CTest suite (all passing or cleanly skipped).
+Test suite: **67 registered tests** in CTest suite (60 passed, 7 Renode smoke/E2E cleanly skipped when Renode is not installed).
 
 ---
 

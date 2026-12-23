@@ -1,5 +1,10 @@
 # Host MCU Lite (`hml`)
 
+[![CI](https://github.com/UmerIdrees/host_mcu_lite/actions/workflows/ci.yml/badge.svg)](https://github.com/UmerIdrees/host_mcu_lite/actions/workflows/ci.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/UmerIdrees/host_mcu_lite)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A small, independent C11 sensor-bridge library: sensor-agnostic framing with a
 real EOF model, a UDP control plane, and a socket-crafted RoCEv2 data plane that
 needs no ConnectX card and no `libibverbs`, built to bridge microcontrollers and
@@ -38,9 +43,15 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Expect `100% tests passed, 0 tests failed out of 66` (60 passed, 6 headless GUI smoke tests skipped with code 77). The suite is timing
+Expect `100% tests passed, 0 tests failed out of 67` (60 passed, 7 Renode smoke/E2E tests skipped with code 77 when Renode is not installed). The suite is timing
 sensitive on a loaded machine; see [Test flakiness](#test-flakiness) before you
 conclude the build is broken from one red run.
+
+To try the minimal zero-heap static-buffer framing and reassembly example (`hml_reasm_open_buffers`):
+
+```sh
+./build/examples/hello/hello_hml
+```
 
 ### 3. Send real data over T0 (framed UDP) on loopback
 
@@ -137,9 +148,35 @@ cmake --build build_asan -j$(nproc)
 ctest --test-dir build_asan --output-on-failure -E "renode"
 ```
 
-Expect 100% pass across all 47 unit, fuzz, soak, and matrix tests with zero leaks, zero buffer overruns, and zero undefined behavior.
+Expect 100% pass across all 48 unit, example, fuzz, soak, and matrix tests with zero leaks, zero buffer overruns, and zero undefined behavior.
 
-### 9. Install and consume
+### 9. Python DLPack Bridge (`PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
+
+`examples/holoscan_operator/libhml_py_bridge.so` + [`hml_dlpack_receiver.py`](examples/holoscan_operator/hml_dlpack_receiver.py) expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) with zero Python build-time dependencies — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU tensors otherwise:
+
+```sh
+python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
+```
+
+To run end-to-end live UDP ingestion into a **free NVIDIA T4 GPU** running a PyTorch 1D-CNN anomaly detector, open [`notebooks/hml_colab_gpu_demo.ipynb`](notebooks/hml_colab_gpu_demo.ipynb) in Google Colab (or open this repo directly in GitHub Codespaces via [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json)).
+
+### 10. MCU Cross-Compile Verification & ESP32 Sender
+
+Verify the embedded C11 library and the real `HML_PORT_HAVE_ESP_IDF` / `HML_PORT_HAVE_FREERTOS` port paths with `arm-none-eabi-gcc -Os -Werror` (Cortex-M4 Thumb-2):
+
+```sh
+bash tests/m5_ports/check_mcu_ports_compile.sh
+```
+
+Measured ARM Cortex-M4 (`-Os`, `-Werror`) footprints:
+- **Sender-only profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,790 B Flash**, **32 B `.bss`** (0 B `.data`)
+- **Full embedded library** (protocol + core + reasm + udp + control + discovery + bridge): **7,127 B Flash**, **32 B `.bss`** (0 B `.data`)
+- **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **640 B Flash**, **0 B RAM**
+- **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue): **616 B Flash**, **0 B RAM**
+
+For an ESP-IDF v5 + Wokwi Wi-Fi UDP sensor sender project ready to configure and flash on ESP32 / ESP32-S3 / ESP32-C3, see [`examples/esp32_sender/`](examples/esp32_sender/README.md).
+
+### 11. Install and consume
 
 ```sh
 cmake --install build --prefix /tmp/hml
@@ -176,23 +213,27 @@ The most useful thing a repo can tell you is where it stops.
 | RoCEv2 RC and UC dual-mode framing with hardware Immediate data | `test_roce_hdr`, `test_verbs_rx`, `hml_rocev2.c` |
 | Multi-Tier Holoscan Custom Operator (`HmlReceiverOp`) & AI Pipeline | `examples/holoscan_operator`, `examples/holoscan_ai_pipeline` |
 | 6-Way Verification Matrix (all transport x tier paths) | `test_6way_matrix`, `tests/matrix/test_6way_matrix.sh` |
+| Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers`) | `examples/hello/hello_hml.c`, `example_hello_hml` |
+| Python DLPack zero-copy bridge (`PyTorch` / `NumPy`) & Colab GPU notebook | `libhml_py_bridge.so`, `examples/holoscan_operator/hml_dlpack_receiver.py --selftest`, `notebooks/hml_colab_gpu_demo.ipynb` |
+| ARM Cortex-M4 cross-compile of core + real ESP-IDF & FreeRTOS+lwIP ports | `tests/m5_ports/check_mcu_ports_compile.sh`, 5 Cortex-M Renode vendor ELFs, `.github/workflows/ci.yml` |
+| ESP32 Wi-Fi UDP sensor sender (ESP-IDF v5 + Wokwi) | `examples/esp32_sender/` |
+| Bounded soak, 6 parser/device fuzz targets, and ASan + UBSan CI | `tests/fuzz`, `tests/soak`, `.github/workflows/ci.yml` |
 
 ### Test flakiness
 
-Three tests are timing sensitive and fail intermittently on a loaded or
-cold-cache machine, on a machine with no RoCE NIC, no GPU, no RDMA, no root and
-no network. Observed here, all three reproduce on the *first* `ctest` run after a
-fresh build:
+The POSIX port now requests a 2 MiB `SO_RCVBUF` (clamped by kernel `rmem_max`)
+to prevent burst drops on loopback, and `hml_control.c` falls back to `127.0.0.1`
+for discovery beacons if `255.255.255.255` has no route on an offline/loopback-only
+host. Even so, timing-sensitive tests can still occasionally fail on a heavily
+loaded machine:
 
 | Test | Symptom under load | Root cause |
 | --- | --- | --- |
 | `test_loopback` | `p99 <= L_BUDGET_US` fails | p99 EOF latency over the 40 ms loopback budget; the tail is receiver-side scheduler delay, not wire time |
-| `test_bridge_lifecycle` | `discovery beacon` returns `HML_ERR_TIMEOUT` (6) | the 500 ms beacon wait missed its 1 Hz beacon while the VM was busy |
-| `test_roce_e2e` | `eof_frames=501, want 500`; `phase B 0 of 100 frames survived 2% loss` | the loopback UDP receive buffer overflowed, so datagrams were dropped by the kernel |
+| `test_bridge_lifecycle` | `discovery beacon` returns `HML_ERR_TIMEOUT` (6) | the beacon wait missed its cadence while the VM was heavily stalled |
+| `test_roce_e2e` | `eof_frames` or loss-phase mismatch | kernel loopback UDP receive buffer overflowed when `rmem_max` is capped low |
 
-All three pass on a warm build. The fix is socket-buffer sizing and
-deadline tolerance, not a different protocol — see
-[docs/backpressure.md](docs/backpressure.md) and the open items in
+See [docs/backpressure.md](docs/backpressure.md) and the open items in
 [docs/ship_checklist.md](docs/ship_checklist.md).
 
 ### What this is not
@@ -211,24 +252,27 @@ Do not claim any of the following for this project.
   single captured byte of real wire traffic. There is no pcap artifact anywhere
   in this repository.
 * **T2 (real RoCE NIC, GPU Direct, peermem) is deferred.** The capability probe
-  has found no RoCE NIC and no GPU on any machine this has run on.
-* **The MCU ports are API-complete stubs.** A green `test_ports_api` says the
-  function surface exists, not that anything runs. No FreeRTOS/lwIP or ESP-IDF
-  code has been compiled by its real toolchain, no datagram has crossed an lwIP
-  stack, and there is no throughput, latency or power number for any port.
-* **The library is not yet usable unmodified on a small MCU.**
-  `hml_reasm_open(..., 0)` still allocates two 1 MiB buffers (staging plus
-  index-order gather) on the heap, and there is no static/caller-buffer
-  reassembly API. A port integrator must land that first — see
-  [docs/porting.md](docs/porting.md) and
+  has found no RoCE NIC and no GPU-Direct peermem peer on CI machines here.
+* **MCU ports are cross-compiled, not yet hardware-benchmarked on silicon.** The
+  real `HML_PORT_HAVE_ESP_IDF` (BSD lwIP sockets + `esp_timer`) and
+  `HML_PORT_HAVE_FREERTOS` (raw lwIP UDP PCB + `LOCK_TCPIP_CORE`) paths now
+  cross-compile cleanly under `arm-none-eabi-gcc -Os -Werror`
+  (`tests/m5_ports/check_mcu_ports_compile.sh`, verified in CI), and
+  `examples/esp32_sender/` ships an ESP-IDF v5 + Wokwi project — however, neither
+  port has been flashed or benchmarked on physical ESP32/STM32 silicon, so there
+  are no hardware throughput, latency, stack-depth, or power figures yet.
+* **Default heap reassembly still assumes host RAM unless configured for MCUs.**
+  `hml_reasm_open(..., 0)` still allocates two 1 MiB heap buffers by default.
+  Constrained MCUs should either use the ~1.8 KB Flash sender-only profile or
+  call `hml_reasm_open_buffers()` with caller-supplied static buffers (as shown
+  in `examples/hello/hello_hml.c`). See [docs/porting.md](docs/porting.md) and
   [docs/limitations.md](docs/limitations.md).
-* **The Soft-RoCE (`rdma_rxe`) lab has never been run**, only its fail-closed
-  skip path, which is itself a test.
-* **Soak, fuzz and ABI freeze have not been done.** That is why the ABI is not
-  frozen. A 1-hour or 24-hour soak has not been run, and the header parsers have
-  not been fuzzed.
-* **`hml_gen` is T0-only.** `--xport rocev2` fails with `unknown transport`;
-  there is no standalone T1a mode in that tool. Use `hml_gen_roce` for T1a.
+* **The Soft-RoCE (`rdma_rxe`) lab has never been run on CI**, only its
+  fail-closed skip path and mock path, which are tested in CTest.
+* **Multi-hour soak and ABI freeze have not been done.** Bounded soak tests
+  (`tests/soak`) and 6 fuzz targets (`tests/fuzz`) run in CTest and under
+  ASan/UBSan in CI, but a 1-hour or 24-hour soak has not been run and the `0.x`
+  ABI is not frozen.
 * **No latency figure here is a network figure.** All latency data is loopback on
   one machine, where both ends stamp and read the same `CLOCK_MONOTONIC`. There
   is no clock discipline, so the number does not transfer to two machines. See
@@ -276,33 +320,39 @@ run and its result recorded.
 Two of the pre-existing documents are known stale and are owned by another
 track: `docs/testing.md` still says "18 tests" and `docs/capability_matrix.md`
 still says latency is "not yet instrumented". Both statements are superseded —
-the suite has 25 tests and latency *is* instrumented. Use
-[docs/ship_checklist.md](docs/ship_checklist.md) as the authority until they are
-refreshed.
+the suite has 67 CTest entries (48 under ASan/UBSan excluding Renode) and
+latency *is* instrumented. Use [docs/ship_checklist.md](docs/ship_checklist.md)
+and this README as the authority until they are refreshed.
 
 ---
 
 ## Layout
 
 ```
-include/hml/     public headers (13, all installed): types, config, crc, protocol,
-                 reasm, latency, port, sock, stream, transport, sensor, ctrl, discovery
-src/core/        framer, reassembly, latency histogram, transport registry
-                 - no #ifdef anywhere (enforced by test_core_no_ifdef)
+include/hml/     public headers (installed): types, config, crc, protocol,
+                 reasm, latency, port, sock, stream, transport, sensor, ctrl,
+                 discovery, export, partition
+src/core/        framer, reassembly (heap + static-buffer), latency histogram,
+                 transport registry - no #ifdef anywhere (test_core_no_ifdef)
 src/protocol/    frame/config codecs, CRC primitives
 src/transports/  udp, rocev2 (socket-crafted)
 src/control/     discovery beacon, control server + host client
 src/bridge/      M4 bridge / peripheral windows
 src/accel/       runtime capability probe for T2
-ports/           posix (real), freertos_lwip, esp_idf (stubs on this host)
-adapters/        synthetic sensor
-host/            hml_host, hml_host_roce, hml_gen_roce, soft_roce (scripts only)
-tests/           m0_m1, m2, m3, m4, m5_ports
+ports/           posix (real + 2 MiB SO_RCVBUF), freertos_lwip, esp_idf
+                 (real ARM-cross-compiled MCU paths + host stubs)
+adapters/        synthetic sensor (hml_gen, T0 & T1a), filestream
+host/            hml_host, hml_host_roce, hml_gen_roce, verbs_rx, soft_roce
+examples/        hello (zero-heap static reasm), esp32_sender (ESP-IDF + Wokwi),
+                 firmware_dropin, holoscan_operator (C++ + Python DLPack bridge),
+                 holoscan_ai_ingest, holoscan_ai_pipeline, renode_soft_roce_e2e
+notebooks/       hml_colab_gpu_demo.ipynb (free Google Colab T4 GPU + PyTorch)
+renode/          multi-vendor Cortex-M & RISC-V emulation scripts and demos
+tests/           m0_m1, m2, m3, m4, m5_ports (+ ARM cross-compile script),
+                 e2e_cpu, fuzz, soak, matrix
+.devcontainer/   GitHub Codespaces / VS Code Devcontainer configuration
+.github/         GitHub Actions CI (Release -Werror, ASan/UBSan, ARM cross-compile)
 ```
-
-`examples/hello/` is an empty placeholder directory. The `renode/` tree and the
-`adapters/filestream/` adapter are owned by other tracks — see `docs/renode.md`
-and `docs/file_stream.md`.
 
 ---
 

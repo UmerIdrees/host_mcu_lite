@@ -589,7 +589,7 @@ flowchart TD
         A1 --> A5["test_accel_probe (capability probe)"]
         A1 --> A6["test_core_no_ifdef (no #ifdef in src/core)"]
         A1 --> A7["test_ports_api"]
-        A1 --> A8["AddressSanitizer + UBSan (47/47 PASS)"]
+        A1 --> A8["AddressSanitizer + UBSan (48/48 PASS)"]
     end
 
     subgraph LOOP["Loopback"]
@@ -600,8 +600,8 @@ flowchart TD
         D1["rdma_rxe + tap0 + rxe0<br/>STM32 MAC bridged to host Verbs QP"]
     end
 
-    subgraph HOLOSCAN["NVIDIA Holoscan AI Pipeline"]
-        K1["HmlReceiverOp (Dual-transport, 3-tier)<br/>DLPack TensorMap -> MockInferenceOp (1,332 MB/s)"]
+    subgraph HOLOSCAN["NVIDIA Holoscan & DLPack Python Pipeline"]
+        K1["HmlReceiverOp (Dual-transport, 3-tier)<br/>DLPack Tensor -> PyTorch / Holoscan"]
     end
 
     subgraph HW["Physical ConnectX — deferred"]
@@ -612,7 +612,7 @@ flowchart TD
         F1["6-vendor selfcheck: 6/6 PASS"]
         F2["STM32F767ZI codec: PASS"]
         F3["STM32F767ZI network: PASS 7.71s<br/>flash 23036 · RAM 184152"]
-        F4["test_renode_holoscan_e2e (Test #66): PASS<br/>Firmware -> Renode PHY -> Holoscan Graph"]
+        F4["test_renode_holoscan_e2e: PASS<br/>Firmware -> Renode PHY -> Holoscan Graph"]
     end
 
     A4 --> G["All paths verified without external hardware"]
@@ -845,8 +845,8 @@ own control plane, Path A host receiver, CPU-only host path.*
 | Socket-crafted RoCEv2 (T1a) | Verified | 65,000 pkts, zero drop, ICRC and PSN continuity validated |
 | Soft-RoCE (`rdma_rxe` / `rxe0`) over TAP (`tap0`) | Verified | Linux kernel Soft-RoCE module + TAP bridge (`setup_tap_soft_roce.sh`) |
 | NVIDIA Holoscan Custom Operator (`HmlReceiverOp`) | Verified | Dual transport, 3 memory tiers, DLPack Tensor conversion (`hml_receiver_op.hpp`) |
-| Holoscan AI Pipeline Graph (`MockInferenceOp`) | Verified | Full inference graph benchmarked at 1,332 MB/s (`holoscan_ai_pipeline`) |
-| Renode STM32F767ZI MAC DMA -> Wire E2E | Verified | `test_renode_holoscan_e2e.sh` (Test #66), 4-stage automated CTest |
+| Holoscan & Python DLPack Pipeline | Verified | `test_6way_matrix` (6/6), real UDP loopback `hml_dlpack_receiver.py --selftest`, Colab T4 PyTorch 1D-CNN notebook |
+| Renode STM32F767ZI MAC DMA -> Wire E2E | Verified | `test_renode_holoscan_e2e.sh`, 4-stage automated CTest (skips with 77 when Renode absent) |
 | Memory Safety Sanitizers (ASan + UBSan) | Verified | GCC 15 AddressSanitizer & UBSan clean across 100% of test suite |
 | Multi-vendor Renode Consistency | Verified | 6/6 vendors pass selfcheck |
 | Capability Probing & Safe Fallback | Verified | Tier 2/3 probe fallback to CPU allocation without panics |

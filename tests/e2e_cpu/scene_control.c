@@ -135,6 +135,15 @@ static void wait_server_rx(const srvstate *s, uint32_t target, int ms) {
   }
 }
 
+static void wait_server_bad(const srvstate *s, uint32_t target, int ms) {
+  uint64_t deadline = e2e_now_us() + (uint64_t)(ms < 0 ? 0 : (unsigned)ms) * 1000ull;
+  while (hml_control_bad_count(s->c) < target) {
+    if (e2e_budget_ms() == -1) return;
+    if (e2e_now_us() >= deadline) return;
+    e2e_sleep_us(500);
+  }
+}
+
 /* ---- phase 1: beacon golden vector ---------------------------------------- */
 
 static void phase_beacon_golden(e2e_harness *h) {
@@ -487,6 +496,9 @@ static int server_lifecycle(e2e_harness *h) {
      * token value: it is that the device keeps answering after the error. */
     uint32_t tok2 = 0u;
     E2E_OK(h, "ctrl.recovers_after_error", hml_client_ping(c, 1u, &tok2) == HML_OK);
+    /* Wait for both PING requests above to finish on the server thread so
+     * last_req and subsequent garbage rx/bad counts cannot race with PING #2. */
+    wait_server_rx(&ss, rx_before + 3u, 2000);
     uint8_t op_now = 0u;
     uint16_t flags_now = 0u, len_now = 0u;
     hml_control_last_req(srv, &op_now, &flags_now, &len_now);
@@ -497,13 +509,14 @@ static int server_lifecycle(e2e_harness *h) {
   /* A malformed datagram is accounted, not answered: bad_count increments and
    * the client never sees anything it could mistake for a response. */
   {
+    uint32_t rx_before = hml_control_rx_count(srv);
     uint32_t bad_before = hml_control_bad_count(srv);
     uint8_t junk[9] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09};
     bool sent = raw_send(ctrl_port, junk, sizeof(junk)) == 0;
-    wait_server_rx(&ss, hml_control_rx_count(srv) + 1u, 2000);
+    wait_server_bad(&ss, bad_before + 1u, 2000);
     E2E_OK(h, "ctrl.garbage_accounted",
            sent && hml_control_bad_count(srv) == bad_before + 1u &&
-               hml_control_rx_count(srv) >= bad_before + 1u);
+               hml_control_rx_count(srv) >= rx_before + 1u);
     uint32_t tok3 = 0u;
     E2E_OK(h, "ctrl.garbage_no_poison", hml_client_ping(c, 2u, &tok3) == HML_OK);
   }

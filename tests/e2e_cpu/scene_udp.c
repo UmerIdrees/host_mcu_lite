@@ -82,9 +82,9 @@ static void on_frame(void *ctx, uint16_t stream_id, uint32_t frame_seq, size_t f
                      uint32_t hash) {
   rxstate *r = (rxstate *)ctx;
   (void)stream_id;
-  (void)atomic_fetch_add(&r->calls, 1ull);
   if (frame_bytes == 0u) {
     (void)atomic_fetch_add(&r->zero_byte, 1ull);
+    (void)atomic_fetch_add(&r->calls, 1ull);
     return;
   }
   (void)atomic_fetch_add(&r->bytes, (unsigned long long)frame_bytes);
@@ -92,13 +92,16 @@ static void on_frame(void *ctx, uint16_t stream_id, uint32_t frame_seq, size_t f
   unsigned idx = (unsigned)(frame_seq / FRAGS_PER_FRAME);
   if (frame_bytes != (size_t)FRAME_BYTES) {
     (void)atomic_fetch_add(&r->bad_size, 1ull);
+    (void)atomic_fetch_add(&r->calls, 1ull);
     return;
   }
   if (idx >= r->want_n) {
     (void)atomic_fetch_add(&r->dup, 1ull);
+    (void)atomic_fetch_add(&r->calls, 1ull);
     return;
   }
   if (hash != r->want_hash[idx]) (void)atomic_fetch_add(&r->bad_hash, 1ull);
+  (void)atomic_fetch_add(&r->calls, 1ull);
 }
 
 static void *rx_thread(void *arg) {
@@ -127,12 +130,16 @@ static void snapshot(rxstate *r, hml_reasm_stats *rs, hml_latency *lat, uint64_t
 
 static bool wait_calls(rxstate *r, unsigned long long target, int ms) {
   uint64_t deadline = e2e_now_us() + (uint64_t)(ms < 0 ? 0 : (unsigned)ms) * 1000ull;
-  while (atomic_load(&r->calls) < target) {
+  for (;;) {
+    if (atomic_load(&r->calls) >= target) {
+      uint64_t eof = 0u;
+      snapshot(r, NULL, NULL, NULL, &eof);
+      if (eof >= target) return true;
+    }
     if (e2e_budget_ms() == -1) return false;
     if (e2e_now_us() >= deadline) return false;
     e2e_sleep_us(500);
   }
-  return true;
 }
 
 /* ---- sender -------------------------------------------------------------- */

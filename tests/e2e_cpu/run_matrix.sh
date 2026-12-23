@@ -86,7 +86,8 @@ for i in "${!NAMES[@]}"; do
   printf 'E2E matrix stage=%-14s rc=%-3d status=%-7s elapsed_ms=%d\n' \
     "${name}" "${rc}" "${STATUS[$i]}" "${ms}"
   if [[ "${STATUS[$i]}" != "PASS" && "${STATUS[$i]}" != "SKIP" ]]; then
-    sed -n '1,60p' "${log}"
+    grep -n -E 'FAIL|result=FAIL' "${log}" | head -n 40 || true
+    sed -n '1,40p' "${log}"
   fi
 done
 

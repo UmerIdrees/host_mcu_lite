@@ -120,13 +120,13 @@ static void mcu_on_frame(void *ctx, uint16_t stream_id, uint32_t frame_seq, size
   mcurx *r = (mcurx *)ctx;
   (void)stream_id;
   (void)frame_seq;
-  (void)atomic_fetch_add(&r->calls, 1ull);
   if (frame_bytes == 0u) {
     (void)atomic_fetch_add(&r->zero_byte, 1ull);
-    return;
+  } else {
+    if (hash != r->want_hash) (void)atomic_fetch_add(&r->bad_hash, 1ull);
+    if (frame_bytes != r->want_bytes) (void)atomic_fetch_add(&r->bad_size, 1ull);
   }
-  if (hash != r->want_hash) (void)atomic_fetch_add(&r->bad_hash, 1ull);
-  if (frame_bytes != r->want_bytes) (void)atomic_fetch_add(&r->bad_size, 1ull);
+  (void)atomic_fetch_add(&r->calls, 1ull);
 }
 
 static void *mcu_rx_thread(void *arg) {
@@ -155,8 +155,9 @@ static bool mcu_wait(mcurx *r, unsigned long long calls, uint32_t want_dropped, 
   for (;;) {
     if (atomic_load(&r->calls) >= calls) {
       hml_reasm_stats st;
-      mcu_snapshot(r, &st, NULL, NULL);
-      if (st.frames_dropped >= want_dropped) return true;
+      uint64_t eof = 0u;
+      mcu_snapshot(r, &st, NULL, &eof);
+      if (eof >= calls && st.frames_dropped >= want_dropped) return true;
     }
     if (e2e_budget_ms() == -1) return false;
     if (e2e_now_us() >= deadline) return false;

@@ -1,5 +1,6 @@
 # Track C: Holoscan Operator Library
 add_library(hml_receiver_op STATIC hml_receiver_op.cpp)
+set_target_properties(hml_receiver_op PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(hml_receiver_op PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
@@ -21,4 +22,11 @@ endif()
 find_library(CUDA_CUDART_LIBRARY NAMES cudart cudart_static PATHS /usr/lib/x86_64-linux-gnu /usr/local/cuda/lib64)
 if(CUDA_CUDART_LIBRARY)
   target_link_libraries(hml_receiver_op PUBLIC ${CUDA_CUDART_LIBRARY})
+endif()
+
+# C-ABI DLPack Python bridge shared library (zero Python build-time deps)
+add_library(hml_py_bridge SHARED hml_py_bridge.cpp)
+target_link_libraries(hml_py_bridge PRIVATE hml_receiver_op)
+if(CUDA_CUDART_LIBRARY)
+  target_link_libraries(hml_py_bridge PRIVATE ${CUDA_CUDART_LIBRARY})
 endif()

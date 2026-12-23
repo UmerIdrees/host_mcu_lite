@@ -16,6 +16,7 @@ endif()
 add_library(hml_verbs_rx STATIC
   hml_verbs_rx.c
 )
+set_target_properties(hml_verbs_rx PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(hml_verbs_rx PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}

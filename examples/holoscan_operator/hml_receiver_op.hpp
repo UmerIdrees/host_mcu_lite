@@ -90,6 +90,7 @@ class HmlReceiverEngine {
         reasm_(nullptr),
         verbs_rx_(nullptr),
         host_buffer_(nullptr),
+        host_buffer_pinned_(false),
         d_gpu_buffer_(nullptr),
         is_initialized_(false),
         frame_ready_(false),
@@ -181,14 +182,23 @@ class HmlReceiverEngine {
         }
         if (d_gpu_buffer_) {
           if (!host_buffer_) {
-            host_buffer_ = static_cast<uint8_t *>(std::malloc(cfg_.max_frame_bytes));
+            void *pinned = nullptr;
+            if (cudaHostAlloc(&pinned, cfg_.max_frame_bytes, cudaHostAllocDefault) == cudaSuccess && pinned) {
+              host_buffer_ = static_cast<uint8_t *>(pinned);
+              host_buffer_pinned_ = true;
+            } else {
+              host_buffer_ = static_cast<uint8_t *>(std::malloc(cfg_.max_frame_bytes));
+              host_buffer_pinned_ = false;
+            }
             if (host_buffer_) std::memset(host_buffer_, 0, cfg_.max_frame_bytes);
           }
           if (host_buffer_) {
             bool xport_ok = (cfg_.transport == TransportKind::kVerbs) ?
                             init_verbs_transport(host_buffer_) : init_udp_transport();
             if (xport_ok) {
-              std::cout << "[HmlReceiver] Priority 2 (GPU-Indirect) active. Staged host RAM -> CUDA VRAM via async copy\n";
+              std::cout << "[HmlReceiver] Priority 2 (GPU-Indirect) active. Staged "
+                        << (host_buffer_pinned_ ? "pinned " : "")
+                        << "host RAM -> CUDA VRAM via async copy\n";
               cfg_.tier = MemoryTier::kGpuIndirect;
               is_initialized_ = true;
               return true;
@@ -247,8 +257,17 @@ class HmlReceiverEngine {
 #endif
 
     if (host_buffer_) {
+#if HML_HAVE_CUDA
+      if (host_buffer_pinned_) {
+        cudaFreeHost(host_buffer_);
+      } else {
+        std::free(host_buffer_);
+      }
+#else
       std::free(host_buffer_);
+#endif
       host_buffer_ = nullptr;
+      host_buffer_pinned_ = false;
     }
 
     is_initialized_ = false;
@@ -280,29 +299,53 @@ class HmlReceiverEngine {
       return nullptr;
     }
 
-    // UDP Transport
+    // UDP Transport: drain fragments within timeout_ms until a complete EOF frame arrives
     uint8_t rx_buf[HML_MAX_FRAG_SIZE];
-    size_t rx_bytes = 0;
     frame_ready_ = false;
+    last_frame_bytes_ = 0;
 
-    hml_status st = hml_sock_recv(udp_sock_, rx_buf, sizeof(rx_buf), &rx_bytes, timeout_ms);
-    if (st == HML_OK && rx_bytes > 0) {
-      hml_reasm_feed_datagram(reasm_, rx_buf, rx_bytes);
-      if (frame_ready_ && last_frame_bytes_ > 0) {
-        stats_.frames_received++;
-        stats_.bytes_received += last_frame_bytes_;
-
-        auto t1 = std::chrono::steady_clock::now();
-        stats_.last_latency_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
-
-        return package_tensor(host_buffer_, last_frame_bytes_);
+    auto deadline = (timeout_ms > 0)
+                        ? (t0 + std::chrono::milliseconds(timeout_ms))
+                        : t0;
+    for (;;) {
+      int wait_ms = timeout_ms;
+      if (timeout_ms > 0) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+          stats_.timeouts++;
+          return nullptr;
+        }
+        wait_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        if (wait_ms <= 0) wait_ms = 1;
       }
-    } else if (st == HML_ERR_TIMEOUT) {
-      stats_.timeouts++;
-    } else {
-      stats_.errors++;
+
+      size_t rx_bytes = 0;
+      hml_status st = hml_sock_recv(udp_sock_, rx_buf, sizeof(rx_buf), &rx_bytes, wait_ms);
+      if (st == HML_OK && rx_bytes > 0) {
+        (void)hml_reasm_feed_datagram(reasm_, rx_buf, rx_bytes);
+        if (frame_ready_ && last_frame_bytes_ > 0) {
+          stats_.frames_received++;
+          stats_.bytes_received += last_frame_bytes_;
+
+          auto t1 = std::chrono::steady_clock::now();
+          stats_.last_latency_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+
+          return package_tensor(host_buffer_, last_frame_bytes_);
+        }
+        if (timeout_ms == 0) continue; /* keep draining already-queued fragments */
+        continue;
+      } else if (st == HML_ERR_TIMEOUT) {
+        stats_.timeouts++;
+        return nullptr;
+      } else if (st == HML_ERR_AGAIN) {
+        if (timeout_ms == 0) return nullptr;
+        continue;
+      } else {
+        stats_.errors++;
+        return nullptr;
+      }
     }
-    return nullptr;
   }
 
   // Inject a synthetic frame (for verification testing across all tiers)
@@ -412,6 +455,7 @@ class HmlReceiverEngine {
   hml_reasm_ctx_t *reasm_;
   hml_verbs_rx_t *verbs_rx_;
   uint8_t *host_buffer_;
+  bool host_buffer_pinned_;
   void *d_gpu_buffer_;
 #if HML_HAVE_CUDA
   cudaStream_t cu_stream_ = nullptr;

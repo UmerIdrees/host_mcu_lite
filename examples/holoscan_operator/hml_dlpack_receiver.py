@@ -1,0 +1,373 @@
+"""Zero-dependency Python DLPack bridge for Host MCU Lite (hml).
+
+Loads ``libhml_py_bridge.so`` via ``ctypes`` and wraps each received HML UDP
+frame's ``DLManagedTensor*`` into a standard ``PyCapsule("dltensor")`` for
+zero-copy ingestion into PyTorch (CUDA VRAM or CPU) or NumPy.
+
+Also provides ``send_hml_udp_frame()``, a minimal pure-Python implementation of
+the HML v1 T0 wire format (big-endian 28-byte header + dual CRC-16/CCITT) for
+testing and notebooks.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import pathlib
+import socket
+import struct
+import sys
+import time
+from typing import Optional, Tuple
+
+HML_MAGIC_FRAME = 0x484D4C31  # "HML1"
+HML_PROTO_VERSION = 1
+HML_FLAG_START = 0x01
+HML_FLAG_END = 0x02
+HML_MAX_FRAG_PAYLOAD = 1428
+
+_TIER_MAP = {"auto": 0, "cpu": 1, "gpu_indirect": 2, "gpu_direct": 3}
+_TIER_NAMES = {0: "unknown", 1: "cpu", 2: "gpu_indirect", 3: "gpu_direct"}
+
+# CPython C-API helpers for constructing a standard DLPack PyCapsule.
+# CRITICAL: PyCapsule_Destructor runs during capsule_dealloc when ob_refcnt == 0.
+# The callback argument MUST be c_void_p (raw PyObject*), NEVER py_object,
+# otherwise ctypes would Py_INCREF/Py_DECREF the dying capsule and trigger a
+# recursive deallocation / double-free.
+_PyCapsule_Destructor = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+_PyCapsule_New = ctypes.pythonapi.PyCapsule_New
+_PyCapsule_New.restype = ctypes.py_object
+_PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, _PyCapsule_Destructor]
+
+_PyCapsule_IsValid = ctypes.pythonapi.PyCapsule_IsValid
+_PyCapsule_IsValid.restype = ctypes.c_int
+_PyCapsule_IsValid.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+
+_PyCapsule_GetPointer = ctypes.pythonapi.PyCapsule_GetPointer
+_PyCapsule_GetPointer.restype = ctypes.c_void_p
+_PyCapsule_GetPointer.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+
+# Pin CFFI/ctypes destructor trampolines for the process lifetime so capsules
+# surviving past HmlDLPackReceiver.close() still have a valid C callback.
+_PINNED_DESTRUCTORS: dict = {}
+
+
+class _DLDevice(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+
+class _DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", _DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+class _DLPackTensor:
+    """Python Array API / DLPack protocol wrapper around a PyCapsule('dltensor')."""
+
+    def __init__(self, capsule: object, device_type: int, device_id: int) -> None:
+        self._capsule = capsule
+        self._device = (device_type, device_id)
+
+    def __dlpack__(
+        self,
+        *,
+        stream: Optional[int] = None,
+        max_version: Optional[Tuple[int, int]] = None,
+        dl_device: Optional[Tuple[int, int]] = None,
+        copy: Optional[bool] = None,
+    ) -> object:
+        del stream, max_version  # HmlReceiverEngine synchronizes CUDA stream before handoff
+        if dl_device is not None and dl_device != self._device:
+            raise BufferError(f"Requested dl_device {dl_device} does not match {self._device}")
+        if copy is True:
+            raise BufferError("Zero-copy DLPack producer does not allocate copies")
+        return self._capsule
+
+    def __dlpack_device__(self) -> Tuple[int, int]:
+        return self._device
+
+
+def crc16_ccitt(data: bytes) -> int:
+    """CRC-16/CCITT (poly 0x1021, init 0xFFFF, no final xor) matching hml_crc16()."""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def send_hml_udp_frame(
+    sock: socket.socket,
+    dest: Tuple[str, int],
+    payload: bytes,
+    stream_id: int = 1,
+    seq_start: int = 0,
+    ts_us: Optional[int] = None,
+) -> int:
+    """Fragment ``payload`` into HML v1 T0 UDP datagrams and send them.
+
+    Returns the next sequence number after the emitted fragments.
+    """
+    if ts_us is None:
+        ts_us = time.monotonic_ns() // 1000
+    n = len(payload)
+    seq = seq_start
+    frag_idx = 0
+    off = 0
+    while off < n or (n == 0 and frag_idx == 0):
+        chunk = payload[off : off + HML_MAX_FRAG_PAYLOAD]
+        clen = len(chunk)
+        flags = 0
+        if off == 0:
+            flags |= HML_FLAG_START
+        if off + clen >= n:
+            flags |= HML_FLAG_END
+        hdr_wo_crc = struct.pack(
+            ">IBBHIHHQH",
+            HML_MAGIC_FRAME,
+            HML_PROTO_VERSION,
+            flags,
+            stream_id,
+            seq & 0xFFFFFFFF,
+            frag_idx,
+            0,  # frag_cnt = 0 (EOF-delimited)
+            ts_us & 0xFFFFFFFFFFFFFFFF,
+            clen,
+        )
+        hdr_crc = crc16_ccitt(hdr_wo_crc)
+        pay_crc = crc16_ccitt(chunk)
+        dgram = hdr_wo_crc + struct.pack(">H", hdr_crc) + chunk + struct.pack(">H", pay_crc)
+        sock.sendto(dgram, dest)
+        seq += 1
+        frag_idx += 1
+        off += clen
+        if n == 0:
+            break
+    return seq
+
+
+def _default_lib_path() -> str:
+    here = pathlib.Path(__file__).resolve()
+    repo = here.parents[2]
+    candidates = [
+        repo / "build" / "examples" / "holoscan_operator" / "libhml_py_bridge.so",
+        pathlib.Path("build/examples/holoscan_operator/libhml_py_bridge.so"),
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    raise FileNotFoundError(
+        "libhml_py_bridge.so not found; build with `cmake -S . -B build && cmake --build build -j`"
+    )
+
+
+class HmlDLPackReceiver:
+    """Receives live HML UDP sensor frames as zero-copy DLPack tensors (CPU or CUDA)."""
+
+    def __init__(
+        self,
+        port: int = 55101,
+        max_frame_bytes: int = 65536,
+        tier: str = "auto",
+        lib_path: Optional[str] = None,
+    ) -> None:
+        resolved_lib = str(pathlib.Path(lib_path or _default_lib_path()).resolve())
+        self._lib = ctypes.CDLL(resolved_lib)
+        self._lib.hml_py_open.argtypes = [ctypes.c_uint16, ctypes.c_size_t, ctypes.c_int]
+        self._lib.hml_py_open.restype = ctypes.c_void_p
+        self._lib.hml_py_poll_dlpack.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self._lib.hml_py_poll_dlpack.restype = ctypes.c_void_p
+        self._lib.hml_py_release_dlpack.argtypes = [ctypes.c_void_p]
+        self._lib.hml_py_release_dlpack.restype = None
+        self._lib.hml_py_active_tier.argtypes = [ctypes.c_void_p]
+        self._lib.hml_py_active_tier.restype = ctypes.c_int
+        self._lib.hml_py_is_cuda.argtypes = [ctypes.c_void_p]
+        self._lib.hml_py_is_cuda.restype = ctypes.c_int
+        self._lib.hml_py_get_stats.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        self._lib.hml_py_get_stats.restype = None
+        self._lib.hml_py_close.argtypes = [ctypes.c_void_p]
+        self._lib.hml_py_close.restype = None
+
+        if resolved_lib not in _PINNED_DESTRUCTORS:
+            release_fn = self._lib.hml_py_release_dlpack
+
+            @_PyCapsule_Destructor
+            def _capsule_destructor(cap_ptr: int) -> None:
+                # Only free if the DLPack consumer did NOT take ownership (rename to "used_dltensor").
+                if cap_ptr and _PyCapsule_IsValid(cap_ptr, b"dltensor"):
+                    ptr = _PyCapsule_GetPointer(cap_ptr, b"dltensor")
+                    if ptr:
+                        release_fn(ptr)
+
+            _PINNED_DESTRUCTORS[resolved_lib] = (self._lib, _capsule_destructor)
+
+        self._destructor = _PINNED_DESTRUCTORS[resolved_lib][1]
+
+        tier_id = _TIER_MAP.get(tier, 0)
+        self._handle = self._lib.hml_py_open(port, max_frame_bytes, tier_id)
+        if not self._handle:
+            raise RuntimeError(f"hml_py_open failed on UDP port {port}")
+
+    @property
+    def active_tier(self) -> str:
+        return _TIER_NAMES.get(self._lib.hml_py_active_tier(self._handle), "unknown")
+
+    @property
+    def is_cuda(self) -> bool:
+        return bool(self._lib.hml_py_is_cuda(self._handle))
+
+    def stats(self) -> dict:
+        frames = ctypes.c_uint64(0)
+        nbytes = ctypes.c_uint64(0)
+        errors = ctypes.c_uint64(0)
+        lat = ctypes.c_double(0.0)
+        self._lib.hml_py_get_stats(
+            self._handle,
+            ctypes.byref(frames),
+            ctypes.byref(nbytes),
+            ctypes.byref(errors),
+            ctypes.byref(lat),
+        )
+        return {
+            "frames": frames.value,
+            "bytes": nbytes.value,
+            "errors": errors.value,
+            "last_latency_us": lat.value,
+        }
+
+    def poll_capsule(self, timeout_ms: int = 500) -> Optional[object]:
+        """Poll for one assembled HML frame and return a raw DLPack PyCapsule('dltensor')."""
+        ptr = self._lib.hml_py_poll_dlpack(self._handle, timeout_ms)
+        if not ptr:
+            return None
+        return _PyCapsule_New(ptr, b"dltensor", self._destructor)
+
+    def poll_dlpack(self, timeout_ms: int = 500) -> Optional[_DLPackTensor]:
+        """Poll for one assembled HML frame and return a DLPack protocol object (__dlpack__)."""
+        ptr = self._lib.hml_py_poll_dlpack(self._handle, timeout_ms)
+        if not ptr:
+            return None
+        dlt = _DLTensor.from_address(ptr)
+        dev_type = int(dlt.device.device_type)
+        dev_id = int(dlt.device.device_id)
+        cap = _PyCapsule_New(ptr, b"dltensor", self._destructor)
+        return _DLPackTensor(cap, dev_type, dev_id)
+
+    def poll_torch(self, timeout_ms: int = 500, copy: bool = False):
+        """Poll for one frame and return a zero-copy ``torch.Tensor`` (uint8 on CUDA or CPU).
+
+        Note: HmlReceiverEngine reuses its backing buffer on the next poll_frame()
+        call. Pass ``copy=True`` if you need to retain multiple frames simultaneously.
+        """
+        import torch
+
+        dl_obj = self.poll_dlpack(timeout_ms)
+        if dl_obj is None:
+            return None
+        t = torch.from_dlpack(dl_obj)
+        return t.clone() if copy else t
+
+    def poll_numpy(self, timeout_ms: int = 500, copy: bool = True):
+        """Poll for one CPU frame and return a NumPy uint8 1D array via DLPack."""
+        import numpy as np
+
+        dl_obj = self.poll_dlpack(timeout_ms)
+        if dl_obj is None:
+            return None
+        arr = np.from_dlpack(dl_obj)
+        return arr.copy() if copy else arr
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.hml_py_close(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> "HmlDLPackReceiver":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+
+def _selftest() -> int:
+    import gc
+
+    port = 55211
+    frame_bytes = 4096
+    tx_payload = bytes((i * 19 + 3) & 0xFF for i in range(frame_bytes))
+
+    try:
+        import torch  # type: ignore  # noqa: F401
+
+        has_torch = True
+    except ImportError:
+        has_torch = False
+
+    tier = "auto" if has_torch else "cpu"
+    with HmlDLPackReceiver(port=port, max_frame_bytes=65536, tier=tier) as rx:
+        print(f"[hml_dlpack_receiver] active_tier={rx.active_tier} is_cuda={rx.is_cuda}")
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        seq = 0
+        try:
+            for f in range(5):
+                seq = send_hml_udp_frame(s, ("127.0.0.1", port), tx_payload, stream_id=1, seq_start=seq)
+                if has_torch:
+                    t = rx.poll_torch(timeout_ms=1000, copy=True)
+                    assert t is not None, f"timeout on frame {f}"
+                    got = t.cpu().numpy().tobytes()
+                else:
+                    try:
+                        import numpy as np  # type: ignore  # noqa: F401
+
+                        arr = rx.poll_numpy(timeout_ms=1000, copy=True)
+                        assert arr is not None, f"timeout on frame {f}"
+                        got = arr.tobytes()
+                    except ImportError:
+                        # Pure stdlib verification of DLPack C struct fields
+                        ptr = rx._lib.hml_py_poll_dlpack(rx._handle, 1000)
+                        assert ptr, f"timeout on frame {f}"
+                        data_ptr = ctypes.c_void_p.from_address(ptr).value
+                        got = ctypes.string_at(data_ptr, frame_bytes)
+                        rx._lib.hml_py_release_dlpack(ptr)
+                assert got == tx_payload, f"payload mismatch on frame {f}"
+
+            # Also exercise unconsumed PyCapsule GC destructor (must not double-free)
+            seq = send_hml_udp_frame(s, ("127.0.0.1", port), tx_payload, stream_id=1, seq_start=seq)
+            unconsumed = rx.poll_capsule(timeout_ms=1000)
+            assert unconsumed is not None, "timeout on unconsumed capsule check"
+            del unconsumed
+            gc.collect()
+        finally:
+            s.close()
+        st = rx.stats()
+        print(
+            f"[hml_dlpack_receiver] PASS: frames={st['frames']} bytes={st['bytes']} "
+            f"errors={st['errors']} last_lat={st['last_latency_us']:.1f} us"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        raise SystemExit(_selftest())
+    print("Usage: python3 hml_dlpack_receiver.py --selftest")

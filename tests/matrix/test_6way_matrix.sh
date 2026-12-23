@@ -15,7 +15,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-BUILD_DIR="${ROOT_DIR}/build"
+BUILD_DIR="${1:-${HML_BUILD_DIR:-${ROOT_DIR}/build}}"
 PIPELINE_BIN="${BUILD_DIR}/examples/holoscan_ai_pipeline/holoscan_ai_pipeline"
 CTRL_DEV_BIN="${BUILD_DIR}/src/control/hml_ctrl_device"
 CTRL_HOST_BIN="${BUILD_DIR}/src/control/hml_ctrl_host"

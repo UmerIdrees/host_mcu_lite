@@ -261,9 +261,9 @@ than in the protocol.
 
 ## 11. If you only remember five things
 
-1. **Not a Holoscan drop-in.** No BOOTP/ECB/hololink/`DataChannel`. Use `hml_host`.
+1. **Not a Holoscan drop-in.** No BOOTP/ECB/hololink/`DataChannel`. Use `hml_host` or `HmlReceiverOp` / `hml_dlpack_receiver.py`.
 2. **RoCEv2 is unvalidated on hardware.** Self-consistent on loopback only.
-3. **Does not fit a small MCU.** 2 MiB heap allocation, no static alternative.
+3. **MCU ports are cross-compiled, not yet silicon-benchmarked.** Sender-only profile is 1.8 KB Flash and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` still defaults to 2 MiB heap and no physical silicon numbers exist yet.
 4. **Control plane is open.** No auth, no encryption, trusted link only.
 5. **Latency is loopback-only**, and `p99` is really `max`.
 

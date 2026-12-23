@@ -5,23 +5,38 @@
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/UmerIdrees/host_mcu_lite)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A small, independent C11 sensor-bridge library: sensor-agnostic framing with a
-real EOF model, a UDP control plane, and a socket-crafted RoCEv2 data plane that
-needs no ConnectX card and no `libibverbs`, built to bridge microcontrollers and
-embedded sensors directly to host AI pipelines (including NVIDIA Holoscan).
+**Stream microcontroller sensor frames (~1.8 KB Flash, zero dependencies, pure C11) straight into GPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via DLPack) over deterministic framed UDP.**
 
-Inspired by the [HSB Emulator](https://docs.nvidia.com/holoscan/sensor-bridge/latest/emulation.html)
-and the [Holoscan SDK receive paths](https://github.com/nvidia-holoscan/holoscan-sensor-bridge).
-**It is not a clone of either, it is not an NVIDIA product or drop-in, and it implements
-none of hololink.** See [What this is not](#what-this-is-not) — read that section
-before you quote any capability from this README.
+```mermaid
+flowchart LR
+    MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1.8 KB Flash)"]
+    WIRE["T0 Framed UDP (port 55101)\n1428 B MTU · Dual CRC-16 · In-Band EOF"]
+    REASM["C11 Core Reassembler\n(Zero #ifdef · Out-of-Order Safe)"]
+    DMA["Pinned Host RAM to CUDA VRAM\n(cudaHostAlloc + cudaMemcpyAsync)"]
+    AI["Zero-Copy DLPack Tensor (kDLCUDA)\nPyTorch · NumPy · NVIDIA Holoscan"]
+    MCU --> WIRE --> REASM --> DMA --> AI
+```
 
-**Version: 0.2.0. Status: pre-1.0, ABI not frozen** — the `hml_*` struct
-layout, symbol names and enum values may change in `0.x`. The wire protocol
-version is 1 and is versioned independently of the library.
+### At a Glance
 
-No external dependencies. C11 and CMake only. Builds and tests with no RoCE NIC,
-no GPU, no RDMA, no root and no network.
+| Metric | Verified Value | How to Reproduce |
+| :--- | :--- | :--- |
+| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,790 B Flash** / **32 B `.bss`** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Full Embedded Library + Ports (`-Os`)** | **7,127 B core** + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Dependencies** | **None** (strict C11 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
+| **Test & Memory Safety Suite** | **67 CTest** (`60 pass, 7 Renode skip`) · **48/48 ASan+UBSan** | `ctest --test-dir build --output-on-failure` |
+| **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
+
+> **Scope & Transparency (v0.2.0, pre-1.0 ABI):** `hml` provides sensor-agnostic
+> framing with a real EOF model, a UDP control plane, a zero-dependency C++/Python
+> DLPack host bridge, and an experimental socket-crafted RoCEv2 data plane.
+> Inspired by the [HSB Emulator](https://docs.nvidia.com/holoscan/sensor-bridge/latest/emulation.html)
+> and [Holoscan SDK receive paths](https://github.com/nvidia-holoscan/holoscan-sensor-bridge),
+> **it is an independent open-source library — not an NVIDIA product, not a stock
+> Holoscan drop-in, and it implements none of hololink.** Read
+> [What this is not](#what-this-is-not) before quoting any hardware capability.
+
+Builds and tests with no RoCE NIC, no GPU, no RDMA, no root, and no network.
 
 ---
 

@@ -436,10 +436,11 @@ Semantics, from `src/core/hml_reasm.c`:
   frame.
 * Exactly **one callback per assembled frame**.
 * `hml_reasm_open(r, 0)` allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB of heap**
-  (staging plus gather), plus a fixed per-context state of roughly 9 KiB (two
+  (staging plus gather), plus a fixed per-context state of roughly 9.8 KiB (two
   slots, each with a 92-byte presence bitmap and a 735-entry offset table and
-  length table). This is the MCU blocker: there is no static or caller-buffer
-  variant. See [limitations.md](limitations.md).
+  length table). On memory-constrained MCUs, use `hml_reasm_open_buffers()` with
+  caller-supplied static buffers sized via `hml_reasm_ctx_size()` (see
+  `examples/hello/hello_hml.c` and [limitations.md](limitations.md)).
 * `hml_reasm_feed_datagram` counts `crc_fail` for any `HML_ERR_CRC` from the
   parse (header CRC or payload CRC) and `proto_fail` for every other parse
   rejection, including an out-of-range `frag_idx` or

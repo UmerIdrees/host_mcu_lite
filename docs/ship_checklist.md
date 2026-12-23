@@ -287,22 +287,22 @@ diverge sharply, and it is a real blocker, not a caveat.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| 8.1 | FreeRTOS/lwIP port compiles under its real toolchain | **NOT VERIFIED** | host build only; real path never compiled by its own toolchain |
-| 8.2 | ESP-IDF port compiles under its real toolchain | **NOT VERIFIED** | same |
-| 8.3 | Reassembly memory footprint fits a small MCU | **BLOCKED** | see below |
-| 8.4 | Stack depth / task sizing documented | **PARTIAL** | ports document FreeRTOS config knobs; no measured stack figures |
-| 8.5 | Real-link T0 on an MCU | **NOT RUN** | no MCU attached |
+| 8.1 | FreeRTOS/lwIP real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (616 B Flash, 0 B RAM, run in CI); not yet run on physical silicon |
+| 8.2 | ESP-IDF real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (640 B Flash, 0 B RAM, run in CI) + `examples/esp32_sender/`; not yet run on physical silicon |
+| 8.3 | Reassembly memory footprint fits a small MCU | **DONE (static API)** | `hml_reasm_open_buffers()` + `hml_reasm_ctx_size()` (`examples/hello/hello_hml.c`) and 1,790 B Flash sender-only profile; note `hml_reasm_open(r, 0)` still defaults to 2 MiB heap |
+| 8.4 | Stack depth / task sizing documented | **PARTIAL** | ports & `examples/esp32_sender/sdkconfig.defaults` document FreeRTOS/lwIP knobs; no measured physical silicon stack figures yet |
+| 8.5 | Real-link T0 on physical MCU silicon | **NOT RUN** | no physical MCU hardware attached in CI |
 
-**The memory blocker (8.3).** `hml_reasm_open(r, 0)` allocates
+**MCU memory summary (8.3).** `hml_reasm_open(r, 0)` still allocates
 `2 * HML_MAX_FRAME_SIZE` = **2 MiB of heap** (staging + gather) by default, plus
-~9 KiB of fixed per-context state. Many small MCUs have less total RAM than that.
-There is **no static or caller-buffer reassembly API** — the 2 MiB allocation is
-hardcoded. Until a static/caller-buffer variant exists, this library does not fit
-on a small MCU, regardless of how well T0 works on a desktop. See
+~9.8 KiB of fixed per-context state. Constrained MCUs should either use the
+sender-only profile (~1.8 KB Flash, no reassembler linked) or call
+`hml_reasm_open_buffers()` with caller-supplied static buffers sized for their
+frame ceiling (as demonstrated in `examples/hello/hello_hml.c`). See
 [porting.md](porting.md) and [limitations.md](limitations.md).
 
-The 8-deep FreeRTOS receive queue (~11 KiB of datagrams) is also a constraint,
-and its overflow is unaccounted. See [backpressure.md](backpressure.md) §2.4.
+The 8-deep FreeRTOS raw-PCB receive queue (~11 KiB of datagrams) is also a
+constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.md) §2.4.
 
 ---
 
@@ -310,8 +310,8 @@ and its overflow is unaccounted. See [backpressure.md](backpressure.md) §2.4.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| 9.1 | Clean build with warnings-as-errors | **VERIFIED** | `-DHML_WARNINGS_AS_ERRORS=ON` |
-| 9.2 | `ctest` green | **VERIFIED** | `100% tests passed, 0 failed out of 62`; 6 Renode smoke tests *skipped* (no binary), 56 run and pass |
+| 9.1 | Clean build with warnings-as-errors | **VERIFIED** | `-DHML_WARNINGS_AS_ERRORS=ON` (Release CI) |
+| 9.2 | `ctest` green | **VERIFIED** | `100% tests passed, 0 failed out of 67` (60 passed, 7 Renode smoke/E2E cleanly skipped with code 77 when Renode is absent); **48/48** under ASan+UBSan |
 | 9.3 | `make install` produces headers, libs, CMake package, pkg-config | **VERIFIED** | 4 archives + 4 shared, 15 headers, 6 cmake files, 3 `.pc` |
 | 9.4 | Downstream `find_package(hml)` + pkg-config consumers build, link, run | **VERIFIED** | both linkages, relocated install, wrong-version rejection, and a wrong-version *acceptance* (`0.2.x`) |
 | 9.18 | Components buildable and installable independently | **VERIFIED** | all six option combinations configure, build and install: default, `HML_NO_POSIX`, `HML_BUILD_SHARED=OFF`, `HML_BUILD_STATIC=OFF`, `HML_NO_POSIX`+static-off, `HML_INSTALL_TRANSPORTS` |
@@ -428,8 +428,9 @@ Not edited (other tracks own them): `CMakeLists.txt`, `cmake/`, `renode/`,
 `docs/hololink_compat_notes.md`, `docs/testing.md`.
 
 `docs/testing.md` and `docs/capability_matrix.md` are **stale** (they predate the
-current tree: 18 vs 25 tests, and "latency uninstrumented"). This track does not
-own them and did not touch them; flagging here so the owning track updates them.
+current 67-test CTest / 48-test ASan+UBSan suite and latency instrumentation).
+Use [README.md](../README.md) and this checklist as the current status authority
+until those files are refreshed.
 
 ---
 

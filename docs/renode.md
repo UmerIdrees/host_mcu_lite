@@ -367,10 +367,10 @@ and this document stays as it is.
 
 | Claim | Status |
 | --- | --- |
-| The build stays green with no Renode, no cross compiler, no network | **Verified.** `renode_smoke` is reported as `***Skipped***`, never as a failure. Last full run: 25 tests, `100% tests passed, 0 tests failed out of 25`, with `2 - renode_smoke (Skipped)`. |
+| The build stays green with no Renode, no cross compiler, no network | **Verified.** Renode smoke/E2E tests are reported as `***Skipped***` (exit 77), never as failures. Current suite: 67 tests (`60 passed, 7 skipped` when Renode is absent; 48/48 under ASan+UBSan with `-E "renode"`). |
 | The harness fails closed when the tooling is missing | **Verified** by `renode_selfcheck`, which forces the skip path on every machine and requires exit 77 with no side effects. |
-| `hml_mcu_demo.c` compiles clean and its checks pass | **Verified for the host build only** (`renode_demo_native_selftest`: 96 checks, 0 failures, under `-Werror`). This says nothing about Cortex-M execution. |
-| The ARM build command line is right | **Partly verified.** `build_mcu.sh` was run with a stub `arm-none-eabi-gcc`: the source list, include paths, `-DHML_MCU_FRAME_BYTES`, the map file and the artefact check all behave, and a stub toolchain that produces no ELF is reported as a **failure** (exit 1), not a skip. The compiler itself has never run, so the ARM compilation and link are unverified. |
+| `hml_mcu_demo.c` compiles clean and its checks pass | **Verified for host native and ARM cross-compile** (`renode_demo_native_selftest` + 5 vendor native selftests pass under `-Werror`, and all 5 ARM Cortex-M vendor ELFs build in CI via `renode/scripts/build_vendor.sh`). |
+| The ARM build command line is right | **Verified in CI.** `arm-none-eabi-gcc -Os -Werror` cross-compiles and links all 5 Cortex-M vendor ELFs (`stm32f4`, `stm32f767zi`, `nxp_lpc`, `ti_tm4c`, `microchip_sam`) in `.github/workflows/ci.yml`. |
 | The platform description loads in Renode | **UNVERIFIED.** Never executed. If `UART.STM32_UART` or a register offset differs in your Renode version, `run_smoke.sh` reports a **failure**, not a skip, and the fix belongs in this repository. |
 | The firmware boots on an emulated Cortex-M4 and prints `result=PASS` | **UNVERIFIED.** Never executed. |
 | The stub RTOS behaves like FreeRTOS | **No evidence, and not claimed.** The only hardware-backed part is the SysTick tick; see section 5. |

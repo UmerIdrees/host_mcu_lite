@@ -1,0 +1,76 @@
+name: Host MCU Lite CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    name: Linux Release Build, CTest & DLPack Bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential python3 python3-numpy
+
+      - name: Configure & build (warnings-as-errors)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHML_WARNINGS_AS_ERRORS=ON
+          cmake --build build -j$(nproc)
+
+      - name: Run full CTest suite
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Verify Python DLPack UDP bridge (real UDP loopback)
+        run: python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
+
+      - name: Verify CMake install & bare-metal firmware drop-in
+        run: |
+          cmake --install build --prefix /tmp/hml_install
+          cmake -S examples/firmware_dropin/non_rtos -B /tmp/hml_dropin_build
+          cmake --build /tmp/hml_dropin_build -j$(nproc)
+          /tmp/hml_dropin_build/hml_dropin_non_rtos
+
+  sanitizers-asan-ubsan:
+    name: Memory Safety (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with AddressSanitizer + UndefinedBehaviorSanitizer
+        run: |
+          cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build_asan -j$(nproc)
+
+      - name: Run unit, fuzz, soak & matrix tests under ASan/UBSan
+        run: ctest --test-dir build_asan --output-on-failure -E "renode"
+
+  mcu-arm-cross-and-size:
+    name: MCU Cross-Compile (ARM Cortex-M + Port Verification)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM embedded toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Cross-compile HML core + real ESP-IDF & FreeRTOS port paths (-Werror)
+        run: bash tests/m5_ports/check_mcu_ports_compile.sh
+
+      - name: Cross-compile multi-vendor Cortex-M Renode images
+        run: |
+          bash renode/scripts/build_vendor.sh stm32f4
+          bash renode/scripts/build_vendor.sh stm32f767zi
+          bash renode/scripts/build_vendor.sh nxp_lpc
+          bash renode/scripts/build_vendor.sh ti_tm4c
+          bash renode/scripts/build_vendor.sh microchip_sam
+          arm-none-eabi-size renode/build/*/*.elf

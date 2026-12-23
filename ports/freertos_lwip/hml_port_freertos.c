@@ -73,6 +73,14 @@ _Static_assert(HML_MAX_FRAG_SIZE + 20u + 8u <= 1500u,
 #include "lwip/ip_addr.h"
 #include "lwip/pbuf.h"
 #include "lwip/udp.h"
+#if defined(LWIP_TCPIP_CORE_LOCKING) && LWIP_TCPIP_CORE_LOCKING
+#include "lwip/tcpip.h"
+#define FRT_LWIP_LOCK()   LOCK_TCPIP_CORE()
+#define FRT_LWIP_UNLOCK() UNLOCK_TCPIP_CORE()
+#else
+#define FRT_LWIP_LOCK()   ((void)0)
+#define FRT_LWIP_UNLOCK() ((void)0)
+#endif
 
 /* Queued receive item: the lwIP pbuf chain plus its total length. pbuf pointers
  * are stable across the chain, so the owning queue item may hold a raw pointer. */
@@ -124,8 +132,10 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
     free(s);
     return HML_ERR_NOMEM;
   }
+  FRT_LWIP_LOCK();
   s->pcb = udp_new();
   if (s->pcb == NULL) {
+    FRT_LWIP_UNLOCK();
     vQueueDelete(s->rxq);
     free(s);
     return HML_ERR_IO;
@@ -137,10 +147,11 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
 #endif
 
   if (bind_port != 0) {
-    ip4_addr_t a;
-    a.addr = htonl(bind_ip); /* ip4_addr_t.addr is kept in network byte order */
+    ip_addr_t a;
+    ip_addr_set_ip4_u32(&a, htonl(bind_ip)); /* network byte order */
     if (udp_bind(s->pcb, &a, bind_port) != ERR_OK) {
       udp_remove(s->pcb);
+      FRT_LWIP_UNLOCK();
       vQueueDelete(s->rxq);
       free(s);
       return HML_ERR_IO;
@@ -148,6 +159,7 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
     s->bound = 1;
   }
   udp_recv(s->pcb, frt_rx_cb, s);
+  FRT_LWIP_UNLOCK();
   *out = s;
   return HML_OK;
 }
@@ -166,17 +178,19 @@ static hml_status frt_send(hml_sock_t *s, const void *buf, size_t n) {
   if (n > 0xffffu) return HML_ERR_TOOLARGE;
   if (n == 0) return HML_OK;
 
-  struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
+  struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
   if (p == NULL) return HML_ERR_NOMEM;
   if (pbuf_take(p, buf, (u16_t)n) != ERR_OK) {
     pbuf_free(p);
     return HML_ERR_IO;
   }
-  /* udp_send() takes its own reference on success and frees on failure, so the
-   * caller must always release exactly one reference. */
+  /* udp_sendto() uses the caller's pbuf without freeing it, so always release
+   * our reference once udp_sendto() returns. */
   ip_addr_t dip;
-  memcpy(&dip, &s->dest_ip, sizeof(dip));
-  err_t e = udp_send(s->pcb, p, s->dest_port, &dip, s->dest_port);
+  ip_addr_set_ip4_u32(&dip, s->dest_ip.addr);
+  FRT_LWIP_LOCK();
+  err_t e = udp_sendto(s->pcb, p, &dip, s->dest_port);
+  FRT_LWIP_UNLOCK();
   pbuf_free(p);
   return (e == ERR_OK) ? HML_OK : HML_ERR_IO;
 }
@@ -200,25 +214,30 @@ static hml_status frt_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int 
 
 static void frt_close(hml_sock_t *s) {
   if (s == NULL) return;
-  if (s->pcb != NULL) udp_remove(s->pcb);
-  if (s->rxq != NULL) vQueueDelete(s->rxq);
+  if (s->pcb != NULL) {
+    FRT_LWIP_LOCK();
+    udp_remove(s->pcb);
+    FRT_LWIP_UNLOCK();
+  }
+  if (s->rxq != NULL) {
+    frt_rx_item item;
+    while (xQueueReceive(s->rxq, &item, 0) == pdTRUE) {
+      if (item.p != NULL) pbuf_free(item.p);
+    }
+    vQueueDelete(s->rxq);
+  }
   free(s);
 }
 
 static uint64_t frt_clock_us(void) {
   /* Tick resolution only (typically 1 ms): monotonic but not strictly
-   * increasing. The protocol timestamps a datagram once per fragment, so tick
-   * granularity is acceptable on an MCU; add a sub-tick counter if a port needs
-   * finer resolution. */
+   * increasing. portTICK_PERIOD_MS is ms per tick, so ticks * ms_per_tick * 1000
+   * converts ticks to microseconds. */
   TickType_t t = xTaskGetTickCount();
-  return ((uint64_t)t * 1000000ull) / (uint64_t)portTICK_PERIOD_MS;
+  return (uint64_t)t * (uint64_t)portTICK_PERIOD_MS * 1000ull;
 }
 
-#endif /* HML_PORT_HAVE_FREERTOS */
-
-/* ------------------------------------------------------------------------- */
-/* stub path: no RTOS, no lwIP                                              */
-/* ------------------------------------------------------------------------- */
+#else /* stub path: no RTOS, no lwIP */
 
 static uint64_t frt_stub_clock_us(void) {
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
@@ -265,6 +284,8 @@ static hml_status frt_stub_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n,
 }
 
 static void frt_stub_close(hml_sock_t *s) { (void)s; /* nothing was allocated */ }
+
+#endif /* HML_PORT_HAVE_FREERTOS */
 
 /* ------------------------------------------------------------------------- */
 /* port-private surface: always compiled, always this port's behaviour        */

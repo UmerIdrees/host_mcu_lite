@@ -48,6 +48,10 @@ hml_status hml_sock_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bind
   int one = 1;
   (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   if (broadcast) (void)setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+  /* Request a 2 MiB receive buffer (best-effort; kernel clamps to rmem_max) to
+   * prevent silent loopback/burst drops on high-rate UDP and T1a streams. */
+  int rcvbuf = 2 * 1024 * 1024;
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 
   struct sockaddr_in a;
   memset(&a, 0, sizeof(a));

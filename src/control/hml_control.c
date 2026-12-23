@@ -189,7 +189,14 @@ static void beacon_maybe_send(hml_control_t *c) {
   b.fw_ver = c->cfg.fw_ver;
   b.ts_us = now;
   hml_beacon_fill(&b, c->tx);
-  (void)hml_sock_send(c->beacon_sock, c->tx, HML_DISC_SIZE);
+  if (hml_sock_send(c->beacon_sock, c->tx, HML_DISC_SIZE) == HML_ERR_IO) {
+    /* On loopback-only / air-gapped hosts with no broadcast route, fall back
+     * to 127.0.0.1 for this beacon and restore 255.255.255.255 for the next. */
+    if (hml_sock_set_dest(c->beacon_sock, HML_IP_LOOPBACK, c->cfg.disc_port) == HML_OK) {
+      (void)hml_sock_send(c->beacon_sock, c->tx, HML_DISC_SIZE);
+      (void)hml_sock_set_dest(c->beacon_sock, HML_IP_BROADCAST, c->cfg.disc_port);
+    }
+  }
   c->next_beacon_us = now + (uint64_t)c->cfg.beacon_period_ms * 1000ull;
 }
 

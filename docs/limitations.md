@@ -214,20 +214,18 @@ Not started, not planned, and not to be inferred as oversights:
 
 ## 10. Test and validation gaps
 
-* **No soak.** The plan asks for a 72 h T0 soak and a 24 h T1a soak. Neither was
-  run.
-* **No ASAN/UBSAN pass** in this release's evidence.
-* **No 1M+ malformed-packet fuzz run** as evidence (a fuzz harness exists in
-  `tests/fuzz/`, but a 1M+ run is not on record).
-* **No ABI symbol freeze check.**
+* **Multi-hour soaks not yet run.** Bounded soak tests (`tests/soak`) and 6
+  parser/device fuzz targets (`tests/fuzz`) run in CTest and under ASan+UBSan
+  in CI (**48/48 tests pass** with `-fsanitize=address,undefined`). However, the
+  plan's 72 h T0 soak, 24 h T1a soak, and a standalone 1M+ malformed-packet
+  fuzz record have not been executed.
+* **No ABI symbol freeze check** (pre-1.0 `0.2.0` ABI).
 * **No porting-guide dry-run by a second engineer.**
-* **No dual-host / netns test.**
-* **Three known load-sensitive test flakes** (`test_loopback` p99 budget,
-  `test_roce_e2e` receive-buffer overflow, `test_bridge_lifecycle` discovery
-  timeout) — see [ship_checklist.md](ship_checklist.md) §4.
-* `docs/testing.md` and `docs/capability_matrix.md` are **stale** — they predate
-  the current tree (they say 18 tests and "latency uninstrumented"). They belong
-  to another track and were not edited here.
+* **No dual-host physical LAN or `aarch64` CI test** (Linux `rdma_rxe` live
+  interop uses two network namespaces over `veth`).
+* **Timing-sensitive test flakes under heavy VM load** (`test_loopback` p99
+  budget, `test_roce_e2e` when kernel `rmem_max` is low, `test_bridge_lifecycle`
+  discovery cadence race) — see [ship_checklist.md](ship_checklist.md) §4.
 
 ---
 
@@ -262,15 +260,13 @@ than in the protocol.
 * **Not installed at all**, host-side and deliberately so: `hml_bridge`,
   `hml_accel`, `hml_host`, `hml_roce_demux`, `hml_roce_gen`, `hml_synth`, the
   FreeRTOS/ESP ports, and every host tool.
-* `docs/testing.md` and `docs/capability_matrix.md` remain stale; they belong to
-  another track.
 
 ---
 
 ## 11. If you only remember five things
 
 1. **Not a Holoscan drop-in.** No BOOTP/ECB/hololink/`DataChannel`. Use `hml_host` or `HmlReceiverOp` / `hml_dlpack_receiver.py`.
-2. **RoCEv2 is unvalidated on hardware.** Self-consistent on loopback only.
+2. **RoCEv2 is live-verified on Linux 6.18 `rdma_rxe`, not yet on ConnectX silicon.** Physical ConnectX NIC + `nvidia-peermem` GPUDirect RDMA remain hardware-deferred.
 3. **MCU ports are cross-compiled, not yet silicon-benchmarked.** Sender-only profile is 1.8 KB Flash and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` still defaults to 2 MiB heap and no physical silicon numbers exist yet.
 4. **Control plane is open.** No auth, no encryption, trusted link only.
 5. **Latency is loopback-only**, and `p99` is really `max`.

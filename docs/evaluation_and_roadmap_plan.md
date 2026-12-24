@@ -1,11 +1,21 @@
-# Technical Evaluation and Implementation Plan: holoscan_mcu_lite to NVIDIA Holoscan AI
+# Technical Evaluation and Implementation Plan: host_mcu_lite to NVIDIA Holoscan AI
+
+> [!NOTE]
+> **Historical Evaluation Snapshot (Pre-Bridge Implementation):** Phases 1–3
+> proposed in this evaluation have since been **implemented**: zero-heap static
+> reassembly (`hml_reasm_open_buffers()` + 1,790 B Flash sender-only profile),
+> raw-frame host ingestion (`HmlReceiverEngine` / `HmlReceiverOp` + pinned
+> CUDA GPU-Indirect + Python DLPack bridge), ARM Cortex-M4 cross-compilation of
+> real ESP-IDF and FreeRTOS+lwIP ports, and live Linux 6.18 `rdma_rxe` IBTA
+> Annex A17 RoCEv2 wire interop. See [README.md](../README.md) and
+> [ship_checklist.md](ship_checklist.md) for current `v0.2.0` status.
 
 ## Goal Description
 
 The project objective is to enable an embedded microcontroller (MCU) to stream sensor data over **UDP** or **RDMA (RoCEv2)** directly to a host server, where an **NVIDIA Holoscan** application consumes the stream to run real-time accelerated AI inference.
 
 This document presents:
-1. A detailed inventory of **what is already done** in `holoscan_mcu_lite` (`hml`).
+1. A detailed inventory of **what is already done** in `host_mcu_lite` (`hml`).
 2. An engineering **evaluation** of the codebase, design, test coverage, and limitations.
 3. A concrete, phased **implementation plan** to bridge the existing gaps and achieve an end-to-end Holoscan AI pipeline.
 
@@ -43,7 +53,7 @@ The repository contains an independent C11 library (`v0.2.0`) with wire protocol
 3. **Hardware-Free RoCEv2 Emulation (T1a):**
    - The user-space socket crafting of RoCEv2 headers (BTH, RETH, ICRC) is well-engineered for development and CI testing. It allows developers to test RDMA packet structure without requiring expensive ConnectX NICs, privileged root access, or physical network fabrics.
 4. **Transparent Documentation & Testing Discipline:**
-   - The repository's documentation is exceptionally frank and detailed. Non-goals, hardware limits, and timing flakes are thoroughly documented in [docs/limitations.md](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/docs/limitations.md) and [docs/ship_checklist.md](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/docs/ship_checklist.md).
+   - The repository's documentation is exceptionally frank and detailed. Non-goals, hardware limits, and timing flakes are thoroughly documented in [docs/limitations.md](limitations.md) and [docs/ship_checklist.md](ship_checklist.md).
 
 ---
 
@@ -58,7 +68,7 @@ The repository contains an independent C11 library (`v0.2.0`) with wire protocol
 
 > [!IMPORTANT]
 > ### 2. The Host Receiver Discards Frame Bytes
-> In [`host/hml_host/hml_host.c`](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/host/hml_host/hml_host.c), the reassembler calls `host_on_frame()`. This function computes an **FNV-1a 32-bit hash** and passes the hash to `hml_host_frame_cb`:
+> In [`host/hml_host/hml_host.c`](../host/hml_host/hml_host.c), the reassembler calls `host_on_frame()`. This function computes an **FNV-1a 32-bit hash** and passes the hash to `hml_host_frame_cb`:
 > ```c
 > typedef void (*hml_host_frame_cb)(void *ctx, uint16_t stream_id, uint32_t frame_seq,
 >                                   size_t frame_bytes, uint32_t hash);
@@ -67,7 +77,7 @@ The repository contains an independent C11 library (`v0.2.0`) with wire protocol
 
 > [!CAUTION]
 > ### 3. The 2 MiB Heap Allocation on MCU
-> In [`src/core/hml_reasm.c`](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/src/core/hml_reasm.c), `hml_reasm_open(..., 0)` allocates:
+> In [`src/core/hml_reasm.c`](../src/core/hml_reasm.c), `hml_reasm_open(..., 0)` allocates:
 > $$2 \times \text{HML\_MAX\_FRAME\_SIZE} = 2 \times 1\text{ MiB} = 2\text{ MiB of heap}$$
 > Most embedded MCUs (STM32, ESP32, etc.) possess only 256 KiB to 1 MiB of total internal SRAM. Until a static-buffer or sender-only profile is implemented, the library cannot run on memory-constrained MCUs.
 

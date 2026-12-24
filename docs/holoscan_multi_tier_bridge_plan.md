@@ -171,7 +171,7 @@ We have structured the development into **4 Milestones** featuring **3 independe
     5. T1a RoCEv2 (Soft-RoCE `rxe0`) $\rightarrow$ GPU-Direct Tensor (or graceful probe skip)
     6. Custom Socket Control Handshake (`SET_DEST` $\rightarrow$ `START` $\rightarrow$ `STOP` $\rightarrow$ `RESET`)
 * **Task D.2 (Documentation & Quickstart Guide):**
-  * Update `docs/holoscan_mcu_lite_complete_guide.html` and markdown guides with exact step-by-step commands for third-party developers.
+  * Update `docs/host_mcu_lite_complete_guide.html` and markdown guides with exact step-by-step commands for third-party developers.
 
 ---
 
@@ -257,4 +257,4 @@ All tracks and milestones have been fully implemented and verified:
   - `examples/holoscan_ai_pipeline/main.cpp`: Complete Holoscan AI pipeline with CUDA stream synchronization and DLPack tensor consumption.
 - [x] **Track D (Verification Matrix & Documentation):**
   - `tests/matrix/test_6way_matrix.sh`: Automated 6-way verification matrix integrated as Test #65 in CTest (100% pass).
-  - Comprehensive documentation and interactive guides in `docs/architecture.md`, `README.md`, and `docs/holoscan_mcu_lite_complete_guide.html`.
+  - Comprehensive documentation and interactive guides in `docs/architecture.md`, `README.md`, and `docs/host_mcu_lite_complete_guide.html`.

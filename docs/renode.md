@@ -15,8 +15,8 @@ FreeRTOS, about lwIP, about networking, or about any physical device.
 | Document | Contents |
 | --- | --- |
 | [../renode/CMakeLists.txt](../renode/CMakeLists.txt) | The three CTest tests and what each one is allowed to claim |
-| [../renode/holoscan_mcu_lite.resc](../renode/holoscan_mcu_lite.resc) | The emulated platform: CPU, UART, flash, SRAM, SDRAM window |
-| [../renode/holoscan_mcu_lite.robot](../renode/holoscan_mcu_lite.robot) | The assertions |
+| [../renode/host_mcu_lite.resc](../renode/host_mcu_lite.resc) | The emulated platform: CPU, UART, flash, SRAM, SDRAM window |
+| [../renode/host_mcu_lite.robot](../renode/host_mcu_lite.robot) | The assertions |
 | [../renode/scripts/build_mcu.sh](../renode/scripts/build_mcu.sh) | Cross-compiles the image |
 | [../renode/scripts/run_smoke.sh](../renode/scripts/run_smoke.sh) | Builds and runs the robot test, with every timeout and the skip path |
 | [../renode/scripts/selfcheck.sh](../renode/scripts/selfcheck.sh) | Proves the skip path is intact; always passes |
@@ -26,7 +26,7 @@ FreeRTOS, about lwIP, about networking, or about any physical device.
 
 ## 1. Install
 
-Nothing here is needed to build, install or test `holoscan_mcu_lite` itself. The
+Nothing here is needed to build, install or test `host_mcu_lite` itself. The
 library and its own 22-test CTest suite must stay green on a machine with no
 emulator, no cross compiler and no network, and they do. This directory adds
 three more CTest tests (`renode_smoke`, `renode_selfcheck`,
@@ -182,7 +182,7 @@ any payload buffer.
 | STM32H7 + external SDRAM | ~1 MiB internal + SDRAM | Only in SDRAM |
 | NXP RT-series + external SDRAM | ~512 KiB + SDRAM | Only in SDRAM |
 
-The emulated platform in `renode/holoscan_mcu_lite.resc` models exactly that
+The emulated platform in `renode/host_mcu_lite.resc` models exactly that
 shape: 512 KiB of internal SRAM at `0x20000000` and a 4 MiB external-SDRAM
 window at `0x60000000`, and the linker script puts the newlib heap in the SDRAM
 window. It is not hidden: the demo prints the cap and the resulting heap size
@@ -345,7 +345,7 @@ linker script for the part. `build_mcu.sh` will need to grow a real FreeRTOS
 source list; today it deliberately compiles no RTOS at all.
 
 **Step 5 -- give it a link.** Add a network peripheral to
-`renode/holoscan_mcu_lite.resc`. Renode's STM32 platform models `ethernet:
+`renode/host_mcu_lite.resc`. Renode's STM32 platform models `ethernet:
 Ethernet.STM32F7_ETHERNET @ sysbus 0x40028000`; wire it to a
 `NetworkInterface` and let the two ends talk. **Only then** can you claim
 anything about a datagram, and even then only about the emulator.

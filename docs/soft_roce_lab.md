@@ -19,7 +19,7 @@ What this lab is **not**:
 | Not a performance proxy | rxe executes in the kernel on a veth pair. It has no DMA engine, no hardware queue, no firmware. Any latency, bandwidth or jitter number produced here says nothing about a ConnectX NIC. |
 | Not a prediction of GPU Direct RDMA | Whether GPU Direct works, and how fast, is a function of the GPU, the driver, GDRCOPY, PCIe topology and the NIC. rxe cannot address a GPU BAR at all. |
 | Not the T1a data path | T1a (M3) is **socket-crafted RoCEv2** emitted by `src/transports/rocev2` and received by `host/roce_demux`. It never touches libibverbs. |
-| Not an acceptance gate | The plan (`docs/holoscan_mcu_lite_Plan.md`, M3b) marks Soft-RoCE "optional, correctness only". A green lab here adds no coverage to the T1a claim; a skipped lab costs the project nothing. |
+| Not an acceptance gate | The plan (`docs/host_mcu_lite_Plan.md`, M3b) marks Soft-RoCE "optional, correctness only". A green lab here adds no coverage to the T1a claim; a skipped lab costs the project nothing. |
 
 Expected divergence, called out in the plan: *"T1a socket RoCE works but
 Soft-RoCE diverges -> keep M3b lab-only (expected)."* rxe and a ConnectX NIC
@@ -29,7 +29,7 @@ about rxe until a real NIC says otherwise.
 
 ## 2. Prerequisites
 
-Nothing here is needed to build, install or test `holoscan_mcu_lite`. The
+Nothing here is needed to build, install or test `host_mcu_lite`. The
 library and its CTest suite must stay green on a machine with no RDMA at all.
 
 To run the real lab you need:
@@ -247,8 +247,8 @@ run and is git-ignored via `host/soft_roce/.gitignore`.
 
 ## 8. M3 socket-RoCE loopback sanity pair
 
-Step (e) of `run_lab.sh` looks for already-built M3 binaries in `../build`,
-`../../build` and `/tmp/opencode/build*`:
+Step (e2) of `run_lab.sh` looks for already-built M3 binaries in `$HML_BUILD_DIR`
+(when set), `../../build`, and `../build`:
 
 * `hml_gen_roce` -- the T1a emitter CLI (socket-crafted RoCEv2);
 * `hml_host_roce` -- the T1a receiver CLI (`host/roce_demux`).
@@ -332,13 +332,13 @@ Soft-RoCE results do not predict ConnectX or GPU Direct performance.**
 
 For end-to-end microcontroller emulation where the emulated PHY wire streams packets directly into the host's Linux Kernel Soft-RoCE subsystem:
 
-1. **Host Setup:** Run [`examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh`](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh):
+1. **Host Setup:** Run [`examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh`](../examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh):
    ```sh
    sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh
    ```
    This loads `rdma_rxe`, provisions `tap0` with `10.0.0.2/24`, binds `rxe0` to `tap0`, and assigns ownership to the unprivileged user.
 
-2. **Renode Virtual Machine:** Launch [`renode/scripts/stm32f767_rxe.resc`](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/renode/scripts/stm32f767_rxe.resc):
+2. **Renode Virtual Machine:** Launch [`renode/scripts/stm32f767_rxe.resc`](../renode/scripts/stm32f767_rxe.resc):
    The Cortex-M7's Synopsys Ethernet MAC (`02:00:00:00:00:01`, `10.0.0.1`) attaches to the host TAP device. Once `/dev/net/tun` is opened, `rxe0` transitions from `POLLING` to `PORT_ACTIVE (4)`.
 
-3. **Master Ingestion & Benchmark:** Run [`examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh`](file:///home/vboxuser/Desktop/work/work_04_holoscan_mcu_lite/examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh) to verify all 11 control opcodes, high-speed T0 UDP streaming (zero-drop), high-speed T1a RoCEv2 (zero ICRC errors / zero PSN gaps), and Holoscan AI pipeline custom operator ingestion.
+3. **Master Ingestion & Benchmark:** Run [`examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh`](../examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh) to verify all 11 control opcodes, high-speed T0 UDP streaming (zero-drop), high-speed T1a RoCEv2 (zero ICRC errors / zero PSN gaps), and Holoscan AI pipeline custom operator ingestion.

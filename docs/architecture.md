@@ -881,7 +881,7 @@ step assumes the previous one.
 **Tier 1 — orientation**
 
 1. `README.md` — what the project is, quickstart, commands, scope warnings
-2. `docs/holoscan_mcu_lite_Plan.md` — the original plan, milestones M0-M7, phase
+2. `docs/host_mcu_lite_Plan.md` — the original plan, milestones M0-M7, phase
    test matrix.
 3. **this document**, `docs/architecture.md` — end-to-end flows and diagrams
 4. `docs/final_partitioning.md` — what lives where, and why
@@ -926,7 +926,7 @@ step assumes the previous one.
 | Document | Covers |
 |---|---|
 | `README.md` | overview, quickstart, test commands |
-| `docs/holoscan_mcu_lite_Plan.md` | plan, milestones, phase test matrix |
+| `docs/host_mcu_lite_Plan.md` | plan, milestones, phase test matrix |
 | `docs/protocol_v1.md` | authoritative wire protocol |
 | `docs/public_api.md` | C API reference |
 | `docs/gpu_host_pipeline.md` | GPU consumer attachment, stated limits |

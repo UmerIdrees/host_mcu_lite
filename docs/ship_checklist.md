@@ -50,8 +50,8 @@ receiver, and the sensor HAL.
 | 1.7 | Sensor HAL (synthetic adapter) | **VERIFIED** | `adapters/synthetic`; `test_ports_api` |
 | 1.8 | Latency histogram + percentiles | **VERIFIED (loopback only)** | `test_latency`; see §5 and [latency.md](latency.md) |
 | 1.9 | Sustained stream, loss under load | **PARTIAL** | works; the loss-under-load *measurement* is not in evidence — see §4 |
-| 1.10 | T0 on FreeRTOS/lwIP | **NOT VERIFIED** | never compiled by its own toolchain; host build exercises stubs only |
-| 1.11 | T0 on ESP-IDF | **NOT VERIFIED** | same |
+| 1.10 | T0 on FreeRTOS/lwIP | **CROSS-COMPILED (not silicon)** | `tests/m5_ports/check_mcu_ports_compile.sh` (`arm-none-eabi-gcc -Os -Werror`, 616 B Flash, 0 B RAM); not yet run on physical silicon |
+| 1.11 | T0 on ESP-IDF | **CROSS-COMPILED (not silicon)** | `tests/m5_ports/check_mcu_ports_compile.sh` (`arm-none-eabi-gcc -Os -Werror`, 640 B Flash, 0 B RAM) + `examples/esp32_sender/`; not yet run on physical silicon |
 | 1.12 | Dual-host / netns T0 | **NOT RUN** | no second host or netns setup in this environment |
 
 **Reproduce:**
@@ -66,113 +66,64 @@ the T0 acceptance test and it passes.
 
 ---
 
-## 2. T1a — Socket-crafted RoCEv2: **DONE as a self-test**
+## 2. T1a — IBTA Annex A17 Socket-Crafted RoCEv2: **DONE & VERIFIED LIVE (`rdma_rxe`)**
 
-RoCEv2 UC WRITE plus the 20-byte EOF metadata record, emitted over a plain UDP
-socket, with the host demultiplexing it. This is the plan's "primary T1" path.
+IBTA Volume 1 + Annex A17 RoCEv2 UC/RC WRITE (`--wire encap|udp|raw`,
+`--pmtu`, `--imm`, `--pcap`, 4-byte `PadCnt`, spec-exact ICRC) emitted over a
+plain UDP or raw socket without `libibverbs`, verified both against
+`host/roce_demux` and live against the Linux 6.18 kernel `rdma_rxe` driver.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| 2.1 | BTH / RETH / PSN / ICRC construction | **VERIFIED** | `test_roce_hdr`, `test_icrc` |
-| 2.2 | UC WRITE + EOF metadata, single and fragmented | **VERIFIED** | `test_roce_e2e` (loopback) |
+| 2.1 | IBTA Volume 1 + Annex A17 BTH / RETH / ImmDt / PadCnt / ICRC | **VERIFIED** | `test_roce_hdr`, `test_icrc`, CI Annex A17 PCAP verifier |
+| 2.2 | UC WRITE + EOF metadata / `0x2B` `ImmDt`, single and fragmented | **VERIFIED** | `test_roce_e2e` (loopback) + `hml_rxe_interop` (live Linux `rdma_rxe`) |
 | 2.3 | Host demux: window, PSN continuity, delivery | **VERIFIED** | `hml_roce_demux`, `test_roce_e2e` |
 | 2.4 | Fault injection: dropped UDP, ICRC corruption, PSN gaps | **VERIFIED** | `test_roce_e2e` phases; `hml_roce_fault` |
 | 2.5 | Graceful fallback to T0 when RoCE cannot bind | **VERIFIED** | `test_roce_fallback`, `test_roce_cli_fallback` |
-| 2.6 | CLI tools `hml_gen_roce`, `hml_roce_demux` | **VERIFIED** | `test_roce_cli` |
-| 2.7 | Exact claimed counters (3 frames / 24 pkts / 21 writes / 27000 B) | **VERIFIED** | two-process run, all error counters zero |
-| 2.8 | Real ConnectX NIC (Mellanox/NVIDIA) | **BLOCKED** | no RoCE NIC in this environment |
-| 2.9 | GPU-resident receive | **BLOCKED** | no GPU, no `nvidia-peermem` |
-| 2.10 | Cable pull / QP-error recovery | **BLOCKED** | needs a real QP and a real cable |
-| 2.11 | Dual-host RoCE over a real switch | **BLOCKED** | loopback only |
-
-**What "self-test" means here, precisely:** the RoCEv2 packets this release
-emits have been checked against this release's own parser, on loopback, in the
-same process family. That proves the wire format is self-consistent and the
-demux is correct against the sender. It does **not** prove interoperability
-with a real RoCEv2 NIC, a real RDMA NIC's expectations about BTH fields, a
-switch, or any third-party implementation. The ICRC polynomial and BTH layout
-were written from the specification, not captured from a NIC.
+| 2.6 | CLI tools `hml_gen_roce`, `hml_host_roce`, `--pcap` export | **VERIFIED** | `test_roce_cli`, CI PCAP byte-level check |
+| 2.7 | Live Linux 6.18 `rdma_rxe` kernel UC QP wire interop (`--wire udp` & `--wire raw`) | **VERIFIED LIVE** | `sudo ./host/soft_roce/run_lab.sh`: `3 x 2501 B`, `PMTU=1024`, `PadCnt=3`, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM`, `7,503/7,503 B`, `0` byte errors |
+| 2.8 | Real ConnectX NIC (Mellanox/NVIDIA) | **BLOCKED** | no physical RoCE NIC in CI environment |
+| 2.9 | GPUDirect RDMA (`nvidia-peermem`) | **BLOCKED** | no ConnectX + `nvidia-peermem` hardware in CI (GPU-Indirect CUDA VRAM + DLPack verified on Colab T4) |
+| 2.10 | Cable pull / QP-error recovery | **BLOCKED** | needs a real hardware QP and physical link |
+| 2.11 | Dual-host RoCE over a real switch (PFC/ECN) | **BLOCKED** | netns `veth` + loopback only |
 
 **Reproduce:**
 
 ```sh
-./build/host/roce_gen/hml_gen_roce --frames 3 --size 9000 &
-./build/host/roce_demux/hml_roce_demux --frames 3 --size 9000
+./build/host/roce_demux/hml_host_roce --port 14791 --frames 3 --frame-size 9000 &
+./build/host/roce_gen/hml_gen_roce --port 14791 --frames 3 --size 9000
 ```
 
 ---
 
-## 3. T1b — Soft-RoCE verbs lab: **BLOCKED**
+## 3. T1b — Soft-RoCE (`rdma_rxe`) live kernel lab: **DONE & VERIFIED LIVE (skipped in unprivileged CI)**
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| 3.1 | `roce_lab` lab target builds | **VERIFIED (compiles)** | `roce_lab_skip_path` passes |
-| 3.2 | Run against Soft-RoCE (`rxe`) verbs | **BLOCKED — never run** | no `rdma_rxe` kernel module, no `libibverbs` in this environment |
-| 3.3 | Correctness-only divergence report | **BLOCKED** | depends on 3.2 |
+| 3.1 | `roce_lab` & `hml_rxe_interop` build with native `libibverbs` | **VERIFIED (CI)** | `VERBS_NATIVE=1` compiled in Release & ASan/UBSan CI; `roce_lab_skip_path` passes |
+| 3.2 | Live wire-interop against Linux 6.18 `rdma_rxe` (`--wire udp` & `--wire raw`) | **VERIFIED LIVE** | `sudo ./host/soft_roce/run_lab.sh`: `RXE_INTEROP_PASS dev=rxe_host frames=3 total_bytes=7503 imm_cqes=3 byte_errors=0` |
+| 3.3 | Automated root `rdma_rxe` run in GitHub Actions CI | **SKIPPED (by design)** | GitHub-hosted unprivileged runners cannot load `rdma_rxe` or create `ip netns`; CI verifies `roce_lab_skip_path` and Annex A17 PCAP bytes |
 
-**What actually happened:** `roce_lab_skip_path` is a *skip* test. It passes by
-confirming the lab is correctly skipped when Soft-RoCE is unavailable. This is
-**not** evidence that Soft-RoCE works. The plan itself says Soft-RoCE divergence
-is expected and the lab is "correctness only."
-
-To run it for real, you need a host with the `rdma_rxe` kernel module loaded and
-`libibverbs`/`librdmacm` installed, then build with `-DHML_ENABLE_ROCE_LAB=ON`
-and run `roce_lab`. Not attempted here.
+Soft-RoCE (`rdma_rxe`) proves **wire-format and ibverbs UC QP/MR/CQ
+correctness**, not physical ConnectX throughput or GPUDirect latency.
 
 ---
 
 ## 4. Test suite status
 
-**25 registered tests. This track's 22 pass on warm runs. Known flakes on
-cold/loaded runs.** The 3 additional Renode tests belong to another track — see
-§4.1.
+**67 registered CTest entries** (60 passed, 7 Renode smoke/E2E cleanly skipped
+with code 77 when Renode is absent) and **48/48 passed under ASan + UBSan**
+(`ctest --test-dir build_asan -E renode`).
 
-| # | Test | What it covers |
+| Suite group | Count | What it covers |
 | --- | --- | --- |
-| 1 | `roce_lab_skip_path` | lab is skipped when Soft-RoCE is absent (not a Soft-RoCE pass) |
-| 2 | `test_crc` | CRC-16 vectors |
-| 3 | `test_frame_codec` | frame fill/parse round-trip, corruption rejection |
-| 4 | `test_latency` | histogram bucketing, percentiles, overflow |
-| 5 | `test_loopback` | T0 end-to-end, hash match, **p99 latency budget** |
-| 6 | `test_reasm` | reassembly, reorder, loss, slot eviction |
-| 7 | `test_stream` | fragment sequencing, counters, limits |
-| 8 | `test_ctrl_codec` | control message fill/parse, CRC |
-| 9 | `test_discovery` | 28-byte beacon codec |
-| 10 | `test_lifecycle` | bridge/control lifecycle |
-| 11 | `test_icrc` | RoCE ICRC |
-| 12 | `test_roce_e2e` | RoCEv2 end-to-end + fault injection |
-| 13 | `test_roce_hdr` | BTH/RETH header construction |
-| 14 | `test_roce_cli` | RoCE CLI tools |
-| 15 | `test_roce_cli_fallback` | CLI fallback to T0 |
-| 16 | `test_roce_fallback` | transport-level fallback |
-| 17 | `test_bridge_lifecycle` | bridge state machine, discovery |
-| 18 | `test_bridge_periph` | stub I2C/SPI/UART peripherals |
-| 19 | `test_bridge_phase` | bridge phase ordering |
-| 20 | `test_accel_probe` | acceleration capability probe |
-| 21 | `test_core_no_ifdef` | no `#ifdef` in `src/core` (portability) |
-| 22 | `test_ports_api` | port API surface |
-| 23 | `renode_smoke` | Renode smoke test (other track) |
-| 24 | `renode_selfcheck` | Renode self-check (other track) |
-| 25 | `renode_demo_native_selftest` | Renode native demo self-test (other track) |
-
-### 4.1 Renode tests: not green during this pass
-
-Tests 23–25 are owned by a different track and were **actively being written**
-while this documentation pass ran. At the time of the last full run:
-
-```text
-Total Tests: 25
-The following tests did not run:
-    2 - renode_smoke (Skipped)
-The following tests FAILED:
-    3 - renode_selfcheck (Failed)
-    4 - renode_demo_native_selftest (Failed)
-```
-
-This is **another track's in-progress work, not a regression in this track**, and
-this track did not touch it. It is recorded here rather than omitted so the
-suite is not described as green when it is not. Excluding Renode, all 22 tests of
-this track pass. See `docs/renode.md` for that track's own documentation.
+| Core & M0–M2 unit/codec/control tests | 9 | `test_crc`, `test_frame_codec`, `test_latency`, `test_loopback`, `test_reasm`, `test_stream`, `test_ctrl_codec`, `test_discovery`, `test_lifecycle` |
+| M3 RoCEv2 & M3b Soft-RoCE skip path | 7 | `test_icrc`, `test_roce_hdr`, `test_roce_e2e`, `test_roce_cli`, `test_roce_fallback`, `test_roce_cli_fallback`, `roce_lab_skip_path` |
+| M4 bridge & M5 portability/accel/verbs/examples | 11 | `test_bridge_*`, `test_accel_probe`, `test_core_no_ifdef`, `test_ports_api`, `test_verbs_rx`, `example_hello_hml`, `test_holoscan_ai_ingest`, etc. |
+| Fuzzing (6 targets × self-mutate + corpus + driver) | 13 | Frame, reasm, config, control, control-device, RoCE RX parsers |
+| Bounded soak tests | 4 | `test_soak_reasm`, `test_soak_reasm_long`, `test_soak_ctrl`, `test_soak_roce` |
+| E2E CPU & 6-Way Holoscan Matrix | 6 | `e2e_cpu_*`, `test_6way_matrix` (UDP/Verbs × CPU/GPU-Indirect/GPU-Direct fallback) |
+| Renode multi-vendor (selfcheck, native selftest, smoke + E2E) | 17 | 10 pass everywhere (`selfcheck` + `native_selftest`); 7 skip cleanly with code 77 when Renode is absent |
 
 ### Known flakes (honest disclosure)
 
@@ -327,35 +278,23 @@ constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.
 | 9.10 | Control-plane security posture documented | **VERIFIED** | [control_security.md](control_security.md) |
 | 9.11 | 72 h T0 soak | **NOT RUN** | not attempted |
 | 9.12 | 24 h T1a soak | **NOT RUN** | not attempted |
-| 9.13 | 1M+ malformed-packet fuzz | **PARTIAL** | `tests/fuzz/` exists; a 1M+ run is not in evidence |
-| 9.14 | ASAN/UBSAN pass | **NOT VERIFIED** | not run in this pass |
-| 9.15 | ABI symbol freeze | **NOT VERIFIED** | not run |
+| 9.13 | 1M+ malformed-packet fuzz | **PARTIAL** | 6 fuzz targets run self-mutate + corpus in CTest and ASan/UBSan CI; standalone 1M+ run not yet recorded |
+| 9.14 | ASAN/UBSAN pass | **VERIFIED (CI)** | `48/48` tests passed under `-fsanitize=address,undefined` with native `libibverbs-dev` |
+| 9.15 | ABI symbol freeze | **NOT VERIFIED** | pre-1.0 (`0.2.0`) ABI |
 | 9.16 | Porting guide dry-run by a second engineer | **NOT RUN** | not run |
-| 9.17 | `docs/testing.md` and `docs/capability_matrix.md` current | **STALE (owned elsewhere)** | say 18 tests / latency uninstrumented; not in this track's scope to edit |
+| 9.17 | `docs/testing.md`, `docs/capability_matrix.md`, `docs/gpu_host_pipeline.md` current | **VERIFIED** | reconciled for `v0.2.0` |
 
 ---
 
 ## 10. Open items, in priority order
 
-1. **Static / caller-buffer reassembly API** — unblocks the MCU target
-   (8.3), the single biggest gap.
-2. **Size the receive socket (`SO_RCVBUF`)** — unblocks the `test_roce_e2e` and
-   `test_loopback` flakes (§4), and makes receive-rate loss observable.
-3. **Per-cause loss counters** — separate congestion from corruption from wire
-   loss, which today's `gaps` cannot do.
-4. **Run the real FreeRTOS/lwIP and ESP-IDF builds** under their own toolchains
-   (8.1, 8.2) — currently only stubs are exercised.
-5. **MCU hardware validation** — everything in §8 and the T1a/M6a hardware
-   items, all of which need hardware that is not present here.
-6. **Security hardening, if a device must ever face an untrusted network** —
-   auth, encryption, replay protection for the control plane; see
-   [control_security.md](control_security.md).
-7. **Soaks and sanitizers** (9.11–9.15) — cheap to run, none run in this pass.
-8. **Latency histogram tail** — widen it or report a coarse tail so p99 is a
-   percentile rather than a worst-case sample.
-
-Items 1–5 need either code changes or hardware and are **not** in this
-documentation track. This track delivered docs only; see §11.
+1. **Physical MCU hardware validation & benchmarks** — flash `examples/esp32_sender/` and FreeRTOS+lwIP builds on physical ESP32/STM32 silicon and record throughput, latency, stack depth, and power (§8).
+2. **Physical ConnectX NIC + GPUDirect (`nvidia-peermem`) validation** — live interop is verified on Linux 6.18 `rdma_rxe`, but hardware NIC + switch fabric + zero-bounce VRAM DMA remain hardware-gated (§2.8–2.11, §6).
+3. **Per-cause loss counters** — separate kernel/socket overflow from corruption, wire loss, and FreeRTOS 8-slot RX queue drops (today's `gaps` combines them).
+4. **Latency histogram tail** — widen the 64 × 50 µs histogram or report a coarse tail so `p99` is a true percentile rather than `max` on loaded hosts.
+5. **Control-plane security hardening** — add auth, encryption, and replay protection before deploying on any untrusted network; see [control_security.md](control_security.md).
+6. **Long-duration soaks, `aarch64` CI, and 1.0 ABI freeze** — 24–72 h T0/T1a soaks, 1M+ fuzz record, `aarch64` runner, and ABI symbol freeze (9.11–9.15).
+7. **Fix `test_bridge_lifecycle` 500 ms vs 1000 ms discovery cadence race** (§4).
 
 ---
 
@@ -422,15 +361,11 @@ modified.**
   CRC does and does not buy.
 - `docs/ship_checklist.md` — this file.
 
-Not edited (other tracks own them): `CMakeLists.txt`, `cmake/`, `renode/`,
-`adapters/`, `src/`, `ports/`, `host/`, `tests/`, `examples/`, and the existing
-`docs/capability_matrix.md`, `docs/latency.md`, `docs/protocol_v1.md`,
-`docs/hololink_compat_notes.md`, `docs/testing.md`.
-
-`docs/testing.md` and `docs/capability_matrix.md` are **stale** (they predate the
-current 67-test CTest / 48-test ASan+UBSan suite and latency instrumentation).
-Use [README.md](../README.md) and this checklist as the current status authority
-until those files are refreshed.
+Not edited in that earlier pass: `CMakeLists.txt`, `cmake/`, `renode/`,
+`adapters/`, `src/`, `ports/`, `host/`, `tests/`, `examples/`. All supporting
+guides (`docs/testing.md`, `docs/capability_matrix.md`,
+`docs/gpu_host_pipeline.md`, `docs/limitations.md`) have since been reconciled
+for `v0.2.0`.
 
 ---
 

@@ -1,6 +1,6 @@
 # Linux Server & Workstation Bring-Up Guide
 
-This guide documents the procedure to bring up a Linux workstation or server with `holoscan_mcu_lite`, configuring Soft-RoCE (`rdma_rxe`), physical NVIDIA GPU memory (Tier 2 GPU-Indirect DMA), and the Renode Cortex-M7 emulation environment.
+This guide documents the procedure to bring up a Linux workstation or server with `host_mcu_lite`, configuring Soft-RoCE (`rdma_rxe`), physical NVIDIA GPU memory (Tier 2 GPU-Indirect DMA), and the Renode Cortex-M7 emulation environment.
 
 ---
 

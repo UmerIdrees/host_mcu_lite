@@ -1,9 +1,9 @@
 ---
-name: holoscan mcu lite
-overview: "Define and later document `holoscan_mcu_lite`: independent C sensor-bridge library inspired by HSB Emulator + Holoscan SDK receive paths—UDP first, socket-crafted RoCEv2 for GPU Direct readiness, Soft-RoCE as optional verbs lab, local then bridge mode."
+name: host mcu lite
+overview: "Define and later document `host_mcu_lite`: independent C sensor-bridge library inspired by HSB Emulator + Holoscan SDK receive paths—UDP first, socket-crafted RoCEv2 for GPU Direct readiness, Soft-RoCE as optional verbs lab, local then bridge mode."
 todos:
   - id: write-plan-md
-    content: Write docs/holoscan_mcu_lite_Plan.md from this approved plan
+    content: Write docs/host_mcu_lite_Plan.md from this approved plan
     status: pending
   - id: m0-contracts
     content: "M0: Protocol contracts, CMake skeleton, synthetic UDP loopback"
@@ -38,7 +38,7 @@ todos:
 isProject: false
 ---
 
-# holoscan_mcu_lite — Final Plan (rev: Emulator + SDK review)
+# host_mcu_lite — Final Plan (rev: Emulator + SDK review)
 
 ## Decisions locked (your feedback)
 
@@ -47,7 +47,7 @@ isProject: false
 - **Platforms:** Core portable; vendors are ports only.
 - **Transport:** **UDP first** → socket-crafted RoCEv2 → optional Soft-RoCE lab → HW RoCE + GPU Direct.
 - **Modes:** Local first, then bridge.
-- **Deliverable doc:** [`docs/holoscan_mcu_lite_Plan.md`](holoscan_mcu_lite_Plan.md).
+- **Deliverable doc:** [`docs/host_mcu_lite_Plan.md`](host_mcu_lite_Plan.md).
 
 ## What Emulator + Holoscan SDK change in this plan
 
@@ -83,7 +83,7 @@ Reviewed against [HSB Emulator](https://docs.nvidia.com/holoscan/sensor-bridge/l
 
 ```mermaid
 flowchart TB
-  subgraph device [holoscan_mcu_lite device]
+  subgraph device [host_mcu_lite device]
     HAL[Sensor HAL]
     CORE[Framer plus EOF metadata]
     CTRL[Own control plane]
@@ -136,7 +136,7 @@ flowchart TB
 ## Library layout (target)
 
 ```text
-holoscan_mcu_lite/
+host_mcu_lite/
   include/hml/
   src/core/              # buffers, streams, stats, send+EOF
   src/protocol/          # discovery, control, frame + FrameMetadata
@@ -323,7 +323,7 @@ API inspiration (not a clone): Emulator `send(tensor, frame_metadata)` → `hml_
 
 ## After approval
 
-1. Write [`docs/holoscan_mcu_lite_Plan.md`](holoscan_mcu_lite_Plan.md) including this Emulator/SDK appendix.
+1. Write [`docs/host_mcu_lite_Plan.md`](host_mcu_lite_Plan.md) including this Emulator/SDK appendix.
 2. Do not start code until you ask to execute M0.
 
 ## Multi-model + prior-art notes
@@ -337,7 +337,7 @@ Multi-model consensus (UDP-first, tiers, local-before-bridge) retained. Emulator
 This is the only section of this document that was added after the plan was
 approved; everything above it is the approved plan, preserved verbatim. Two
 mechanical edits were needed to keep the document usable in place: the
-`docs/holoscan_mcu_lite_Plan.md` self-link now resolves to this file, and the
+`docs/host_mcu_lite_Plan.md` self-link now resolves to this file, and the
 plan's internal links point at the sibling documents listed below.
 
 The `todos` frontmatter above is the approved-plan record. **This table

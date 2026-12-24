@@ -1,24 +1,30 @@
 # From a sensor to a GPU: what hml actually gives you
 
-**Status: design note. There is no GPU code, no CUDA dependency and no
-GPU benchmark anywhere in this repository, and nothing below should be read as
-a performance claim.**
+**Status (v0.2.0): CPU ingestion (`hml_host`, `hml_reasm`) and CUDA
+GPU-Indirect ingestion (`HmlReceiverEngine` / `libhml_py_bridge.so` ->
+`cudaHostAlloc` pinned RAM -> `cudaMemcpyAsync` -> DLPack `kDLCUDA`) are
+implemented and verified on Google Colab NVIDIA T4 GPUs. GPUDirect RDMA
+(`nvidia-peermem` + physical ConnectX BAR1) remains hardware-deferred and
+unbenchmarked.**
 
 ## 1. The claim being made, and the one not being made
 
-The project has a working C data path from an embedded sender to a host
-receiver, with CRCs, sequence numbers, reassembly and latency accounting. This
-document describes how a GPU consumer would attach to that path, and — more
-usefully — exactly where the current code stops.
+The core C11 library (`src/`) has zero CUDA dependency and moves CRC-checked,
+reassembled frames over UDP or RoCEv2. On top of `hml_reasm` and `hml_verbs_rx`,
+`examples/holoscan_operator/` provides an optional C++/Python bridge
+(`HmlReceiverEngine`, `HmlReceiverOp`, and `libhml_py_bridge.so`) that stages
+received frames into pinned host RAM (`cudaHostAlloc`), copies them to VRAM via
+`cudaMemcpyAsync`, and exports zero-copy DLPack (`kDLCUDA`) tensors to PyTorch
+or NVIDIA Holoscan.
 
-What is **not** claimed:
+What is **and is not** claimed:
 
-| | |
+| Layer | Reality in `v0.2.0` |
 |---|---|
-| No GPU is involved | No CUDA is linked, and no device memory is ever touched. `src/accel/` mentions CUDA only to *refuse* it: `hml_accel_open(HML_ACCEL_GPU)` returns `HML_ERR_NOTSUP` on every build, because registering GPU BAR1 would need the CUDA driver API (see `src/accel/hml_accel.h`). There is no `cudaMalloc` and no pinned memory anywhere. |
-| No throughput or latency number | Nothing here has been measured on a GPU. Any number would be fabricated. |
-| No GPUDirect RDMA | GPUDirect is a function of the NIC, driver, GDRCOPY and PCIe topology. `hml_accel` probes for verbs and `nvidia-peermem` and deliberately reports "not present" either way. Nothing here establishes whether GPUDirect works, let alone how fast. |
-| The host path is CPU-only | `host/hml_host` is a POSIX C program. Its receiver hands a **hash** to its callback, not the bytes. See section 3. |
+| Core C11 library (`src/`) | **Zero GPU/CUDA dependencies.** `src/accel/` only probes capabilities and opens `HML_ACCEL_HOST_MR`; `hml_accel_open(HML_ACCEL_GPU)` still returns `HML_ERR_NOTSUP` because the C core never links the CUDA driver API. |
+| `host/hml_host` CLI | **CPU monitor only.** Its callback hands out an FNV-1a hash, not the raw payload bytes (see §3). |
+| `examples/holoscan_operator/` (`HmlReceiverEngine` + `libhml_py_bridge.so`) | **Implemented (Tier 1 CPU + Tier 2 GPU-Indirect).** Uses `hml_reasm` directly to receive raw frame bytes, copies into pinned host memory (`cudaHostAlloc`), transfers to VRAM (`cudaMemcpyAsync`), and exports standard DLPack (`kDLCUDA` / `kDLCPU`) tensors. Verified end-to-end with PyTorch on a Google Colab NVIDIA T4 GPU (`notebooks/hml_colab_gpu_demo.ipynb`). |
+| GPUDirect RDMA (Tier 3 / `nvidia-peermem` + ConnectX) | **Hardware-deferred / unbenchmarked.** Auto-fallback drops cleanly to GPU-Indirect or CPU when `nvidia-peermem` or a ConnectX NIC is absent. No physical ConnectX or GPUDirect benchmark exists in this repo yet. |
 
 ## 2. The path that exists today
 
@@ -92,11 +98,12 @@ it means **`hml_host` is the wrong place to attach a GPU consumer today.** A
 consumer should own its own `hml_reasm` instance, exactly as the Linux example
 does, and hand the frame straight to its own code from the EOF callback.
 
-## 4. What a GPU consumer would have to add
+## 4. How the GPU consumer attaches (and what remains hardware-deferred)
 
-In rough dependency order. None of this exists yet; this is the honest list.
+The shipped optional GPU-Indirect bridge in `examples/holoscan_operator/`
+follows this exact architecture on top of `hml_reasm` (and `hml_verbs_rx`):
 
-### 4.0 The component that already declines to help
+### 4.0 Core `src/accel/` stays CUDA-free by design
 
 `src/accel/` is the existing GPU-adjacent layer, and its current state is a
 deliberate refusal rather than an implementation. `hml_accel_open(HML_ACCEL_GPU)`
@@ -123,11 +130,11 @@ must either copy or submit within the callback, never retain the pointer.
 
 Three options, none of them free:
 
-| Approach | Cost | Note |
+| Approach | Status in `v0.2.0` | Note |
 |---|---|---|
-| `cudaMemcpy` from the reassembly buffer | one full copy per frame through pageable memory | simplest; a copy is still a copy |
-| `cudaHostRegister` the buffer, then `cudaMemcpy` | register/unregister churn, or pin permanently | pinning the reassembly buffer once is plausible and cheap-ish, but this repo has not measured it |
-| GPUDirect RDMA | no host bounce at all | requires an RDMA NIC, GDRCOPY, and a receive queue writing into device memory. **Nothing in this repo tests any of that.** |
+| `cudaHostAlloc` pinned staging + `cudaMemcpyAsync` (**Tier 2 GPU-Indirect**) | **Implemented** (`examples/holoscan_operator/hml_receiver_op.hpp` + `libhml_py_bridge.so`) | Reassembles frame via `hml_reasm`, copies to pinned host buffer, transfers asynchronously to VRAM, exports zero-copy DLPack (`kDLCUDA`) to PyTorch / Holoscan. Verified on Colab T4 GPU. |
+| `cudaMemcpy` from pageable memory | Superseded by Tier 2 pinned buffer | Fallback only if `cudaHostAlloc` fails. |
+| GPUDirect RDMA (**Tier 3**) | **Hardware-deferred** | Requires physical ConnectX NIC + `nvidia-peermem` + PCIe BAR1. Code path probes and automatically falls back to Tier 2/Tier 1; no physical GPUDirect hardware benchmark exists yet. |
 
 The reassembly buffer is a `malloc`'d `hml_max_frame` region. Pinning or
 registering it is the natural thing to try first, but the frame pointer moves

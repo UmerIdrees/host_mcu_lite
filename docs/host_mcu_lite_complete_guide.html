@@ -777,7 +777,7 @@
   <section id="mcu-guide">
     <h2><span class="section-num">04.</span> Step-by-Step Guide: Deploying on an Embedded Microcontroller</h2>
     <p>
-      This section details how to compile, port, and run <code>holoscan_mcu_lite</code> on bare-metal ARM Cortex-M, RISC-V, FreeRTOS/lwIP, or ESP32 microcontrollers.
+      This section details how to compile, port, and run <code>host_mcu_lite</code> on bare-metal ARM Cortex-M, RISC-V, FreeRTOS/lwIP, or ESP32 microcontrollers.
     </p>
 
     <div class="step-box">
@@ -788,7 +788,7 @@
         <p><strong>Option A: CMake Drop-In (Recommended)</strong></p>
         <pre><code># Inside your firmware CMakeLists.txt
 set(HML_NO_POSIX ON) # Strips all POSIX dependencies
-add_subdirectory(third_party/holoscan_mcu_lite/firmware/hml_object hml_firmware)
+add_subdirectory(third_party/host_mcu_lite/firmware/hml_object hml_firmware)
 
 # Link hml_core, hml_protocol, and hml_udp to your firmware target
 target_link_libraries(my_firmware PRIVATE 
@@ -965,13 +965,13 @@ sysctl -w net.core.netdev_max_backlog=10000</code></pre>
 
     <h3>2. Building the Host Binaries</h3>
     <pre><code># On your Linux Host Server:
-git clone &lt;repo_url&gt; holoscan_mcu_lite
-cd holoscan_mcu_lite
+git clone https://github.com/UmerIdrees/host_mcu_lite.git
+cd host_mcu_lite
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHML_WARNINGS_AS_ERRORS=ON
 cmake --build build -j$(nproc)
 
-# Run full self-test suite (62 tests):
+# Run full self-test suite (67 CTest entries):
 ctest --test-dir build --output-on-failure</code></pre>
 
     <h3>3. Testing with the Soft-RoCE (`rdma_rxe`) Verbs Lab</h3>
@@ -998,15 +998,14 @@ sudo ./teardown_rxe.sh</code></pre>
     --rkey 0xDEADBEEF \
     --verbose
 
-# In another terminal, stream synthetic RoCE frames to it:
-./build/adapters/synthetic/hml_gen \
+# In another terminal, stream synthetic IBTA Annex A17 RoCEv2 frames to it:
+./build/host/roce_gen/hml_gen_roce \
     --dest-ip 127.0.0.1 \
     --port 14791 \
-    --xport rocev2 \
     --frames 10 \
     --size 9000 \
     --rkey 0xDEADBEEF \
-    --window-base 0x100000</code></pre>
+    --remote-addr 0x100000</code></pre>
     <p>Both receiver and sender calculate and display matching IEEE CRC-32 checksums, proving bit-level integrity through the RoCE demux.</p>
   </section>
 
@@ -1221,7 +1220,7 @@ ctest --test-dir build -R test_6way_matrix -V</code></pre>
 </div>
 
 <footer>
-  <p><strong>holoscan_mcu_lite (hml) Documentation</strong> — Prepared for Pair Programming Review & Production Engineering Hand-off.</p>
+  <p><strong>host_mcu_lite (hml) Documentation</strong> — Prepared for Pair Programming Review & Production Engineering Hand-off.</p>
   <p>Source files: <code>include/hml/</code> · <code>src/core/</code> · <code>host/</code> · <code>firmware/</code> · <code>examples/</code></p>
 </footer>
 

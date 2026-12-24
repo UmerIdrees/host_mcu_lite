@@ -1,16 +1,27 @@
 # Host MCU Lite (`hml`) — Build, Test and Verification Guide
 
-Everything in this document was run on the tree as of **2026-09-28**. Console
-output is copied from real runs, not reconstructed. Where a test from the plan
-has **not** been run, this document says so and names the hardware it needs
-rather than implying coverage.
+> [!NOTE]
+> **Current `v0.2.0` Suite Status:** The CTest suite has expanded from the
+> original M0–M5 baseline (18–22 tests documented in detail below) to **67
+> registered CTest entries** (60 pass, 7 Renode smoke/E2E cleanly skip with
+> code 77 when Renode is absent), **48/48 pass under ASan + UBSan** in CI, plus:
+> - **Latency instrumentation:** `hml_latency` histogram + `hml_host --latency` + `test_latency` (`docs/latency.md`).
+> - **IBTA Annex A17 RoCEv2 & live Linux 6.18 `rdma_rxe` interop:** `hml_gen_roce --wire encap|udp|raw --pcap`, CI Annex A17 PCAP byte verifier, and `sudo ./host/soft_roce/run_lab.sh` (`hml_rxe_interop`).
+> - **Fuzzing & bounded soak:** 6 parser/device fuzz targets (`tests/fuzz/`) and 4 bounded soak tests (`tests/soak/`).
+> - **Multi-tier Holoscan & Python DLPack bridge:** `test_6way_matrix`, `hml_verbs_rx_demo`, and `python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest`.
+> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,790 B sender-only / 3,283 B RoCEv2 / 640 B ESP-IDF / 616 B FreeRTOS Flash).
+>
+> Sections §1–§9 below preserve the detailed M0–M5 walkthrough and CLI
+> reference; see [ship_checklist.md](ship_checklist.md) and
+> [README.md](../README.md) for the live `v0.2.0` checklist.
 
 | Guide | Scope |
 | --- | --- |
-| This file | How to build, how to run the 18 tests, what each asserts, real CLI flags, worked examples, fault injection, metrics, hardware gaps |
+| This file | How to build, test inventory, real CLI flags, worked examples, fault injection, metrics, hardware gaps |
 | [protocol_v1.md](protocol_v1.md) | Byte-level wire layout and the rejected-on-parse tables |
-| [holoscan_mcu_lite_Plan.md](holoscan_mcu_lite_Plan.md) | The approved plan plus milestone status |
-| [soft_roce_lab.md](soft_roce_lab.md) | M3b lab procedure (not authored by this pass) |
+| [host_mcu_lite_Plan.md](host_mcu_lite_Plan.md) | The approved plan plus milestone status |
+| [soft_roce_lab.md](soft_roce_lab.md) | M3b live Linux `rdma_rxe` lab procedure |
+| [ship_checklist.md](ship_checklist.md) | Up-to-date `v0.2.0` per-item verification checklist |
 
 ---
 
@@ -730,7 +741,7 @@ transports behind the caller's back.
 
 | Metric | Status |
 | --- | --- |
-| **p50 / p99 EOF latency** (tx enqueue → EOF rx) | **TBD — not implemented.** The plan requires it in "metrics always logged" and M1's pass criterion is "p99 EOF latency within written budget". No latency histogram, no percentile, and **no written budget** exists. `hml_clock_us()` is available and per-fragment `ts_us` is on the wire, so the data is there; the aggregation is not written. Do not quote a latency figure for this project. |
+| **p50 / p99 EOF latency** (tx enqueue → EOF rx) | **Superseded — now instrumented (`v0.2.0`).** Implemented via `hml_latency` (`hml_host --latency`, `test_latency`, `test_loopback`, 40 ms loopback smoke gate). See [latency.md](latency.md) for the loopback-only clock-domain caveat. |
 | pps / Mbps | Not computed. `test_roce_e2e` phase A reports bytes and a wall-clock duration in its own test log; that is a test observation, not a supported measurement API. |
 | `pkt_loss_%` | Not computed. `gaps` and `frames_dropped` are raw counters. A percentage needs an injected-loss denominator, which only the phase-B test has. |
 | CPU% | Not instrumented on any port. |
@@ -790,15 +801,14 @@ unprivileged mirror `HML_ROCE_TEST_PORT` = **14791** instead. If a RoCEv2 bind
 fails with `EACCES`, that is the port, not a bug — and the core is expected to
 fall back to T0 automatically.
 
-### 7.5 No pcap, no NIC, ever
+### 7.5 Physical ConnectX NIC capture still deferred (`rdma_rxe` + PCAP now verified)
 
-Repeated because it is the easiest thing to overstate. `tcpdump` and the
-Wireshark RoCE dissector appear in the M3 plan; neither has been run against
-these bytes. The demux reads an IP/UDP prefix that our own sender wrote into a
-UDP payload (§7 of the wire spec), so on the wire the kernel's real IP/UDP
-header is outside it. Before making any interoperability claim, capture the
-traffic and compare, and re-validate the two T1a-specific choices listed in
-§8.
+In `v0.2.0`, `hml_gen_roce --pcap` generates standard IBTA Volume 1 + Annex A17
+RoCEv2 PCAPs (verified byte-for-byte in CI), and `hml_rxe_interop` has been
+verified live against the Linux 6.18 `rdma_rxe` kernel driver in both
+`--wire udp` and `--wire raw` modes (`7,503/7,503 B`, `0` byte errors).
+Physical Mellanox/NVIDIA ConnectX NIC hardware capture and `nvidia-peermem`
+GPUDirect testing remain hardware-deferred.
 
 ---
 

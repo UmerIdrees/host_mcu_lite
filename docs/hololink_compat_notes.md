@@ -6,7 +6,7 @@ recorded deliberately, with the reasoning, rather than being discovered later as
 an omission. It is the scope note for the plan's optional M6b milestone and for
 "Path B" in the architecture diagram.
 
-Read alongside [holoscan_mcu_lite_Plan.md](holoscan_mcu_lite_Plan.md) (the
+Read alongside [host_mcu_lite_Plan.md](host_mcu_lite_Plan.md) (the
 M6b section, the architecture table and the kill criteria) and
 [testing.md](testing.md) §8.
 
@@ -189,7 +189,7 @@ Emulator/SDK review and **are** implemented:
 
 Also carried over from the review, and visible in the milestone statuses:
 the Emulator's STM32 story is **control-plane only**, which is why
-[holoscan_mcu_lite_Plan.md](holoscan_mcu_lite_Plan.md) accepts an MCU port that
+[host_mcu_lite_Plan.md](host_mcu_lite_Plan.md) accepts an MCU port that
 compiles and serves control without a dataplane, and why M5 is honest about
 being unmeasured rather than claiming an MCU throughput number.
 

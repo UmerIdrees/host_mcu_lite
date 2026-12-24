@@ -101,17 +101,17 @@ genuine gap.
 
 ### 2.1 The kernel buffer is the first and least controlled queue
 
-`hml_sock_udp_create` (`ports/posix/hml_port_posix.c:40`) creates the socket and
-binds it, but **never calls `setsockopt(SO_RCVBUF)` or `SO_SNDBUF`.** There is no
-`SO_RCVBUF` or `SO_SNDBUF` call anywhere in `src/`, `ports/`, `host/` or
-`adapters/`. The receive window is therefore whatever the kernel's
-`net.core.rmem_max` default happens to be.
+`hml_sock_udp_create` (`ports/posix/hml_port_posix.c:53`) requests a **2 MiB
+`SO_RCVBUF`** (best-effort; the kernel clamps it to `net.core.rmem_max`), and
+does not size `SO_SNDBUF`. No configurable socket-buffer knob is exposed via
+`hml_sock.h`.
 
-**Consequence, observed directly:** when the receiver cannot drain the socket
-fast enough, the kernel silently discards datagrams. Nothing in this library
-sees that event — it is not an error return, not a counter, not a log line. The
-reassembler only learns about it later, as a *gap*. This is the mechanism behind
-the `test_roce_e2e` flake documented in the README:
+**Consequence, observed directly when `rmem_max` is low or the receiver stalls:**
+when the receiver cannot drain the socket fast enough, the kernel silently
+discards datagrams. Nothing in this library sees that event — it is not an error
+return, not a counter, not a log line. The reassembler only learns about it
+later, as a *gap*. This was the mechanism behind the earlier `test_roce_e2e`
+flake documented in the README:
 
 ```text
 phase A: 0.86 s  eof_frames=501 writes=4509 bytes=4509000 icrc_err=0
@@ -124,9 +124,9 @@ its frames: the receive buffer overflowed. `gaps` and `frames_dropped` went up,
 they were dropped before the library saw them. The counters cannot distinguish
 "lost on the wire" from "dropped by the kernel because we were too slow."
 
-The only lever available today is to make the consumer faster, since the library
-exposes no socket-buffer knob. Sizing `SO_RCVBUF` is an open item in
-[ship_checklist.md](ship_checklist.md).
+If your host caps `net.core.rmem_max` below 2 MiB, raise it via `sysctl` or
+make the consumer drain faster. Exposing an explicit socket-buffer API knob and
+per-cause loss counters remains open in [ship_checklist.md](ship_checklist.md).
 
 ### 2.2 `hml_reasm`: drop-oldest, with a pending-gap grace period
 
@@ -230,11 +230,11 @@ Two consequences worth stating plainly:
   returns; it does not block once the queue is drained. A caller that does not
   re-enter it promptly will overflow the socket buffer, exactly as in 2.1.
 
-### 2.4 The MCU ports: bounded queue, drop when full
+### 2.4 The MCU ports: bounded queue (FreeRTOS+lwIP) vs. BSD sockets (ESP-IDF)
 
-`ports/freertos_lwip` and `ports/esp_idf` each create a **FreeRTOS queue of 8
-receive items** (`xQueueCreate(8, sizeof(rx_item))`). The lwIP `udp_recv`
-callback runs on the tcpip thread and pushes a `pbuf*` with a **zero wait**:
+`ports/freertos_lwip` creates a **FreeRTOS queue of 8 receive items**
+(`xQueueCreate(8, sizeof(rx_item))`). Its lwIP raw `udp_recv` callback runs on
+the tcpip thread and pushes a `pbuf*` with a **zero wait**:
 
 ```c
 /* No wait: the tcpip thread must not block. A full queue means "drop now" and
@@ -244,22 +244,21 @@ if (xQueueSend(s->rxq, &item, 0) != pdTRUE) pbuf_free(p);
 
 The pbuf is freed and the datagram is gone. **8 datagrams is about 11 KiB of
 payload** at 1458 bytes per datagram. Overflowing it is easy on any real
-link-rate input.
+link-rate input, and the 8-deep queue is a hardcoded constant in
+`ports/freertos_lwip/hml_port_freertos.c`.
 
 The comment's claim that this "is accounted by the caller's gap/frame_gap
 counters" is only true indirectly: the queue overflow produces no counter of its
 own, so it surfaces only as a reassembly `gaps` / `frames_dropped` on the frame
 that lost a fragment. There is no `rxq_overflow` counter.
 
-The two additional knobs that matter, documented at the top of
-`ports/esp_idf/hml_port_esp.c` and untested because the real path has never been
-compiled by its own toolchain:
-
-* `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE` and `CONFIG_LWIP_TCPIP_MBOX_SIZE` must fit
-  the intended RX rate.
-* `CONFIG_LWIP_SO_RCVBUF` sets the per-socket receive buffer.
-
-The 8-deep queue is a hardcoded constant in both ports. It is not configurable.
+By contrast, `ports/esp_idf` uses ESP-IDF's thread-safe BSD socket layer
+(`<lwip/sockets.h>`) rather than raw UDP PCBs, so its receive buffering is
+controlled by lwIP's `CONFIG_LWIP_SO_RCVBUF`, `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE`,
+and `CONFIG_LWIP_TCPIP_MBOX_SIZE` knobs (configured in
+`examples/esp32_sender/sdkconfig.defaults`). Both real MCU port paths
+cross-compile cleanly in CI via `tests/m5_ports/check_mcu_ports_compile.sh`,
+though neither has been silicon-benchmarked yet.
 
 ### 2.5 Bridge stub FIFO: `HML_ERR_AGAIN`, all-or-nothing
 
@@ -303,8 +302,9 @@ and the client's `hml_client_discover(cl, timeout_ms, ...)` waits at most
 initial beacon has fired, the next is a full period away, so a
 `timeout_ms < beacon_period_ms` call is guaranteed to expire unless it happens
 to straddle a beacon. This is not a slow-path symptom; it is arithmetic, and it
-is the cause of the intermittent `test_bridge_lifecycle` failure recorded in
-[ship_checklist.md](ship_checklist.md) §4 (500 ms wait vs 1000 ms period).
+was the cause of the earlier intermittent `test_bridge_lifecycle` failure
+(which has since been fixed in `tests/m4/test_bridge_lifecycle.c` by setting
+`beacon_period_ms = 50` and a `1500 ms` discovery wait).
 
 The rule for callers: **wait at least one full beacon period, and prefer two.**
 Or shorten the device's `beacon_period_ms` toward `HML_CTRL_MIN_BEACON_PERIOD_MS`
@@ -432,9 +432,9 @@ you have re-run it.
 
 ## 5. What would fix this, in order of value
 
-1. **Size the receive socket.** `SO_RCVBUF` in `hml_sock_udp_create`, plumbed
-   through `hml_sock.h` as an option or a new call. Today the kernel's default
-   is the only limit, and overflowing it is invisible.
+1. **Expose configurable socket-buffer sizing.** `ports/posix` now requests a
+   fixed 2 MiB `SO_RCVBUF` (clamped by `net.core.rmem_max`), but `hml_sock.h`
+   does not yet expose an option to tune `SO_RCVBUF`/`SO_SNDBUF` per socket.
 2. **Add per-cause loss counters** so congestion, corruption and wire loss are
    distinguishable, and surface the UDP transport's `frags_again` through a
    public stats getter.

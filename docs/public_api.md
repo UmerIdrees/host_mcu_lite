@@ -9,8 +9,10 @@ and `hml_partition.h` (the machine-checkable port contract). Neither adds a
 runtime symbol; both are header-only and free of any libc dependency beyond
 `<stdint.h>`, `<stddef.h>` and `<stdbool.h>`.
 
-Headers that exist in the tree but are **not** public, and are not installed:
-`src/control/hml_control.h`, `src/control/hml_client.h`,
+Headers that exist in the tree but are **not** part of the 15-header public API
+under `include/hml/`: `src/control/hml_control.h` and `src/control/hml_client.h`
+(installed under `include/hml/detail/` alongside `hml_control`, see
+[install.md](install.md)), plus uninstalled internal headers
 `src/bridge/hml_bridge.h`, `src/bridge/hml_bridge_stub.h`,
 `src/bridge/hml_bridge_control.h`, `src/accel/hml_accel.h`,
 `src/accel/hml_accel_backend.h`, `host/hml_host/hml_host.h`,
@@ -105,9 +107,12 @@ HML_API uint32_t hml_crc32_ieee(const void *data, size_t n);
 * `hml_crc16`: CCITT-16, poly `0x1021`, init `0xFFFF`, no final xor. Used over
   the frame datagram payload and over the control message. Check vector:
   `hml_crc16("123456789", 9) == 0x29B1`.
-* `hml_crc32_ieee`: IEEE 802.3 CRC-32, the polynomial RoCEv2 ICRC uses. Coverage
-  is the RoCEv2 rule — everything except the IP and UDP headers and the ICRC field
-  itself. Check vector: `hml_crc32_ieee("123456789", 9) == 0xCBF43926`.
+* `hml_crc32_ieee`: IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`), used
+  for T1a 20-byte EOF metadata frame verification and sharing the polynomial
+  used by IBTA Annex A17 RoCEv2 ICRC (`hml_roce_icrc_ipv4()` covers the 8-byte
+  `0xFF` pseudo-LRH prefix + masked IPv4/UDP/BTH + RETH + optional `ImmDt` +
+  payload + alignment pad). Check vector:
+  `hml_crc32_ieee("123456789", 9) == 0xCBF43926`.
 
 `hml_crc32_ieee` is the bitwise reference. The RoCEv2 emitter additionally
 carries a table-driven twin (`hml_roce_crc32_update` / `_done` in
@@ -254,7 +259,7 @@ Constants:
 | `HML_DATA_PORT` | `55101u` | |
 | `HML_CTRL_PORT` | `55102u` | |
 | `HML_DISC_PORT` | `55100u` | |
-| `HML_ROCE_PORT` | `4791u` | IANA RoCEv2 UDP port; privileged, tests use 14791 |
+| `HML_ROCE_PORT` | `4791u` | IANA RoCEv2 UDP port (unprivileged; tests default to mirror 14791 to avoid colliding with kernel `rdma_rxe`) |
 | `HML_CFG_SIZE` | `40u` | serialized size of `hml_dest_cfg` |
 
 Header field offsets, as an enum: `HML_OFF_MAGIC` 0, `HML_OFF_VERSION` 4,
@@ -643,7 +648,7 @@ Header-only. It describes what a firmware port owes hml, in a form a linker can
 verify instead of a comment a human has to notice.
 
 ```c
-/* the seven symbols, in one X-macro list */
+/* the six symbols, in one X-macro list */
 #define HML_PORT_FN_LIST(X)                                                        \
   X(uint64_t, hml_clock_us, (void))                                                \
   X(hml_status, hml_sock_udp_create, (hml_sock_t **out, uint32_t bind_ip,          \

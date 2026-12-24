@@ -11,7 +11,7 @@ codecs in `src/`, not from a design intent:
 | [4. EOF model](#4-eof-model) | `include/hml/hml_protocol.h`, `src/core/hml_stream.c`, `src/core/hml_reasm.c` |
 | [5. Control message](#5-control-message-path-a) | `include/hml/hml_ctrl.h`, `src/control/hml_ctrl_codec.c`, `src/control/hml_control.c` |
 | [6. Discovery beacon](#6-discovery-beacon) | `include/hml/hml_discovery.h`, `src/control/hml_discovery.c` |
-| [7. RoCEv2 T1a](#7-rocev2-t1a-datagram) | `src/transports/rocev2/hml_roce_priv.h`, `src/transports/rocev2/hml_rocev2.c`, `host/roce_demux/hml_roce_demux.c` |
+| [7. RoCEv2 T1a](#7-rocev2-t1a-datagram-ibta-volume-1--annex-a17) | `src/transports/rocev2/hml_roce_priv.h`, `src/transports/rocev2/hml_rocev2.c`, `host/roce_demux/hml_roce_demux.c` |
 | [8. CRC primitives](#8-crc-primitives) | `include/hml/hml_crc.h`, `src/protocol/hml_crc.c` |
 
 Every byte-offset table below is also pinned by a CTest golden vector; the test
@@ -35,8 +35,8 @@ constant. A receiver that sees a magic it does not know rejects the datagram.
 | Control message | `HML_MAGIC_CTRL` | `0x484D4C43` | `HMLC` | `HML_CTRL_VERSION` | 1 | `hml_ctrl_parse` |
 | Discovery beacon | `HML_MAGIC_BEACON` | `0x484D4C42` | `HMLB` | `HML_DISC_VERSION` | 1 | `hml_beacon_parse` |
 
-Library version (independent of all three): `HML_VERSION_STRING` = `"0.1.0"`,
-`HML_VERSION_MAJOR/MINOR/PATCH` = `0/1/0`, in `include/hml/hml_types.h`.
+Library version (independent of all three): `HML_VERSION_STRING` = `"0.2.0"`,
+`HML_VERSION_MAJOR/MINOR/PATCH` = `0/2/0`, in `include/hml/hml_types.h`.
 
 Default UDP ports (`include/hml/hml_protocol.h`):
 
@@ -45,7 +45,7 @@ Default UDP ports (`include/hml/hml_protocol.h`):
 | `HML_DISC_PORT` | 55100 | discovery beacon (UDP broadcast) |
 | `HML_DATA_PORT` | 55101 | T0 framed data |
 | `HML_CTRL_PORT` | 55102 | Path A control request/response |
-| `HML_ROCE_PORT` | 4791 | IANA RoCEv2 UDP port. **Privileged** (< 1024): needs root or `CAP_NET_BIND_SERVICE`. Every test uses the unprivileged mirror `HML_ROCE_TEST_PORT` = 14791. |
+| `HML_ROCE_PORT` | 4791 | IANA RoCEv2 UDP port (unprivileged registered UDP port; Linux `rdma_rxe` binds 4791 in the kernel when loaded, so loopback demux tests default to the separate mirror `HML_ROCE_TEST_PORT` = 14791). |
 
 ---
 
@@ -180,8 +180,9 @@ Three cases, all implemented:
    incremented for it, so "count EOF" and "count complete frames" stay
    separable. Emitted by `hml_stream_flush_eof()` and by `hml_gen --eof-only`.
 3. **Implicit frame boundary (T1a).** The RoCEv2 path has no flags on the wire,
-   so a frame is closed by the dedicated EOF metadata write — see
-   [§7.4](#74-eof-metadata-record-20-bytes).
+   so a frame is closed by the dedicated EOF metadata write (or `ImmDt` on
+   verbs-direct receivers) — see
+   [§7.5](#75-eof-signalling-meta-slot-write-vs-verbs-immediate-data).
 
 `frag_cnt` is **not signalled** by the framer in v1: `hml_stream_send_frag()`
 always writes `frag_cnt = 0`, meaning "not signalled". `frag_idx` *is* correct
@@ -367,7 +368,7 @@ fw=0x00010000, ts_us=0x000001000002`.
 
 The T1a emitter is `src/transports/rocev2/hml_rocev2.c`. It crafts **IBTA
 Volume 1 + Annex A17 wire-compliant IPv4 RoCEv2** RDMA WRITE datagrams with zero
-`libibverbs` dependency on the sender (3,283 B Flash on ARM Cortex-M4 `-Os`).
+`libibverbs` dependency on the sender (3,291 B Flash on ARM Cortex-M4 `-Os`).
 Payload length is capped at `HML_ROCE_MAX_PAYLOAD` = 1440 bytes (or
 `HML_ROCE_MAX_PAYLOAD_IMM` = 1436 bytes when Immediate Data is present), and
 all payloads are zero-padded to a 4-byte boundary (`pad_len = (4 - (len & 3)) & 3`),
@@ -522,7 +523,7 @@ Empty-buffer values, asserted by `tests/m0_m1/test_crc.c`:
 ## 9. Versioning policy
 
 Three independent version tags plus one library tag, all currently at 1 (frame,
-control, beacon) and `0.1.0` (library):
+control, beacon) and `0.2.0` (library):
 
 | Tag | Where | Bump when |
 | --- | --- | --- |
@@ -554,10 +555,9 @@ Rules the code already enforces:
   a protocol error to a v1 peer instead of being silently misread. That is
   deliberate: fail loud, not fail compatible.
 
-**Not frozen yet.** `0.1.0` is a preview. The C ABI (struct layout, symbol
-names, enum values) may change in `0.x`; the M7 milestone is where the symbol
-freeze is meant to happen. Nothing in this repository should assume the
-`hml_*` ABI is stable before a tag after M7.
+**Not frozen yet.** `0.2.0` is a pre-1.0 preview. The C ABI (struct layout, symbol
+names, enum values) may change in `0.x`; ABI freeze is deferred until `1.0.0`.
+Nothing in this repository should assume the `hml_*` ABI is stable before `1.0`.
 
 ---
 
@@ -578,6 +578,7 @@ accept anywhere.
 | `payload_len > 1428` | `HML_ERR_PROTO` | `reasm.proto_fail` |
 | `hdr_crc16` mismatch | `HML_ERR_CRC` | `reasm.crc_fail` |
 | `payload` requested but `len < 28 + payload_len + 2` (truncated body) | `HML_ERR_PROTO` | `reasm.proto_fail` |
+| `len > 28 + payload_len + 2` (trailing bytes) | accepted, extras ignored | — |
 | `payload_crc16` mismatch | `HML_ERR_CRC` | `reasm.crc_fail` |
 | `frag_idx >= HML_MAX_FRAGS`, or `frag_cnt != 0 && frag_idx >= frag_cnt` | `HML_ERR_PROTO` | `reasm.proto_fail` |
 | frame does not satisfy the uniform-chunk layout rule | — | `reasm.gaps` + `reasm.frames_dropped` |
@@ -606,6 +607,7 @@ version, length, header CRC — and the trailing CRC is then not verified.
 | `version != HML_CTRL_VERSION` | `HML_ERR_PROTO` → dropped, `bad_count++` |
 | `len > 512` | `HML_ERR_PROTO` → dropped, `bad_count++` |
 | `len != 12 + len_field + 2` (truncated **or** trailing junk) | `HML_ERR_PROTO` → dropped, `bad_count++` |
+| `rsvd` (bytes 10..11) non-zero | accepted (covered by CRC-16, not checked for 0 by `hml_ctrl_parse`) |
 | `crc16` mismatch | `HML_ERR_CRC` → dropped, `bad_count++` |
 | unknown `op` | **not dropped**: answered `op = HML_OP_ERROR`, `FLAG_ERR`, payload = `HML_ERR_NOTSUP` |
 | wrong payload length for `SET_DEST` / `POKE` / `READBACK` | answered `ERR` + `HML_ERR_PROTO`, no state change |

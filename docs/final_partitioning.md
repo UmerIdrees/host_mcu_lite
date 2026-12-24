@@ -21,7 +21,7 @@ export set. A consumer links the ones it needs and nothing else.
 
 "Needs a port" means the component calls `hml_clock_us()` and/or the
 `hml_sock_*` family. It does not mean it needs a *specific* port: any
-implementation of those seven symbols will do, which is the entire point of
+implementation of those six symbols will do, which is the entire point of
 section 3.
 
 The dependency graph is fixed and declared in one place,
@@ -110,7 +110,7 @@ that directory.
 
 ## 3. The port contract
 
-A port supplies exactly seven functions and nothing else:
+A port supplies exactly six functions and nothing else:
 
 ```c
 uint64_t hml_clock_us(void);                              /* MONOTONIC microseconds */
@@ -141,7 +141,7 @@ Notes that are easy to get wrong:
 
 ### 3.1 Turning the contract into a link error
 
-`include/hml/hml_partition.h` declares the same seven names in one place, as
+`include/hml/hml_partition.h` declares the same six names in one place, as
 the `HML_PORT_FN_LIST` X-macro. `cmake/hml_firmware.cmake` generates
 `hml_port_contract.c` from it, and every initialiser in that file is a real
 function address:
@@ -311,6 +311,7 @@ ldd /tmp/hml_nr/hml_dropin_non_rtos     # libc only
 - **The `_shared` arm is not installed by default** for the transports;
   `HML_INSTALL_TRANSPORTS=ON` is required, and even then only for the arm that
   the option also enables.
-- **RoCEv2 is experimental and socket-crafted.** It shares no code with the
-  Soft-RoCE lab; see `docs/soft_roce_lab.md` for what that lab does and does
-  not establish.
+- **RoCEv2 is socket-crafted and verified live on Linux `rdma_rxe`**, though not
+  yet hardware-validated on physical ConnectX silicon. `host/soft_roce/hml_rxe_interop.c`
+  links `hml_rocev2` directly to verify live kernel `rdma_rxe` wire interop; see
+  `docs/soft_roce_lab.md` for what that lab does and does not establish.

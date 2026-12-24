@@ -3,10 +3,10 @@
 **The short version: the control plane is completely unauthenticated and
 unencrypted. Anyone who can reach UDP 55102 on a device can reprogram its
 destination and read and write its registers. Do not expose an HML device to an
-untrusted network, and do not treat `hml_ctrl_probe` as a debugging tool you can
+untrusted network, and do not treat `hml_ctrl_host` as a debugging tool you can
 point at a production device.**
 
-This document is the honest security inventory for `v0.2.0-ship`. It states
+This document is the honest security inventory for `v0.2.0`. It states
 what is actually implemented, what is explicitly absent, and what that means.
 
 ---
@@ -20,7 +20,7 @@ safe on an untrusted network.
 | Channel | Port | Bind | Auth | Encryption | Integrity |
 | --- | --- | --- | --- | --- | --- |
 | Data (`hml_gen`, `hml_host`) | `HML_DATA_PORT` 55101 | `HML_IP_ANY` | none | none | CRC-16 per fragment |
-| Control (`hml_control`, `hml_ctrl_probe`) | `HML_CTRL_PORT` 55102 | `HML_IP_ANY` | **none** | **none** | CRC-16 per message |
+| Control (`hml_control`, `hml_ctrl_host`) | `HML_CTRL_PORT` 55102 | `HML_IP_ANY` | **none** | **none** | CRC-16 per message |
 | Discovery beacon | `HML_DISC_PORT` 55100 | broadcast to 255.255.255.255 | none | none | CRC-16 |
 
 Ports are defined in `include/hml/hml_protocol.h:48`. The bind address is
@@ -117,7 +117,8 @@ caps u32 | fw_ver u32 | ts_us u48 | crc16 u16          = 28 bytes
 ```
 
 * `hml_beacon_parse` accepts **only** `HML_DISC_SIZE` (28) bytes and validates
-  magic, version, and CRC.
+  magic and CRC (`version` is checked by `hml_client_discover`, not by
+  `hml_beacon_parse`).
 * The timestamp is 48 bits and wraps after ~8.9 years — deliberately, so the
   record stays 28 bytes.
 * `ttl` is a hop budget and is always 1 for a direct LAN peer; there is no
@@ -129,8 +130,9 @@ listener, so it does not by itself grant control. But it **fingerprintable**:
 firmware is on the network and what features it exposes, and it hands them the
 control port to aim at. Broadcasting means it is visible to every host on the
 subnet, including hosts that have no business knowing an HML device is there.
-There is **no way to disable the beacon** other than setting `disc_port = 0`
-(`hml_control.c:83`), and `hml_ctrl_probe --discover` is the client that listens.
+Beacons can be disabled by setting `disc_port = 0`, `cfg.beacon_enable = false`,
+or calling `hml_control_set_beacon(c, false)` (or passing `--no-beacon` to
+`hml_ctrl_device`); `hml_ctrl_host --script discover` is the client that listens.
 
 ---
 
@@ -166,7 +168,7 @@ There is **no way to disable the beacon** other than setting `disc_port = 0`
 
 ## 6. Bottom line
 
-`v0.2.0-ship` treats the control plane as a **trusted-LAN, lab-instrument**
+`v0.2.0` treats the control plane as a **trusted-LAN, lab-instrument**
 surface, which is the only assumption under which the current design is
 defensible. Concretely:
 
@@ -180,7 +182,7 @@ defensible. Concretely:
 If a deployment ever needs an untrusted network in the path, it must add, at
 minimum, an authenticated and encrypted control channel (DTLS or an
 HMAC-challenge-response over TLS, or simply a signed session key) plus replay
-protection, **before** `v0.2.0-ship` code is exposed to it. That work is out of
+protection, **before** `v0.2.0` code is exposed to it. That work is out of
 scope for this release and is recorded as such in
 [ship_checklist.md](ship_checklist.md) and [limitations.md](limitations.md).
 

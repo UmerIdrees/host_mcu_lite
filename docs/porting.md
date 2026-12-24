@@ -22,8 +22,10 @@ This is a good rule and it is why the core is readable, so respect it. If you
 find yourself wanting a `#ifdef` in `src/core/hml_reasm.c`, the answer is a new
 port-level function, not a conditional.
 
-**What is in `src/core`:** `hml_crc`, `hml_proto_frame` / `cfg`, `hml_reasm`,
-`hml_stream`, `hml_latency`, `hml_transport` registry. None of it touches an OS.
+**What is in `src/protocol` and `src/core`:** `src/protocol` holds `hml_crc`
+and `hml_proto_frame` / `cfg`; `src/core` holds `hml_reasm`, `hml_stream`,
+`hml_latency`, and the `hml_transport` registry. None of it touches an OS (and
+`test_core_no_ifdef` scans all 30 `.c`/`.h` files under `src/`).
 
 **What is a port:** `hml_clock_us`, the `hml_sock_*` UDP calls, and the build
 rules. That's the whole contract.
@@ -33,7 +35,7 @@ rules. That's the whole contract.
 ## 2. The port contract
 
 A port must supply exactly two things: a clock, and the `hml_sock_*` family.
-The same seven symbols are declared in one place, the `HML_PORT_FN_LIST`
+The same six symbols are declared in one place, the `HML_PORT_FN_LIST`
 X-macro in `include/hml/hml_partition.h`, and `cmake/hml_firmware.cmake`
 generates a translation unit from it whose initialisers are real function
 addresses. Adding that file to your port's sources turns a missing symbol into a
@@ -105,11 +107,13 @@ deadlines from it and tolerates early returns. Returning early with
 These are not in `hml_sock.h` but the code depends on them, and getting them
 wrong is the most common way to port this badly:
 
-* **A bounded receive queue.** lwIP's UDP callback runs on the tcpip thread and
-  must not block. All three shipped ports hand off to a fixed-depth queue
-  (8 items on the MCU ports) and **drop with `pbuf_free` when it is full**, with
-  no counter. See [backpressure.md](backpressure.md) §2.4. Size this deliberately;
-  the hardcoded 8 is a starting point, not a recommendation.
+* **A bounded receive queue (raw lwIP ports).** lwIP's raw UDP callback runs on
+  the tcpip thread and must not block. `ports/freertos_lwip` hands off to a
+  fixed-depth FreeRTOS queue (8 items) and **drops with `pbuf_free` when it is
+  full**, with no counter (see [backpressure.md](backpressure.md) §2.4). Size
+  this deliberately; the hardcoded 8 is a starting point, not a recommendation.
+  (`ports/esp_idf` uses thread-safe `lwip/sockets.h` BSD sockets instead of raw
+  PCBs, and `ports/posix` relies on the kernel UDP receive buffer.)
 * **`SO_RCVBUF` sizing.** `ports/posix/hml_port_posix.c` now requests a 2 MiB
   receive buffer (best-effort; kernel clamps to `net.core.rmem_max`). On MCU
   ports, configure lwIP's mailbox/receive buffers explicitly (`CONFIG_LWIP_SO_RCVBUF`
@@ -122,7 +126,13 @@ wrong is the most common way to port this badly:
 `include/hml/hml_port.h` picks a tag in this order:
 
 ```c
+#if defined(HML_NO_POSIX) && defined(HML_PORT_POSIX)
+#  error "HML_NO_POSIX and HML_PORT_POSIX are mutually exclusive..."
+#endif
+
 #if defined(HML_PORT_POSIX)
+#elif defined(HML_NO_POSIX)
+/* embedded/RTOS: no automatic POSIX tag, no automatic FreeRTOS tag either */
 #elif defined(__linux__) || defined(__APPLE__) || defined(__unix__)
 #define HML_PORT_POSIX
 #elif defined(HML_PORT_FREERTOS)
@@ -131,12 +141,10 @@ wrong is the most common way to port this badly:
 #endif
 ```
 
-A port may predefine its own tag (`-DHML_PORT_FREERTOS`) or rely on the compiler
-macros. **Predefining is safer on a cross-compile**, because the host build's
-`__linux__` can otherwise win over your intended target. Note the ordering
-consequence: on a Linux host that also predefines `HML_PORT_FREERTOS`, the
-`__linux__` branch matches first and `HML_PORT_POSIX` is *also* defined. If you
-see that, cross-compile properly rather than fighting the macro.
+A port may predefine `-DHML_NO_POSIX=1` (and optionally its own tag) or rely on
+the compiler macros. **Passing `-DHML_NO_POSIX=1` is essential on a cross-compile
+from Linux**, because otherwise `__linux__` matches before `HML_PORT_FREERTOS`
+and tags the build as `HML_PORT_POSIX`.
 
 Note the tag is `HML_PORT_FREERTOS` for **both** MCU ports — ESP-IDF is built on
 FreeRTOS, so the two share a tag and differ by build rules, not by tag.
@@ -168,7 +176,7 @@ you `find_package`. See [install.md](install.md).
 
 1. **Create `ports/<name>/`** with a `CMakeLists.txt` producing a static library
    `hml_port_<name>`.
-2. **Implement the seven functions** from §2. Start by copying
+2. **Implement the six functions** from §2. Start by copying
    `ports/posix/hml_port_posix.c` — it is the smallest complete implementation
    and the only one that is tested.
 3. **Add the tag** to `hml_port.h` if it is a new platform family, and make sure

@@ -2,9 +2,9 @@
 
 Streams live `float32` sensor frames (with dual CRC-16 + in-band EOF) from an **ESP32** over Wi-Fi UDP (`T0`) straight into `hml_host`, `holoscan_ai_pipeline --live`, or the Google Colab PyTorch GPU notebook.
 
-## Footprint on ESP32
-- **HML Library Flash (`-Os`):** ~2 KB (sender profile) / ~5.3 KB (with control plane)
-- **HML Runtime RAM:** ~1.6 KB (sender) / ~4–5 KB (with control plane)
+## Footprint (ARM Cortex-M4 `-Os` reference; ESP32 Xtensa/RISC-V silicon not yet measured)
+- **HML Library Flash (`-Os`):** 1,790 B T0 sender core (+ 640 B ESP-IDF port = **2,430 B**); **4,530 B** with control plane + discovery
+- **HML Static RAM:** 32 B `.bss` (0 B `.data`) plus a single 1,458 B datagram buffer (plus lwIP/FreeRTOS task stack)
 
 ## Build & Flash (ESP-IDF v5.x)
 

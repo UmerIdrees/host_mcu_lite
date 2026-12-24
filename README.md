@@ -10,10 +10,10 @@
 ```mermaid
 flowchart LR
     MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1.8 KB Flash)"]
-    WIRE["T0 Framed UDP (port 55101)\n1428 B MTU · Dual CRC-16 · In-Band EOF"]
+    WIRE["T0 Framed UDP (port 55101)\n1500 B MTU · 1428 B Payload · Dual CRC-16 · In-Band EOF"]
     REASM["C11 Core Reassembler\n(Zero #ifdef · Out-of-Order Safe)"]
     DMA["Pinned Host RAM to CUDA VRAM\n(cudaHostAlloc + cudaMemcpyAsync)"]
-    AI["Zero-Copy DLPack Tensor (kDLCUDA)\nPyTorch · NumPy · NVIDIA Holoscan"]
+    AI["Zero-Copy DLPack Tensor\nPyTorch (kDLCUDA / kDLCPU) · NumPy (kDLCPU) · Holoscan"]
     MCU --> WIRE --> REASM --> DMA --> AI
 ```
 
@@ -22,8 +22,8 @@ flowchart LR
 | Metric | Verified Value | How to Reproduce |
 | :--- | :--- | :--- |
 | **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,790 B Flash** / **32 B `.bss`** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Full Embedded Library + Ports (`-Os`)** | **10,410 B core+RoCEv2** (3,283 B RoCEv2) + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Dependencies** | **None** (strict C11 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
+| **Full Embedded Library + Ports (`-Os`)** | **10,418 B core+RoCEv2** (3,291 B RoCEv2) + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
 | **Test & Memory Safety Suite** | **67 CTest** (`60 pass, 7 Renode skip`) · **ASan+UBSan 100% pass** | `ctest --test-dir build --output-on-failure` |
 | **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
@@ -89,14 +89,16 @@ Sender and receiver hashes must match, frame for frame:
 sent frame=0 bytes=9000 hash=0xb6bc71f8
 sent frame=1 bytes=9000 hash=0xf1f38a8f
 sent frame=2 bytes=9000 hash=0x652abe0a
+sent frames=3 xport=udp port=55101
 ```
 
 ```text
-frame seq=0  bytes=9000 hash=0xb6bc71f8
-frame seq=7  bytes=9000 hash=0xf1f38a8f
+frame seq=0 bytes=9000 hash=0xb6bc71f8
+frame seq=7 bytes=9000 hash=0xf1f38a8f
 frame seq=14 bytes=9000 hash=0x652abe0a
 summary frames=3 bytes=27000 eof=3 last_hash=0x652abe0a
 reasm frames_ok=3 frames_dropped=0 frags_recv=21 gaps=0 crc_fail=0 proto_fail=0
+latency p50=150us p95=700us p99=700us max=731us n=3 skew=0 budget=unset verdict=TBD
 ```
 
 That is the T0 tier working: real datagrams through the kernel's loopback, real
@@ -108,24 +110,25 @@ CRC checks, real end-of-frame detection.
 ./build/src/bridge/hml_bridge_demo --lifecycle
 ```
 
-Prints `lifecycle: 7/7 steps PASS, 0 FAIL`: discovery beacon, a GPIO reset poke,
-I2C register writes, packetizer-destination programming, start, 8 streamed
-frames, stop and configuration read-back.
+Prints `lifecycle: 7/7 steps PASS, 0 FAIL`: capability check (`init (caps)`), a
+GPIO reset poke, I2C register writes, packetizer-destination programming, start,
+8 streamed frames, stop and configuration read-back.
 
 ### 5. (Optional) Try the IBTA Annex A17 RoCEv2 packetizer & PCAP export
 
 ```sh
 # Loopback T1a exchange against host/roce_demux:
 ./build/host/roce_demux/hml_host_roce --port 14792 --frames 3 --verbose &
+sleep 0.2
 ./build/host/roce_gen/hml_gen_roce --port 14792 --frames 3 --size 9000 --seed 1
 
 # Export an IBTA Annex A17 RoCEv2 PCAP (PMTU 1024, 4-byte PadCnt, 0x2B ImmDt)
 # for Wireshark / tcpdump inspection:
-./build/host/roce_gen/hml_gen_roce --port 4791 --qp 0x1234 --psn 0x1000 \
+./build/host/roce_gen/hml_gen_roce --port 14795 --qp 0x1234 --psn 0x1000 \
   --frames 2 --size 2501 --pmtu 1024 --imm --no-meta --pcap /tmp/hml_roce.pcap
 ```
 
-`src/transports/rocev2/hml_rocev2.c` (3,283 B Flash on ARM Cortex-M4 `-Os`)
+`src/transports/rocev2/hml_rocev2.c` (3,291 B Flash on ARM Cortex-M4 `-Os`)
 emits standard IBTA Volume 1 + Annex A17 packets (12-byte BTH with
 `P_Key`/`DestQP`/`PadCnt`/`PSN`, 16-byte RETH, optional 4-byte `ImmDt`,
 4-byte alignment zero-padding, and spec-exact Annex A17 ICRC matching Linux
@@ -136,27 +139,27 @@ To verify live against the Linux kernel Soft-RoCE (`rdma_rxe`) driver, install
 `libibverbs-dev ibverbs-utils`, rebuild, and run `sudo ./host/soft_roce/run_lab.sh`.
 See [docs/soft_roce_lab.md](docs/soft_roce_lab.md) and [What this is not](#what-this-is-not).
 
-### 6. Run the Holoscan Multi-Tier Ingestion & AI Pipeline
+### 6. Run the Multi-Tier Receiver & Mock AI Pipeline
 
-Run the Holoscan custom operator pipeline (supporting `--transport udp|verbs`, `--qp-type rc|uc` [default: `rc`], and `--tier auto|gpu_direct|gpu_indirect|cpu` [default: `auto` with priority `gpu_direct` -> `gpu_indirect` -> `cpu`]):
+Run the C++ multi-tier receiver pipeline example (supporting `--transport udp|verbs`, `--qp-type rc|uc` [default: `rc`], and `--tier auto|gpu_direct|gpu_indirect|cpu` [default: `auto` with priority `gpu_direct` -> `gpu_indirect` -> `cpu`]; `--test` injects synthetic frames in-process into `MockInferenceOp`, while `--live` listens on UDP/Verbs):
 
 ```sh
-# Run self-contained pipeline test with Verbs RoCEv2 and GPU-Indirect memory tier:
+# Run self-contained in-process pipeline test (falls back to CPU when CUDA/peermem are absent):
 ./build/examples/holoscan_ai_pipeline/holoscan_ai_pipeline --transport verbs --qp-type rc --tier gpu_indirect --frames 10 --test
 
 # Or run the complete server verbs receiver validation engine (97 checks):
 ./build/host/verbs_rx/hml_verbs_rx_demo
 ```
 
-Or execute the complete automated 6-Way Verification Matrix:
+Or execute the automated 6-Way Matrix test script (5 in-process pipeline modes with automatic tier fallback + 1 live loopback control handshake):
 
 ```sh
 ./tests/matrix/test_6way_matrix.sh
 ```
 
-### 7. Renode MCU to NVIDIA Holoscan Application Graph E2E
+### 7. Renode Cortex-M7 Wire Test + Pipeline Self-Test Harness
 
-Execute the integrated Cortex-M7 firmware compilation, Renode Synopsys MAC physical wire emulation, and downstream Holoscan AI application pipeline execution:
+Run the 4-stage harness that builds STM32F767ZI lwIP/MAC firmware, verifies an emulated Renode Ethernet/IP/UDP `HML1` datagram on the wire, and then runs the UDP and Verbs RC `holoscan_ai_pipeline --test` self-tests (stages are sequential; Renode packets do not feed directly into `holoscan_ai_pipeline` in this test, and it skips with code 77 when Renode or `arm-none-eabi-gcc` is absent):
 
 ```sh
 ctest --test-dir build --output-on-failure -R test_renode_holoscan_e2e
@@ -164,7 +167,7 @@ ctest --test-dir build --output-on-failure -R test_renode_holoscan_e2e
 
 ### 8. Memory Safety & Sanitizer Verification (ASan + UBSan)
 
-Build and verify the complete test suite under AddressSanitizer and UndefinedBehaviorSanitizer:
+Build and verify the non-Renode test suite under AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```sh
 cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug \
@@ -174,11 +177,11 @@ cmake --build build_asan -j$(nproc)
 ctest --test-dir build_asan --output-on-failure -E "renode"
 ```
 
-Expect 100% pass across all 48 unit, example, fuzz, soak, and matrix tests with zero leaks, zero buffer overruns, and zero undefined behavior.
+Expect 100% pass across all 48 non-Renode unit, example, fuzz, soak, and matrix tests (`-E "renode"` excludes all 19 Renode-named tests: the 7 skipped smoke/E2E tests plus 12 `selfcheck`/`native_selftest` tests) with zero leaks, zero buffer overruns, and zero undefined behavior.
 
 ### 9. Python DLPack Bridge (`pip install` / `PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
 
-`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) with zero Python build-time dependencies — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU tensors otherwise:
+`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) with zero third-party Python runtime dependencies (builds with `setuptools`, `cmake`, and a C11/C++17 compiler; optional `torch` / `numpy` at runtime) — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU (`kDLCPU`) tensors otherwise:
 
 ```sh
 # Install directly from source (builds libhml_py_bridge.so via CMake):
@@ -208,8 +211,8 @@ bash tests/m5_ports/check_mcu_ports_compile.sh
 
 Measured ARM Cortex-M4 (`-Os`, `-Werror`) footprints:
 - **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,790 B Flash**, **32 B `.bss`** (0 B `.data`)
-- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,283 B Flash**, **12 B `.bss`** (0 B `.data`)
-- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **10,410 B Flash**, **44 B `.bss`** (0 B `.data`)
+- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,291 B Flash**, **12 B `.bss`** (0 B `.data`)
+- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **10,418 B Flash**, **44 B `.bss`** (0 B `.data`)
 - **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **640 B Flash**, **0 B RAM**
 - **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue): **616 B Flash**, **0 B RAM**
 
@@ -245,13 +248,13 @@ The most useful thing a repo can tell you is where it stops.
 | T0 framed UDP data plane, sender and receiver CLIs | `test_loopback`, `hml_gen` + `hml_host` quickstart above |
 | Discovery beacon codec and the 11-opcode control plane | `test_discovery`, `test_ctrl_codec`, `test_lifecycle` |
 | Bridge / peripheral window model and configure-then-stream phases | `test_bridge_periph`, `test_bridge_phase`, `test_bridge_lifecycle` |
-| No `#ifdef` in `src/core` (enforced, not aspirational) | `test_core_no_ifdef` |
+| No platform `#ifdef` in `src/` (30 `.c`/`.h` files scanned, enforced) | `test_core_no_ifdef` |
 | Port API surface of all three ports | `test_ports_api` |
 | CMake install + `find_package(hml)` + `pkg-config` consumers | [docs/install.md](docs/install.md) |
 | T2 capability probe, which honestly reports "no NIC, no GPU" | `test_accel_probe` |
 | RoCEv2 IBTA Annex A17 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`) & live Linux 6.18 `rdma_rxe` kernel wire interop | `test_roce_hdr`, `test_icrc`, `test_verbs_rx`, `host/soft_roce/hml_rxe_interop` (`--wire udp` & `--wire raw`: 3x2501 B, `IBV_WC_RECV_RDMA_WITH_IMM`, 0 byte errors) |
-| Multi-Tier Holoscan Custom Operator (`HmlReceiverOp`) & AI Pipeline | `examples/holoscan_operator`, `examples/holoscan_ai_pipeline` |
-| 6-Way Verification Matrix (all transport x tier paths) | `test_6way_matrix`, `tests/matrix/test_6way_matrix.sh` |
+| Multi-Tier Receiver Engine (`HmlReceiverEngine` / `HmlReceiverOp`) & Mock Pipeline | `examples/holoscan_operator`, `examples/holoscan_ai_pipeline` |
+| 6-Way Matrix Test (in-process transport/tier fallback + loopback control handshake) | `test_6way_matrix`, `tests/matrix/test_6way_matrix.sh` |
 | Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers`) | `examples/hello/hello_hml.c`, `example_hello_hml` |
 | Python DLPack zero-copy bridge (`PyTorch` / `NumPy`) & Colab GPU notebook | `libhml_py_bridge.so`, `examples/holoscan_operator/hml_dlpack_receiver.py --selftest`, `notebooks/hml_colab_gpu_demo.ipynb` |
 | ARM Cortex-M4 cross-compile of core + real ESP-IDF & FreeRTOS+lwIP ports | `tests/m5_ports/check_mcu_ports_compile.sh`, 5 Cortex-M Renode vendor ELFs, `.github/workflows/ci.yml` |
@@ -269,7 +272,7 @@ loaded machine:
 | Test | Symptom under load | Root cause |
 | --- | --- | --- |
 | `test_loopback` | `p99 <= L_BUDGET_US` fails | p99 EOF latency over the 40 ms loopback budget; the tail is receiver-side scheduler delay, not wire time |
-| `test_bridge_lifecycle` | `discovery beacon` returns `HML_ERR_TIMEOUT` (6) | the beacon wait missed its cadence while the VM was heavily stalled |
+| `test_bridge_lifecycle` | `discovery beacon` returns `HML_ERR_TIMEOUT` (6) | only if the host VM stalls longer than the 1500 ms discovery window (the earlier 500 ms vs 1000 ms cadence race was fixed by setting `beacon_period_ms = 50`) |
 | `test_roce_e2e` | `eof_frames` or loss-phase mismatch | kernel loopback UDP receive buffer overflowed when `rmem_max` is capped low |
 
 See [docs/backpressure.md](docs/backpressure.md) and the open items in
@@ -339,14 +342,14 @@ run and its result recorded.
 | [docs/server_bringup_guide.md](docs/server_bringup_guide.md) | **Linux Server & Workstation Bring-Up Guide.** Bare-metal setup, Soft-RoCE (`rdma_rxe`), physical GPU memory verification (Tier 2 GPU-Indirect DMA), Renode Cortex-M7 emulation setup, and architectural notes. |
 | [docs/gpu_host_pipeline.md](docs/gpu_host_pipeline.md) | How a GPU consumer attaches to the data path, and exactly where the current code stops. Read its section 1 before any GPU claim. |
 | [docs/final_partitioning.md](docs/final_partitioning.md) | What lives in which directory, and why the split is where it is |
-| [docs/renode.md](docs/renode.md) | Renode architecture, the network test model, and why ARP must be injected |
+| [docs/renode.md](docs/renode.md) | Network-free Cortex-M4 Renode codec smoke harness, stub RTOS boundary, and memory map (see [docs/architecture.md](docs/architecture.md) §11 for the STM32F767ZI network/ARP test) |
 | [docs/renode_multi_vendor.md](docs/renode_multi_vendor.md) | Multi-vendor Renode consistency setup and the selfcheck |
 | [docs/soak.md](docs/soak.md) | Long-run soak procedure and budget |
 | [docs/fuzzing.md](docs/fuzzing.md) | Malformed-input hardening and how to run the fuzzers |
 | [docs/file_stream.md](docs/file_stream.md) | File-backed streaming adapter mode |
-| [docs/cpu_only_e2e.md](docs/cpu_only_e2e.md) | The shortest path to a running CPU-only example |
+| [docs/cpu_only_e2e.md](docs/cpu_only_e2e.md) | CPU-only end-to-end 5-scene loopback suite (`tests/e2e_cpu`) |
 | [docs/install.md](docs/install.md) | Build, install and consume, CMake and pkg-config, verified commands |
-| [docs/ship_checklist.md](docs/ship_checklist.md) | Every checklist item as DONE / PARTIAL / BLOCKED, with evidence, for tag `v0.2.0-ship` |
+| [docs/ship_checklist.md](docs/ship_checklist.md) | Every checklist item as VERIFIED / PARTIAL / BLOCKED, with evidence, for `v0.2.0` |
 | [docs/limitations.md](docs/limitations.md) | Non-goals and hard limits, in one place |
 | [docs/public_api.md](docs/public_api.md) | Reference for every public header in `include/hml/` |
 | [docs/backpressure.md](docs/backpressure.md) | What the send and receive paths actually do when buffers fill; the latency histogram and budget |
@@ -359,6 +362,9 @@ run and its result recorded.
 | [docs/capability_matrix.md](docs/capability_matrix.md) | Per-port capability rows |
 | [docs/soft_roce_lab.md](docs/soft_roce_lab.md) | M3b Soft-RoCE (`rdma_rxe`) lab procedure |
 | [docs/hololink_compat_notes.md](docs/hololink_compat_notes.md) | M6b / Path-B scoping and the decision gate for stock Holoscan interop |
+| [docs/evaluation_and_roadmap_plan.md](docs/evaluation_and_roadmap_plan.md) | Historical technical evaluation and bridge roadmap (superseded by `v0.2.0`) |
+| [docs/holoscan_custom_operator_bridge_plan.md](docs/holoscan_custom_operator_bridge_plan.md) | Historical design plan for the custom `HmlReceiverOp` bridge |
+| [docs/holoscan_multi_tier_bridge_plan.md](docs/holoscan_multi_tier_bridge_plan.md) | Historical multi-tier ingestion bridge implementation plan |
 | [docs/host_mcu_lite_complete_guide.html](docs/host_mcu_lite_complete_guide.html) | Self-contained HTML architecture, wire protocol, and deployment guide |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes for `v0.2.0` |
 | [SECURITY.md](SECURITY.md) | Trust model and vulnerability reporting policy |
@@ -374,16 +380,19 @@ include/hml/     public headers (installed): types, config, crc, protocol,
                  reasm, latency, port, sock, stream, transport, sensor, ctrl,
                  discovery, export, partition
 src/core/        framer, reassembly (heap + static-buffer), latency histogram,
-                 transport registry - no #ifdef anywhere (test_core_no_ifdef)
+                 transport registry - no #ifdef anywhere in src/ (test_core_no_ifdef)
 src/protocol/    frame/config codecs, CRC primitives
-src/transports/  udp, rocev2 (socket-crafted)
+src/transports/  udp, rocev2 (IBTA Annex A17 socket-crafted)
 src/control/     discovery beacon, control server + host client
 src/bridge/      M4 bridge / peripheral windows
 src/accel/       runtime capability probe for T2
 ports/           posix (real + 2 MiB SO_RCVBUF), freertos_lwip, esp_idf
                  (real ARM-cross-compiled MCU paths + host stubs)
+firmware/        bare-metal add_subdirectory drop-in (firmware/hml_object/)
+cmake/           partitioned static/shared/firmware/install CMake modules
 adapters/        synthetic sensor (hml_gen, T0 & T1a), filestream
 host/            hml_host, hml_host_roce, hml_gen_roce, verbs_rx, soft_roce
+python/          installable host_mcu_lite Python DLPack package (pyproject.toml, setup.py)
 examples/        hello (zero-heap static reasm), esp32_sender (ESP-IDF + Wokwi),
                  firmware_dropin, holoscan_operator (C++ + Python DLPack bridge),
                  holoscan_ai_ingest, holoscan_ai_pipeline, renode_soft_roce_e2e
@@ -391,6 +400,7 @@ notebooks/       hml_colab_gpu_demo.ipynb (free Google Colab T4 GPU + PyTorch)
 renode/          multi-vendor Cortex-M & RISC-V emulation scripts and demos
 tests/           m0_m1, m2, m3, m4, m5_ports (+ ARM cross-compile script),
                  e2e_cpu, fuzz, soak, matrix
+docs/ & refs/    architecture, normative wire spec, guides, and prior-art notes
 .devcontainer/   GitHub Codespaces / VS Code Devcontainer configuration
 .github/         GitHub Actions CI (Release -Werror, ASan/UBSan, ARM cross-compile)
 ```
@@ -399,27 +409,33 @@ tests/           m0_m1, m2, m3, m4, m5_ports (+ ARM cross-compile script),
 
 ## Design in one paragraph
 
-A frame is a sequence of 1428-byte-max UDP fragments; **a frame ends where a
-fragment with `HML_FLAG_END` ends**, so there is no length prefix and no
-trailer. Each fragment gets its own `seq`, and a frame is reassembled by
-`base = seq - frag_idx`, which makes a lost first fragment harmless and stops two
-frames silently merging when both boundaries are lost. The header carries its own
-CRC-16 and the payload a second, so neither region is trusted blind. RoCEv2
-reuses the same framing but has no room for flags, so the frame is closed by one
-20-byte RDMA write to a metadata slot whose address is derived from
-`hml_dest_cfg` alone — no out-of-band state on the receiver. Exact bytes:
+On T0 UDP, a frame is a sequence of 1458-byte-max UDP datagrams (28-byte header
++ up to 1428 bytes of payload + 2-byte payload CRC, fitting inside a 1500-byte
+MTU); **a frame ends where a fragment with `HML_FLAG_END` ends**, so there is no
+length prefix and no trailer. Each fragment gets its own `seq`, and a frame is
+reassembled by `base = seq - frag_idx`, which makes a lost first fragment
+harmless and stops two frames silently merging when both boundaries are lost.
+The header carries its own CRC-16 and the payload a second, so neither region is
+trusted blind. On T1a RoCEv2, raw payload chunks are carried in IBTA Annex A17
+BTH+RETH RDMA WRITE packets (protected by Annex A17 ICRC) without the 28-byte T0
+header, and EOF is signalled either by a 20-byte RDMA write to a metadata slot
+at `remote_addr + frame_size` (for `host/roce_demux`, no out-of-band state) or
+by a 4-byte `ImmDt` on opcode `0x2B`/`0x0B` (`--imm --no-meta`, for native
+`libibverbs` / `rdma_rxe` receivers). Exact bytes:
 [docs/protocol_v1.md](docs/protocol_v1.md).
 
 ## Design notes worth knowing
 
-* Ports 55100 discovery / 55101 data / 55102 control; RoCEv2's IANA port 4791
-  is privileged, so tests use the mirror 14791.
+* Ports 55100 discovery / 55101 data / 55102 control; RoCEv2's IANA port is
+  4791 (unprivileged UDP, though `rdma_rxe` binds 4791 in the kernel when
+  loaded), so loopback demux tests default to the separate mirror port 14791.
 * The control plane has no sequence field, so responses are correlated by opcode
   and the control path is strictly serialised; the device must be told where to
   reply, since the socket API cannot learn a sender's address.
-* Every parser fails closed: bad magic, wrong version, truncation, trailing
-  bytes, over-long payloads and a non-zero reserved byte are all rejected and
-  counted, never partially accepted.
+* Parsers fail closed on malformed input (bad magic, CRC mismatch, truncation,
+  over-long payloads) without partially delivering frames; per-parser rules for
+  trailing bytes, reserved fields, and beacon version filtering are specified in
+  [docs/protocol_v1.md](docs/protocol_v1.md#10-rejected-on-parse).
 * The control plane has **no authentication and no authorization** — anyone who
   can reach UDP 55102 can reprogram the destination and poke registers. Only
   deploy it on a link you fully trust. Details and the full threat surface:

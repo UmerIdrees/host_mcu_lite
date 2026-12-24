@@ -363,48 +363,53 @@ fw=0x00010000, ts_us=0x000001000002`.
 
 ---
 
-## 7. RoCEv2 T1a datagram
+## 7. RoCEv2 T1a datagram (IBTA Volume 1 + Annex A17)
 
-The T1a emitter is `src/transports/rocev2/hml_rocev2.c`. It is modelled on the
-HSB Emulator `RoCEv2Transmitter`: **no libibverbs, no ConnectX**, just a UDP
-socket carrying a hand-rolled IP/UDP/BTH/RETH/ICRC datagram. Total size is
-`60 + payload_len`, `payload_len <= HML_ROCE_MAX_PAYLOAD` = 1440, so
-`60 + 1440 = 1500` and nothing fragments at MTU 1500.
+The T1a emitter is `src/transports/rocev2/hml_rocev2.c`. It crafts **IBTA
+Volume 1 + Annex A17 wire-compliant IPv4 RoCEv2** RDMA WRITE datagrams with zero
+`libibverbs` dependency on the sender (3,283 B Flash on ARM Cortex-M4 `-Os`).
+Payload length is capped at `HML_ROCE_MAX_PAYLOAD` = 1440 bytes (or
+`HML_ROCE_MAX_PAYLOAD_IMM` = 1436 bytes when Immediate Data is present), and
+all payloads are zero-padded to a 4-byte boundary (`pad_len = (4 - (len & 3)) & 3`),
+so total IPv4 length is `60 + imm_len + len + pad_len <= 1500` and nothing
+fragments at MTU 1500. When configured with `hml_roce_set_pmtu(x, 1024)`,
+fragments are automatically split so every packet's `DMALen <= 1024`
+(matching `IBV_MTU_1024` on `rdma_rxe` and ConnectX QPs).
 
 | off | size | field | encoding |
 | --- | --- | --- | --- |
 | 0 | 1 | ver/IHL | `0x45` — IPv4, IHL 5, no options |
-| 1 | 1 | DSCP/ECN | `0x00` |
-| 2 | 2 | IP total length | BE, `60 + payload_len` |
-| 4 | 2 | identification | BE, +1 per emitted datagram |
-| 6 | 2 | flags / fragment offset | `0x4000` = don't fragment |
-| 8 | 1 | time to live | `dest->hop_limit` (0 ⇒ 64) |
+| 1 | 1 | DSCP/ECN | `0x00` (masked to `0xFF` in ICRC) |
+| 2 | 2 | IP total length | BE, `60 + imm_len + len + pad_len` |
+| 4 | 2 | identification | BE, `0` in `UDP_PAYLOAD` mode (matches Linux RFC 6864 DF=1 UDP sockets), +1 per datagram otherwise |
+| 6 | 2 | flags / fragment offset | `0x4000` = don't fragment (DF=1) |
+| 8 | 1 | time to live | `dest->hop_limit` (0 ⇒ 64; masked to `0xFF` in ICRC) |
 | 9 | 1 | protocol | 17 (UDP) |
-| 10 | 2 | IP header checksum | ones-complement 16-bit, **computed** |
-| 12 | 4 | source IPv4 | BE, `127.0.0.1` when the dest is loopback, else `0.0.0.0` |
+| 10 | 2 | IP header checksum | ones-complement 16-bit, **computed** (masked to `0xFFFF` in ICRC) |
+| 12 | 4 | source IPv4 | BE, configured/route-resolved source IP (`127.0.0.1` for loopback) |
 | 16 | 4 | destination IPv4 | BE, `dest->ipv4` |
-| 20 | 2 | UDP source port | BE, **mirrors** the destination port |
+| 20 | 2 | UDP source port | BE, bound source port (or mirrors destination port in `ENCAP_UDP` when 0) |
 | 22 | 2 | UDP destination port | BE, `dest->udp_port` (4791 in production) |
-| 24 | 2 | UDP length | BE, `40 + payload_len` |
-| 26 | 2 | UDP checksum | `0` — legal for IPv4 (RFC 768) |
-| 28 | 12 | BTH | see below |
-| 40 | 16 | RETH | see below |
-| 56 | *n* | RDMA write payload | |
-| 56+*n* | 4 | ICRC | **little-endian**, see below |
+| 24 | 2 | UDP length | BE, `40 + imm_len + len + pad_len` |
+| 26 | 2 | UDP checksum | `0` — IBTA Annex A17 IPv4 recommendation (masked to `0xFFFF` in ICRC) |
+| 28 | 12 | BTH | standard IBTA 12-byte Base Transport Header (see §7.1) |
+| 40 | 16 | RETH | standard IBTA 16-byte RDMA Extended Transport Header (see §7.2) |
+| 56 | 0 or 4 | ImmDt | optional BE u32 Immediate Data (present for opcodes `0x2B` / `0x0B`) |
+| 56+imm | *n* | RDMA write payload | `0 .. 1440` bytes (`0 .. 1436` with ImmDt) |
+| 56+imm+*n* | 0..3 | Zero pad | `(4 - (n & 3)) & 3` zero bytes; count encoded in `BTH[1][5:4]` (`PadCnt`) |
+| end−4 | 4 | ICRC | **little-endian**, IBTA Annex A17 Invariant CRC (see §7.3) |
 
-### 7.1 BTH — 12 bytes at offset 28
-
-Field positions are the real InfiniBand Base Transport Header layout, not a
-project-invented order.
+### 7.1 BTH — 12 bytes at offset 28 (IBTA Volume 1)
 
 | BTH rel. off | size | field | value written |
 | --- | --- | --- | --- |
-| 0 | 1 | OpCode | `0x2A` = transport-service UC (`0b001 << 5`) \| RDMA (`0x0A`). The host demux also accepts `0x0A` (RC). |
-| 1 | 1 | flags | `0x00` — RDMA Write: SE=0, DNC=0, Fenced=0 |
-| 2 | 1 | reserved | `0x00` |
-| 3 | 3 | PSN | **24-bit, big-endian** — low 24 bits of the PSN counter, incremented once per emitted datagram, masked with `0x00FFFFFF` |
-| 6 | 2 | AETH | `0x0000` — SYN-ACK, no syndrome |
-| 8 | 4 | reserved | `0x00000000` |
+| 0 | 1 | OpCode | `0x2A` (UC RDMA_WRITE_ONLY), `0x2B` (UC RDMA_WRITE_ONLY_WITH_IMM), `0x0A` (RC RDMA_WRITE_ONLY), or `0x0B` (RC RDMA_WRITE_ONLY_WITH_IMM) |
+| 1 | 1 | Flags | `SE(bit 7) \| M(bit 6) \| PadCnt(bits 5:4) \| TVer(bits 3:0 = 0)` |
+| 2 | 2 | P_Key | BE u16, default `0xFFFF` (full-membership default partition) |
+| 4 | 1 | Resv8a | `0x00` on wire (`FECN\|BECN\|Resv6`, masked to `0xFF` in ICRC) |
+| 5 | 3 | DestQP | **24-bit, big-endian** — `dest->qp & 0x00FFFFFF` |
+| 8 | 1 | AckReq/Resv7 | `AckReq(bit 7) \| Resv7(bits 6:0 = 0)` |
+| 9 | 3 | PSN | **24-bit, big-endian** — monotonic per-datagram PSN masked to `0x00FFFFFF` |
 
 ### 7.2 RETH — 16 bytes at offset 40
 
@@ -412,50 +417,61 @@ project-invented order.
 | --- | --- | --- | --- |
 | 0 | 8 | Virtual Address | BE u64 = `dest->remote_addr + <offset in the frame>` |
 | 8 | 4 | Remote Key (rkey) | BE u32 = `dest->rkey` |
-| 12 | 4 | Remote Segment Length | BE u32 = `payload_len`, **D bit = 0** |
+| 12 | 4 | DMA Length | BE u32 = unpadded `payload_len` (excludes `PadCnt` padding bytes) |
 
-### 7.3 ICRC — 4 bytes at offset 56+n
+### 7.3 ICRC — 4 bytes at end of packet (IBTA Annex A17)
 
-`ICRC = hml_crc32_ieee(BTH .. end of payload)`. Coverage **excludes** the IP and
-UDP headers and the ICRC field itself, which is the RoCEv2 rule. The 32-bit
-value is transmitted **little-endian** (InfiniBand puts the CRC on the wire
-least-significant byte first) while every other multi-byte field here is
-big-endian. The emitted value is bit-identical to `hml_crc32_ieee()`; a
-table-driven twin exists only for speed, and
-`tests/m3/test_roce_hdr.c` pins the two against each other, including the
-canonical `hml_crc32_ieee("123456789") == 0xCBF43926` anchor.
+`hml_roce_icrc_ipv4()` computes the spec-exact **IBTA Annex A17 Invariant CRC**,
+bit-identical to Linux `drivers/infiniband/sw/rxe/rxe_icrc.c` and Scapy's
+`RoCEv2` ICRC:
 
-The IP header checksum is *not* optional here: the emitter computes the
-ones-complement 16-bit sum over the 20-byte IPv4 header and
-`tests/m3/test_roce_hdr.c` checks it against an independent reference
-implementation.
+1. Start from the 8-byte `0xFF` pseudo-LRH prefix, precomputed as raw CRC-32
+   seed `HML_ROCE_ICRC_SEED = 0xDEBB20E3` (`crc32_raw(0xFFFFFFFF, 8x 0xFF)`).
+2. Hash the IPv4 + UDP + BTH headers with the mutable/variant fields masked to
+   all-ones:
+   * IPv4 `ToS` (byte 1) = `0xFF`
+   * IPv4 `TTL` (byte 8) = `0xFF`
+   * IPv4 `Header Checksum` (bytes 10..11) = `0xFFFF`
+   * UDP `Checksum` (bytes IHL+6..IHL+7) = `0xFFFF`
+   * BTH `FECN/BECN/Resv6` (byte IHL+8+4) = `0xFF`
+   *(Invariant fields — including `src_ip`, `dst_ip`, `ip_id`, `frag_off`,
+   `sport`, `dport`, `P_Key`, `DestQP`, `PSN` — are covered unmasked.)*
+3. Continue hashing through `RETH`, optional `ImmDt`, payload bytes, and
+   `PadCnt` zero-pad bytes (excluding the 4-byte ICRC field itself).
+4. Finalize with `~crc` and store **little-endian** as the final 4 bytes.
 
-**Source-IP note.** `hml_sock` is an ordinary `SOCK_DGRAM` socket, so on the
-wire the *kernel* supplies its own outer IPv4/UDP header and this whole buffer —
-including the crafted IP/UDP bytes — rides as the UDP payload. The receiver
-therefore gets this exact buffer back from `hml_sock_recv()` and the demux
-strips the 20/8-byte IP/UDP prefix of it. The crafted IP header is
-byte-exact and is what the golden-vector tests assert; it is also exactly what
-a raw-socket / `IP_HDRINCL` sender would put on the wire.
+`tests/m3/test_roce_hdr.c` verifies invariance across simulated router
+mutations (`ToS`, `TTL`, `IP csum`, `UDP csum`, `BTH[4]`), sensitivity to
+invariant fields (`src_ip`, `sport`, `DestQP`, `ip_id`), unaligned padding
+(`PadCnt = 0..3`), and equivalence against an independent reference CRC
+implementation. `hml_gen_roce --pcap <file>` exports standard Ethernet II +
+IPv4 PCAP captures for Wireshark / `tcpdump` inspection.
 
-### 7.4 EOF metadata record (20 bytes)
+### 7.4 Wire send modes (`hml_roce_wire_mode`)
 
-There is no trailer and no implicit length, so the receiver cannot know a frame
-is complete. T1a therefore reserves a **meta slot**: one dedicated 20-byte RDMA
-WRITE to
+All three modes build the exact same IBTA Annex A17 packet via
+`hml_roce_build_datagram()`:
 
-```
-VA = dest->remote_addr + dest->frame_size
-```
+1. **`HML_ROCE_WIRE_ENCAP_UDP` (default, `--wire encap`):** Sends the full
+   `[IPv4|UDP|BTH|RETH|...|ICRC]` buffer over portable `hml_sock_send()` to
+   `host/roce_demux` (unprivileged loopback/self-test).
+2. **`HML_ROCE_WIRE_UDP_PAYLOAD` (`--wire udp`):** Sends **only the real RoCEv2
+   UDP payload `[BTH..ICRC]`** over a standard UDP socket to `dst_ip:4791`. On
+   POSIX/Linux, enables `IP_MTU_DISCOVER=IP_PMTUDISC_DO` (so the kernel emits
+   `DF=1, ip_id=0` per RFC 6864) and `SO_NO_CHECK=1`, queries the actual
+   bound source IP/port via `getsockname()`, and computes the Annex A17 ICRC to
+   match the kernel's real outer IPv4/UDP header with **zero root privileges**.
+3. **`HML_ROCE_WIRE_RAW_IP` (`--wire raw`):** Sends the full crafted IPv4
+   datagram over POSIX `SOCK_RAW` + `IP_HDRINCL` (single IP/UDP header on the
+   wire, full header control; requires root or `CAP_NET_RAW`).
 
-immediately past the data window. The address is derived purely from
-`hml_dest_cfg`, so the host demux recognises it with **zero out-of-band state
-and no extra control message**. Exactly one metadata packet per frame is
-emitted, on the `HML_FLAG_END` data fragment; `flush()` is only a safety net for
-a stream that sets END without a trailing data fragment.
+### 7.5 EOF signalling: Meta-slot write vs. Verbs Immediate Data
 
-The record is serialized **little-endian** — it is host-local RDMA memory, not a
-wire struct. `HML_ROCE_META_LEN` = 20.
+Two EOF notification modes are supported:
+
+* **20-byte EOF metadata record (`emit_meta = true`, default for `hml_host_roce`):**
+  A dedicated 20-byte RDMA WRITE to `VA = dest->remote_addr + dest->frame_size`
+  carrying a little-endian record (`HML_ROCE_META_LEN = 20`):
 
 | off | size | field |
 | --- | --- | --- |
@@ -466,30 +482,37 @@ wire struct. `HML_ROCE_META_LEN` = 20.
 | 12 | 4 | `frame_bytes` |
 | 16 | 4 | `frame_crc32` = CRC-32/IEEE over the assembled frame payload |
 
-`4 + 2 + 2 + 4 + 4 + 4 = 20`. (The "16 bytes" figure in the early M3 notes was
-a miscount; the explicit field list is authoritative.)
+  The demux delivers a frame only when the magic matches, `frame_bytes` is
+  within both `frame_size` and the window, and the CRC-32 of the assembled
+  window matches; otherwise the window is zeroed and `meta_drops` is counted.
+* **Verbs-direct Immediate Data (`emit_meta = false, use_imm = true`, `--imm --no-meta`):**
+  For real `libibverbs` / `rdma_rxe` / ConnectX receivers, the final data
+  packet of each frame carries opcode `0x2B` (`UC_RDMA_WRITE_ONLY_WITH_IMM`) or
+  `0x0B` (`RC_RDMA_WRITE_ONLY_WITH_IMM`) with a 4-byte `ImmDt` token, triggering
+  a hardware/kernel `IBV_WC_RECV_RDMA_WITH_IMM` CQE without writing past
+  `frame_size`.
 
-The demux delivers a frame only when the magic matches, `frame_bytes` is within
-both `frame_size` and the window, and the CRC-32 of the assembled window
-matches; otherwise the window is zeroed and `meta_drops` is counted. A meta
-whose `frame_seq` repeats the last delivered frame is ignored, so a frame is
-never delivered twice.
-
-**Both T1a deviations are correct by construction and by golden-vector test,
-not confirmed on a NIC.** Re-validate them against a ConnectX packet capture
-before making any interoperability claim — see
-[soft_roce_lab.md §9](soft_roce_lab.md).
+**Wire & hardware validation status:** Packet bytes, Annex A17 ICRC, padding,
+and PCAP output are verified against `tcpdump`, independent reference
+implementations, and **live Linux 6.18 kernel Soft-RoCE (`rdma_rxe`)** via
+`host/soft_roce/run_lab.sh` (both `--wire udp` and `--wire raw` delivering
+`3 x 2501 B` across `12` packets at `PMTU=1024`, `PadCnt=3`, `0x2B` `ImmDt`
+into a native `libibverbs` UC QP with `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs
+and `0` byte errors across `7,503` DMA-written bytes). Physical ConnectX NIC
+hardware validation has not yet been run — see
+[soft_roce_lab.md](soft_roce_lab.md) and [limitations.md](limitations.md).
 
 ---
 
 ## 8. CRC primitives
 
-From `include/hml/hml_crc.h` and `src/protocol/hml_crc.c`:
+From `include/hml/hml_crc.h`, `src/protocol/hml_crc.c`, and `src/transports/rocev2/hml_rocev2.c`:
 
 | Function | Polynomial | Init | Final xor | Coverage in this protocol | Check vector |
 | --- | --- | --- | --- | --- | --- |
 | `hml_crc16` | CCITT `0x1021` (MSB-first) | `0xFFFF` | none | frame `hdr_crc16` over `[0,26)`, frame `payload_crc16` over the payload only, control `crc16` over `[0, 12+len)`, beacon `crc16` over `[0,26)` | `hml_crc16("123456789") == 0x29B1` |
-| `hml_crc32_ieee` | IEEE 802.3, reflected `0xEDB88320` | `0xFFFFFFFF` | `~crc` | RoCEv2 ICRC (BTH..end-of-payload, stored little-endian) and the T1a frame CRC in the meta record | `hml_crc32_ieee("123456789") == 0xCBF43926` |
+| `hml_crc32_ieee` | IEEE 802.3, reflected `0xEDB88320` | `0xFFFFFFFF` | `~crc` | T1a frame CRC in the 20-byte EOF meta record | `hml_crc32_ieee("123456789") == 0xCBF43926` |
+| `hml_roce_icrc_ipv4` | IEEE 802.3, reflected `0xEDB88320` | `0xDEBB20E3` (`8x 0xFF`) | `~crc` | IBTA Annex A17 RoCEv2 ICRC over masked IPv4+UDP+BTH + RETH + [ImmDt] + payload + pad, stored little-endian | Pinned in `tests/m3/test_roce_hdr.c` & PCAP verifier |
 
 Empty-buffer values, asserted by `tests/m0_m1/test_crc.c`:
 `hml_crc16(NULL, 0) == 0xFFFF` and `hml_crc32_ieee(NULL, 0) == 0x00000000`.
@@ -611,9 +634,10 @@ protocol check.
 | UDP destination port ≠ `cfg->udp_port` | `proto_err` |
 | UDP length field < 8 | `proto_err` |
 | BTH+RETH+ICRC does not fit (`paylen < 32`) | `proto_err` |
-| **ICRC mismatch** (payload bit flip *or* ICRC bit flip) | `icrc_err` |
-| BTH OpCode not `0x2A` (UC) and not `0x0A` (RC) | `proto_err` |
-| RETH length ≠ actual payload length (no immediate, no intra-datagram padding) | `proto_err` |
+| **Annex A17 ICRC mismatch** (invariant IP/UDP/BTH/RETH/ImmDt/payload/pad/ICRC flip) | `icrc_err` |
+| BTH OpCode not `0x2A`, `0x2B` (UC), `0x0A`, or `0x0B` (RC) | `proto_err` |
+| BTH `DestQP` ≠ `cfg->dest_qp` (check active when `cfg->dest_qp != 0`) | `proto_err` |
+| Wire payload+pad length not a multiple of 4, `< PadCnt`, or `RETH.DMALen ≠ wire_payload - PadCnt` | `proto_err` |
 | RETH rkey ≠ `cfg->rkey` (check active when `cfg->rkey != 0`) | `proto_err` |
 | VA below `window_base`, or a write that runs past `window_len_bytes`, and VA is not exactly the meta slot | `proto_err` |
 | PSN goes **backwards** (>= 2^23 delta) | silently ignored, **no counter** — a stale or duplicated packet is not an error |

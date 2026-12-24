@@ -14,8 +14,8 @@ Version: `0.2.0` (from `include/hml/hml_version.h`). Protocol version: `1`
 | Tier | What it is | Status |
 | --- | --- | --- |
 | **T0** | Framed UDP data plane, `hml_gen` -> `hml_host`, all platforms | **DONE** (host & Renode emulated MCU) |
-| **T1a** | Socket-crafted RoCEv2 + EOF metadata, `hml_gen_roce` -> `hml_host` | **DONE as a self-test**; zero drop over 65,000 pkts |
-| **T1b** | Soft-RoCE (`rdma_rxe` / `rxe0`) over TAP (`tap0`) verbs lab | **DONE & VERIFIED** (kernel module + Renode MAC bridge) |
+| **T1a** | IBTA Volume 1 + Annex A17 RoCEv2 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`, `--imm`), `hml_gen_roce` -> `hml_host_roce` / `hml_rxe_interop` | **DONE & VERIFIED LIVE** (Annex A17 spec + PCAP + ASan/UBSan + ARM M4 3,283 B Flash + live Linux 6.18 `rdma_rxe` `--wire udp` & `--wire raw`: `7,503/7,503 B`, `0` errors) |
+| **T1b** | Soft-RoCE (`rdma_rxe` / `hml_rxe_interop`) live kernel UC QP wire-interop lab | **DONE & VERIFIED LIVE** (`sudo ./host/soft_roce/run_lab.sh` on Linux 6.18: `rxe_host` UC QP, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs, `0` byte errors in both `--wire udp` and `--wire raw`) |
 | **Holoscan AI** | NVIDIA Holoscan Custom Operator (`HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` + `hml_dlpack_receiver.py --selftest`) |
 | **Renode E2E** | STM32F767ZI Cortex-M7 DMA -> lwIP ARP -> Wire -> Holoscan Graph | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, skips with 77 when Renode absent) |
 | **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 48/48 tests passed, zero defects) |

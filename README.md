@@ -22,9 +22,10 @@ flowchart LR
 | Metric | Verified Value | How to Reproduce |
 | :--- | :--- | :--- |
 | **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,790 B Flash** / **32 B `.bss`** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Full Embedded Library + Ports (`-Os`)** | **7,127 B core** + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Full Embedded Library + Ports (`-Os`)** | **10,410 B core+RoCEv2** (3,283 B RoCEv2) + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** (strict C11 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
-| **Test & Memory Safety Suite** | **67 CTest** (`60 pass, 7 Renode skip`) · **48/48 ASan+UBSan** | `ctest --test-dir build --output-on-failure` |
+| **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
+| **Test & Memory Safety Suite** | **67 CTest** (`60 pass, 7 Renode skip`) · **ASan+UBSan 100% pass** | `ctest --test-dir build --output-on-failure` |
 | **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
 
 > **Scope & Transparency (v0.2.0, pre-1.0 ABI):** `hml` provides sensor-agnostic
@@ -111,19 +112,29 @@ Prints `lifecycle: 7/7 steps PASS, 0 FAIL`: discovery beacon, a GPIO reset poke,
 I2C register writes, packetizer-destination programming, start, 8 streamed
 frames, stop and configuration read-back.
 
-### 5. (Optional) Try the experimental RoCEv2 path
+### 5. (Optional) Try the IBTA Annex A17 RoCEv2 packetizer & PCAP export
 
 ```sh
+# Loopback T1a exchange against host/roce_demux:
 ./build/host/roce_demux/hml_host_roce --port 14792 --frames 3 --verbose &
 ./build/host/roce_gen/hml_gen_roce --port 14792 --frames 3 --size 9000 --seed 1
+
+# Export an IBTA Annex A17 RoCEv2 PCAP (PMTU 1024, 4-byte PadCnt, 0x2B ImmDt)
+# for Wireshark / tcpdump inspection:
+./build/host/roce_gen/hml_gen_roce --port 4791 --qp 0x1234 --psn 0x1000 \
+  --frames 2 --size 2501 --pmtu 1024 --imm --no-meta --pcap /tmp/hml_roce.pcap
 ```
 
-Expect `stats pkts=24 icrc_err=0 writes=21 bytes=27000 eof_frames=3 psn_gaps=0
-proto_err=0 meta_drops=0`. Port 14791/14792 are the unprivileged mirrors of the
-IANA RoCEv2 port 4791, which needs root.
-
-**This proves self-consistency, not interoperability.** See
-[What this is not](#what-this-is-not).
+`src/transports/rocev2/hml_rocev2.c` (3,283 B Flash on ARM Cortex-M4 `-Os`)
+emits standard IBTA Volume 1 + Annex A17 packets (12-byte BTH with
+`P_Key`/`DestQP`/`PadCnt`/`PSN`, 16-byte RETH, optional 4-byte `ImmDt`,
+4-byte alignment zero-padding, and spec-exact Annex A17 ICRC matching Linux
+`rxe_icrc.c`) in three wire modes: `--wire encap` (loopback demux),
+`--wire udp` (real RoCEv2 UDP payload to port 4791 with `IP_PMTUDISC_DO` +
+`SO_NO_CHECK`, zero root), and `--wire raw` (`SOCK_RAW + IP_HDRINCL`).
+To verify live against the Linux kernel Soft-RoCE (`rdma_rxe`) driver, install
+`libibverbs-dev ibverbs-utils`, rebuild, and run `sudo ./host/soft_roce/run_lab.sh`.
+See [docs/soft_roce_lab.md](docs/soft_roce_lab.md) and [What this is not](#what-this-is-not).
 
 ### 6. Run the Holoscan Multi-Tier Ingestion & AI Pipeline
 
@@ -184,8 +195,9 @@ bash tests/m5_ports/check_mcu_ports_compile.sh
 ```
 
 Measured ARM Cortex-M4 (`-Os`, `-Werror`) footprints:
-- **Sender-only profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,790 B Flash**, **32 B `.bss`** (0 B `.data`)
-- **Full embedded library** (protocol + core + reasm + udp + control + discovery + bridge): **7,127 B Flash**, **32 B `.bss`** (0 B `.data`)
+- **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,790 B Flash**, **32 B `.bss`** (0 B `.data`)
+- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,283 B Flash**, **12 B `.bss`** (0 B `.data`)
+- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **10,410 B Flash**, **44 B `.bss`** (0 B `.data`)
 - **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **640 B Flash**, **0 B RAM**
 - **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue): **616 B Flash**, **0 B RAM**
 
@@ -225,7 +237,7 @@ The most useful thing a repo can tell you is where it stops.
 | Port API surface of all three ports | `test_ports_api` |
 | CMake install + `find_package(hml)` + `pkg-config` consumers | [docs/install.md](docs/install.md) |
 | T2 capability probe, which honestly reports "no NIC, no GPU" | `test_accel_probe` |
-| RoCEv2 RC and UC dual-mode framing with hardware Immediate data | `test_roce_hdr`, `test_verbs_rx`, `hml_rocev2.c` |
+| RoCEv2 IBTA Annex A17 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`) & live Linux 6.18 `rdma_rxe` kernel wire interop | `test_roce_hdr`, `test_icrc`, `test_verbs_rx`, `host/soft_roce/hml_rxe_interop` (`--wire udp` & `--wire raw`: 3x2501 B, `IBV_WC_RECV_RDMA_WITH_IMM`, 0 byte errors) |
 | Multi-Tier Holoscan Custom Operator (`HmlReceiverOp`) & AI Pipeline | `examples/holoscan_operator`, `examples/holoscan_ai_pipeline` |
 | 6-Way Verification Matrix (all transport x tier paths) | `test_6way_matrix`, `tests/matrix/test_6way_matrix.sh` |
 | Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers`) | `examples/hello/hello_hml.c`, `example_hello_hml` |
@@ -261,11 +273,16 @@ Do not claim any of the following for this project.
 * **No BOOTP, no ECB, no hololink, no DataChannel.** Discovery and control are
   this library's own UDP protocols. `docs/hololink_compat_notes.md` records what
   M6b interop would actually cost; it has not been started.
-* **RoCEv2 is EXPERIMENTAL and self-test-only.** Every ICRC/PSN/VA assertion is a
-  golden vector or a loopback round trip through our own demux. It has **never**
-  been validated against a real ConnectX NIC, a real Holoscan receiver, or a
-  single captured byte of real wire traffic. There is no pcap artifact anywhere
-  in this repository.
+* **RoCEv2 is IBTA Annex A17 verified against the live Linux 6.18 Soft-RoCE
+  (`rdma_rxe`) kernel driver, but not yet validated on physical ConnectX
+  silicon.** Both `--wire udp` (unprivileged `SOCK_DGRAM` + `IP_PMTUDISC_DO` +
+  `SO_NO_CHECK`) and `--wire raw` (`SOCK_RAW + IP_HDRINCL`) have been verified
+  live against a native `libibverbs` `IBV_QPT_UC` QP on Linux 6.18 `rdma_rxe`
+  (`host/soft_roce/run_lab.sh`: `3 x 2501 B`, `12` packets, `PMTU=1024`,
+  `PadCnt=3`, `0x2A`/`0x2B` + `ImmDt`, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs,
+  `7,503/7,503` DMA-written bytes with `0` byte errors). However, physical
+  ConnectX NIC + `nvidia-peermem` GPUDirect hardware testing has not been run
+  (and unprivileged GitHub CI runs only the Soft-RoCE skip/mock paths).
 * **T2 (real RoCE NIC, GPU Direct, peermem) is deferred.** The capability probe
   has found no RoCE NIC and no GPU-Direct peermem peer on CI machines here.
 * **MCU ports are cross-compiled, not yet hardware-benchmarked on silicon.** The

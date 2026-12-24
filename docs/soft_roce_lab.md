@@ -71,7 +71,8 @@ sudo dnf install -y iproute rdma-core libibverbs-utils kmod \
 | `host/soft_roce/check_env.sh` | read-only environment report; exit 0 = runnable, 77 = not |
 | `host/soft_roce/setup_rxe.sh` | idempotently builds the two-namespace rxe lab |
 | `host/soft_roce/teardown_rxe.sh` | removes it; safe to run twice |
-| `host/soft_roce/run_lab.sh` | driver: report -> setup -> verify -> dump -> loopback pair -> teardown |
+| `host/soft_roce/hml_rxe_interop.c` | real wire-interop binary (`hml_rocev2` in `hml-a` -> `libibverbs` UC QP on `rxe1` in `hml-b`, `--wire udp` and `--wire raw`) |
+| `host/soft_roce/run_lab.sh` | driver: report -> setup -> verify -> dump -> live `hml_rxe_interop` -> loopback pair -> teardown |
 | `host/soft_roce/skip_selfcheck.sh` | CTest `roce_lab_skip_path`: proves every script fails closed |
 | `host/soft_roce/artifacts/` | logs, git-ignored, created on demand |
 
@@ -263,67 +264,64 @@ still passes**. In-tree, M3 loopback coverage does not depend on this lab at
 all: run `ctest -R roce`, which drives `tests/m3/test_roce_e2e` (the same
 emitter into the same demux) plus the golden-wire and ICRC tests.
 
-## 9. Two deliberate T1a wire deviations (re-validate in M6)
+## 9. IBTA Annex A17 RoCEv2 wire layout & live `rdma_rxe` interop
 
-Decided elsewhere in M3, implemented in `src/transports/rocev2` and
-`host/roce_demux`, and recorded here because Soft-RoCE is the only place where
-they could be checked against a second implementation of the verbs:
-
-**(a) BTH field positions follow the real InfiniBand layout.** The 12-byte Base
-Transport Header is laid out as the IB spec defines it, not as a
-project-invented order:
+`src/transports/rocev2/hml_rocev2.c` and `host/roce_demux/hml_roce_demux.c`
+implement the standard **IBTA Volume 1 + Annex A17** IPv4 RoCEv2 wire format:
 
 ```
-off 28  12  BTH    [0] OpCode 0x2A = UC (0b001 << 5) | RDMA (0x0A)
-                  [1] flags  0x00 (RDMA Write, no immediate)
-                  [2] reserved 0x00
-                  [3..5] PSN, 24-bit, big-endian
-                  [6..7] AETH 0x0000
-                  [8..11] reserved 0x00000000
-off 40  16  RETH   [0..7]  virtual address, big-endian u64
-                  [8..11] rkey, big-endian u32
-                  [12..15] length, big-endian u32, D bit = 0
-off 56  len  RDMA Write payload
-off 56+len 4  ICRC  CRC-32/IEEE over [BTH .. end of payload], stored LITTLE-endian
+off 28  12  BTH    [0]     OpCode: 0x2A (UC WRITE_ONLY), 0x2B (UC WRITE_ONLY_WITH_IMM),
+                                   0x0A (RC WRITE_ONLY), 0x0B (RC WRITE_ONLY_WITH_IMM)
+                   [1]     SE(1) | M(1) | PadCnt(2) | TVer(4)
+                   [2..3]  P_Key (BE, default 0xFFFF)
+                   [4]     Resv8a / FECN|BECN|Resv6 (0x00 on wire, 0xFF in ICRC)
+                   [5..7]  DestQP (24-bit BE)
+                   [8]     AckReq(1) | Resv7(7)
+                   [9..11] PSN (24-bit BE)
+off 40  16  RETH   [0..7]  Virtual Address (BE u64)
+                   [8..11] R_Key (BE u32)
+                   [12..15] Unpadded DMALen (BE u32)
+off 56  0|4 ImmDt  Optional 4-byte BE Immediate Data (opcodes 0x2B / 0x0B)
+        len        RDMA Write payload + 0..3 B zero alignment padding
+        4   ICRC   IBTA Annex A17 Invariant CRC (8x 0xFF LRH seed 0xDEBB20E3,
+                   masked IPv4 ToS/TTL/csum, UDP csum, BTH[4]), stored LITTLE-endian
 ```
 
-Total 60 + len bytes with len <= 1440, so a datagram never fragments at a
-1500-byte MTU. The demux accepts the UC `0x2A` and the RC `0x0A` opcodes.
+### Live `hml_rocev2` -> Linux Kernel `rdma_rxe` Wire-Interop (`hml_rxe_interop`)
 
-**(b) The frame-end metadata record is 20 bytes, not 16.** T1a has no in-band
-EOF, so a frame is declared complete by a single RDMA WRITE to a dedicated
-*meta slot* at `dest.remote_addr + dest.frame_size`. That slot carries a
-20-byte little-endian record (`HML_ROCE_META_LEN = 20`):
+Step `(e)` of `run_lab.sh` runs `build/host/soft_roce/hml_rxe_interop` across a
+real `veth` wire from `netns hml-a` (`10.200.1.1`) into `init_net` (`10.200.1.2`
+bound to `rxe_host`, where Linux `rdma_rxe` binds its UDP/4791 kernel listener
+`rxe_udp_encap_recv`):
 
-```
-[0..3]   u32 magic          [4..5] u16 stream_id   [6..7] u16 flags
-[8..11]  u32 frame seq     [12..15] u32 frame bytes
-[16..19] u32 CRC-32/IEEE of the frame payload
-```
+1. Receiver (`init_net`) opens a **native `libibverbs` UC QP** on `rxe_host`
+   (`HML_HAVE_IBVERBS=1`), registers a 64 KiB `ibv_mr` poisoned with `0xA5`,
+   auto-selects the IPv4-mapped `::ffff:10.200.1.2` RoCEv2 GID, transitions
+   `RESET -> INIT -> RTR -> RTS` with remote GID `::ffff:10.200.1.1`, and
+   exports `QP`, `R_Key`, and `VA`.
+2. Sender (`netns hml-a`) runs **`src/transports/rocev2/hml_rocev2.c`** (zero
+   `libibverbs`) with `pmtu=1024`, `emit_meta=false`, `use_imm=true`, streaming
+   `3 x 2501 B` frames (4 packets per frame, `PadCnt=3`, final packet opcode
+   `0x2B` + `ImmDt`) in **both** `--wire udp` (unprivileged UDP socket +
+   `IP_PMTUDISC_DO` + `SO_NO_CHECK`) and `--wire raw` (`SOCK_RAW + IP_HDRINCL`).
+3. Receiver polls the real kernel CQ (`ibv_poll_cq`) and asserts `3/3`
+   `IBV_WC_RECV_RDMA_WITH_IMM` completions with exact `imm_data` and **0 byte
+   errors** across all `7,503` DMA-written bytes in the kernel MR.
 
-4 + 2 + 2 + 4 + 4 + 4 = 20. The "16 bytes" figure in the early M3 notes was a
-miscount; the explicit field list is authoritative. The receiver delivers a
-frame to its callback only when the CRC matches.
-
-**Both deviations are unverified against real hardware.** rxe does not help
-here: a verb-level client on a ConnectX NIC is driven by the NIC's own
-firmware-visible BTH handling, so the deviations that matter are the ones a
-NIC-side capture would show -- field offsets, PSN width/endianness, RETH
-ordering, ICRC coverage and placement, and the actual RoCEv2 outer-header
-shape (`HML_ROCE_IP_HDR_LEN` 20 + `HML_ROCE_UDP_HDR_LEN` 8, UDP checksum 0,
-`HML_ROCE_PORT` 4791). **Re-validate both (a) and (b) against a ConnectX
-packet capture in M6, before any claim about interoperability with real
-hardware.** Until that capture exists, T1a is "correct by construction and by
-golden-vector test", not "confirmed on a NIC".
+Verified live on Linux `6.18.0-061800-generic` (Ubuntu 26.04 LTS, `rdma_rxe`):
+- `--wire udp`: `RXE_INTEROP_PASS dev=rxe_host qp=0x000011 frames=3 total_bytes=7503 imm_cqes=3 byte_errors=0`
+- `--wire raw`: `RXE_INTEROP_PASS dev=rxe_host qp=0x000012 frames=3 total_bytes=7503 imm_cqes=3 byte_errors=0`
 
 ## 10. What a user must do to run the real lab
 
 ```sh
-sudo apt-get install -y iproute2 rdma-core libibverbs-utils kmod \
+sudo apt-get install -y iproute2 rdma-core libibverbs-dev ibverbs-utils kmod \
                         linux-modules-extra-$(uname -r)   # or the dnf equivalent
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHML_WARNINGS_AS_ERRORS=ON
+cmake --build build -j$(nproc)
 sudo modprobe rdma_rxe
 cd host/soft_roce
-sudo ./run_lab.sh            # report -> setup -> verify -> dump -> teardown
+sudo ./run_lab.sh            # report -> setup -> verify -> live rxe interop -> teardown
 ```
 
 Exit 0 means the lab came up and the devices were verified. The log files

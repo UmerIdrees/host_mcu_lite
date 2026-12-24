@@ -38,23 +38,31 @@ The shipped host receiver is `hml_host`. Use it.
 
 ---
 
-## 2. RoCEv2 is experimental: **no hardware validation**
+## 2. RoCEv2 wire format is verified live against Linux `rdma_rxe`, but **not yet hardware-validated on a ConnectX NIC**
 
-The RoCEv2 implementation (BTH/RETH/PSN/ICRC, UC WRITE, 20-byte EOF metadata)
-is **verified only against itself, on loopback, in one process family.**
+`src/transports/rocev2/hml_rocev2.c` and `host/roce_demux/hml_roce_demux.c`
+implement the **IBTA Volume 1 + Annex A17** IPv4 RoCEv2 packetizer (standard
+12-byte BTH with `P_Key`/`DestQP`/`PadCnt`/`PSN`, 16-byte RETH, optional 4-byte
+`ImmDt` for `0x2B`/`0x0B`, mandatory 4-byte alignment zero-padding, spec-exact
+Annex A17 ICRC matching Linux `rxe_icrc.c`, real `--wire udp` / `--wire raw`
+send modes, and `--pcap` export). Both `--wire udp` (unprivileged UDP socket +
+`IP_PMTUDISC_DO` + `SO_NO_CHECK`) and `--wire raw` (`SOCK_RAW + IP_HDRINCL`)
+are **verified live against the Linux 6.18 kernel `rdma_rxe` driver** via
+`sudo ./host/soft_roce/run_lab.sh` (`3 x 2501 B`, `12` packets, `PMTU=1024`,
+`PadCnt=3`, `0x2B` `ImmDt`, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs,
+`7,503/7,503` DMA-written bytes with `0` byte errors).
 
-* **No real ConnectX/Mellanox NIC.** The BTH layout and ICRC were written from
-  the specification, **not captured from a NIC or from wire traffic.** We have
-  no packet capture to compare against.
-* **No switch, no dual-host RoCE, no real QP.** Loopback does not exercise
-  congestion control, MTU discovery, PFC/ECN, or a switch's behaviour.
-* **No `ibverbs`, no GPU Direct, no `nvidia-peermem`.** The acceleration path is
-  off; T0 CPU is the shipped path.
-* **Soft-RoCE (T1b) was never run.** `roce_lab_skip_path` passes by confirming
-  the lab is *skipped*. That is not evidence Soft-RoCE works.
+Remaining hardware gaps:
 
-Treat T1a as a **self-consistent implementation under test**, not as validated
-interoperability. A real NIC may reject or mis-parse our packets.
+* **No real ConnectX/Mellanox NIC capture.** No physical RoCE NIC is attached
+  in CI; hardware NIC interop (flow control, PFC/ECN, congestion control, real
+  RDMA switch fabrics) has not been tested.
+* **Unprivileged CI cannot run `rdma_rxe`.** Live Soft-RoCE testing requires
+  `libibverbs-dev` + root (`modprobe rdma_rxe`, `ip netns`), so GitHub Actions
+  CI compiles `VERBS_NATIVE=1` with `libibverbs-dev` and runs the skip/mock
+  paths only.
+* **No GPU Direct RDMA (`nvidia-peermem`).** GPU ingestion on non-ConnectX hosts
+  uses pinned host RAM + `cudaMemcpyAsync` -> DLPack (`gpu_indirect`).
 
 ---
 

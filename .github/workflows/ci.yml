@@ -26,8 +26,10 @@ jobs:
       - name: Run full CTest suite
         run: ctest --test-dir build --output-on-failure
 
-      - name: Verify Python DLPack UDP bridge (real UDP loopback)
-        run: python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
+      - name: Verify Python DLPack UDP bridge & host_mcu_lite package (real UDP loopback)
+        run: |
+          python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
+          PYTHONPATH=python python3 -m host_mcu_lite --selftest
 
       - name: Verify IBTA Annex A17 RoCEv2 PCAP wire format (PMTU=1024, PadCnt=3, 0x2B ImmDt)
         run: |

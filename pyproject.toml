@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "host-mcu-lite"
+version = "0.2.0"
+description = "Stream microcontroller sensor frames (~1.8 KB Flash, pure C11) straight into PyTorch / NumPy / Holoscan GPU tensors via DLPack."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+authors = [
+  { name = "Umer Idrees" },
+]
+keywords = [
+  "embedded",
+  "microcontroller",
+  "mcu",
+  "esp32",
+  "stm32",
+  "rdma",
+  "rocev2",
+  "udp",
+  "cuda",
+  "dlpack",
+  "pytorch",
+  "holoscan",
+  "edge-ai",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: System :: Hardware",
+  "Topic :: System :: Networking",
+]
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.24"]
+torch = ["torch>=2.1"]
+
+[project.scripts]
+hml-dlpack-selftest = "host_mcu_lite.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/UmerIdrees/host_mcu_lite"
+Repository = "https://github.com/UmerIdrees/host_mcu_lite"
+Issues = "https://github.com/UmerIdrees/host_mcu_lite/issues"
+Documentation = "https://github.com/UmerIdrees/host_mcu_lite/tree/main/docs"
+Changelog = "https://github.com/UmerIdrees/host_mcu_lite/blob/main/CHANGELOG.md"

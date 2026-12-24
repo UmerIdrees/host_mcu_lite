@@ -1,0 +1,12 @@
+include LICENSE README.md CHANGELOG.md SECURITY.md CMakeLists.txt pyproject.toml setup.py
+recursive-include cmake *
+recursive-include include *
+recursive-include src *
+recursive-include ports *
+recursive-include host *
+recursive-include examples/holoscan_operator *
+recursive-include python *
+prune build
+prune build_asan
+prune renode/build
+prune docs/videos

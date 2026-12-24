@@ -161,10 +161,14 @@ def send_hml_udp_frame(
 
 
 def _default_lib_path() -> str:
+    env_override = os.environ.get("HML_PY_BRIDGE_LIB")
+    if env_override and pathlib.Path(env_override).exists():
+        return str(pathlib.Path(env_override).resolve())
     here = pathlib.Path(__file__).resolve()
     repo = here.parents[2]
     candidates = [
         repo / "build" / "examples" / "holoscan_operator" / "libhml_py_bridge.so",
+        repo / "python" / "host_mcu_lite" / "_lib" / "libhml_py_bridge.so",
         pathlib.Path("build/examples/holoscan_operator/libhml_py_bridge.so"),
     ]
     for c in candidates:

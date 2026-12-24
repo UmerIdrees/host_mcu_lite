@@ -22,7 +22,7 @@ What is **and is not** claimed:
 | Layer | Reality in `v0.2.0` |
 |---|---|
 | Core C11 library (`src/`) | **Zero GPU/CUDA dependencies.** `src/accel/` only probes capabilities and opens `HML_ACCEL_HOST_MR`; `hml_accel_open(HML_ACCEL_GPU)` still returns `HML_ERR_NOTSUP` because the C core never links the CUDA driver API. |
-| `host/hml_host` CLI | **CPU monitor only.** Its callback hands out an FNV-1a hash, not the raw payload bytes (see §3). |
+| `host/hml_host` | **CPU receiver & monitor.** Exposes both the original hash callback (`hml_host_set_frame_cb`) and a raw-bytes callback (`hml_host_set_data_cb`, plus `--dump FILE` on the CLI; see §3). |
 | `examples/holoscan_operator/` (`HmlReceiverEngine` + `libhml_py_bridge.so`) | **Implemented (Tier 1 CPU + Tier 2 GPU-Indirect).** Uses `hml_reasm` directly to receive raw frame bytes, copies into pinned host memory (`cudaHostAlloc`), transfers to VRAM (`cudaMemcpyAsync`), and exports standard DLPack (`kDLCUDA` / `kDLCPU`) tensors. Verified end-to-end with PyTorch on a Google Colab NVIDIA T4 GPU (`notebooks/hml_colab_gpu_demo.ipynb`). |
 | GPUDirect RDMA (Tier 3 / `nvidia-peermem` + ConnectX) | **Hardware-deferred / unbenchmarked.** Auto-fallback drops cleanly to GPU-Indirect or CPU when `nvidia-peermem` or a ConnectX NIC is absent. No physical ConnectX or GPUDirect benchmark exists in this repo yet. |
 
@@ -44,7 +44,8 @@ receiver (host/hml_host/hml_host.c)
                                   gap detection, payload CRC16
   -> hml_reasm EOF callback      (stream_id, frame_seq, frame, frame_bytes)
   -> host_on_frame               counters + hml_fnv1a32(frame, frame_bytes)
-  -> hml_host_frame_cb           (stream_id, frame_seq, frame_bytes, hash)
+  -> hml_host_data_cb            (stream_id, frame_seq, frame_data, frame_bytes)  [optional]
+  -> hml_host_frame_cb           (stream_id, frame_seq, frame_bytes, hash)        [optional]
 ```
 
 `hml_host_poll()` blocks for at most `timeout_ms` on the first datagram, then
@@ -70,33 +71,26 @@ payload. A logical frame is the reassembly of all fragments sharing a
 **uninterpreted**: hml moves bytes and checks their integrity, and has no idea
 what a sensor produced them.
 
-## 3. The gap: `hml_host` does not hand you the bytes
+## 3. Getting raw frame bytes (`hml_host_set_data_cb` vs. `hml_reasm` directly)
 
-This is the single most important fact for anyone planning a GPU consumer, and
-it is easy to miss because the reassembly layer clearly has them.
-
-`hml_reasm`'s EOF callback receives `const uint8_t *frame, size_t frame_bytes`.
-`hml_host` sets that callback to `host_on_frame`, which computes a hash and
-then calls the public `hml_host_frame_cb`:
+Originally `hml_host` only exposed `hml_host_frame_cb` (which receives an FNV-1a
+hash without the payload pointer). `host/hml_host/hml_host.h` now exposes **both**
+callbacks:
 
 ```c
 typedef void (*hml_host_frame_cb)(void *ctx, uint16_t stream_id, uint32_t frame_seq,
                                   size_t frame_bytes, uint32_t hash);
+
+typedef void (*hml_host_data_cb)(void *ctx, uint16_t stream_id, uint32_t frame_seq,
+                                 const uint8_t *frame_data, size_t frame_bytes);
 ```
 
-There is no `const uint8_t *` in that signature. The bytes exist in
-`host_on_frame`'s `frame` parameter and are discarded when it returns. So:
-
-- `hml::hml_core` + `hml_reasm` directly → **you get the bytes.** This is the
-  supported route, and it is what `examples/firmware_dropin/linux/` does.
-- `hml_host` → you get counters and an FNV-1a hash. Enough to verify a stream is
-  intact and in order; not enough to look at a frame, let alone process one.
-
-That distinction is a design decision with a rationale — the hash is
-deliberately cheap, and `hml_host` is a receiver/monitor, not a data sink — but
-it means **`hml_host` is the wrong place to attach a GPU consumer today.** A
-consumer should own its own `hml_reasm` instance, exactly as the Linux example
-does, and hand the frame straight to its own code from the EOF callback.
+Registering `hml_host_set_data_cb()` (or passing `--dump FILE` to the `hml_host`
+CLI) surfaces the raw reassembled frame bytes (valid only for the duration of
+the callback). Alternatively, a GPU/AI consumer that wants zero extra wrapper
+overhead can own `hml_reasm` directly—which is what
+`examples/firmware_dropin/linux/` and `examples/holoscan_operator/hml_receiver_op.hpp`
+do.
 
 ## 4. How the GPU consumer attaches (and what remains hardware-deferred)
 
@@ -119,12 +113,10 @@ present" until someone measures it on real hardware.
 
 ### 4.1 A receiver that surfaces the bytes
 
-Either use `hml_reasm` directly (section 3), or extend `hml_host_frame_cb` with
-a `const uint8_t *`. The second is a breaking change to a published API, so it
-is more likely to arrive as a new callback alongside the old one. Either way
-the frame pointer is **valid only for the duration of the callback** — it points
-into the reassembler's buffer and is reused on the next frame. A GPU consumer
-must either copy or submit within the callback, never retain the pointer.
+Either use `hml_reasm` directly or register `hml_host_set_data_cb()` (section 3).
+Either way the frame pointer is **valid only for the duration of the callback**
+— it points into the reassembler's buffer and is reused on the next frame. A GPU
+consumer must either copy or submit within the callback, never retain the pointer.
 
 ### 4.2 A device-transfer step
 

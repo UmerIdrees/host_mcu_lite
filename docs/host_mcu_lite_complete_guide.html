@@ -367,7 +367,7 @@
     <span class="badge badge-blue">Library v0.2.0</span>
     <span class="badge badge-green">Wire Protocol v1</span>
     <span class="badge badge-purple">Zero POSIX #ifdef in Core</span>
-    <span class="badge badge-amber">62/62 Automated Tests Passed</span>
+    <span class="badge badge-amber">67 CTest Suite (60 Pass · 7 Renode Skip)</span>
   </div>
   <h1>Host MCU Lite (hml)</h1>
   <p>Complete Engineering Reference, Architecture Flow Diagrams, Embedded MCU Porting Guide, and Server RDMA / NVIDIA Holoscan Ingestion Manual</p>
@@ -411,7 +411,7 @@
       </div>
       <div class="card">
         <h3>🔌 Strict Port Abstraction</h3>
-        <p>7-symbol platform contract (<code>hml_clock_us</code>, <code>hml_sock_*</code>). Core contains <strong>zero platform <code>#ifdef</code> statements</strong>, strictly verified by compile-time linters and test suites.</p>
+        <p>6-symbol platform contract (<code>hml_clock_us</code>, <code>hml_sock_*</code>). Core contains <strong>zero platform <code>#ifdef</code> statements</strong>, strictly verified by compile-time linters and test suites.</p>
       </div>
       <div class="card">
         <h3>🧪 Multi-Vendor Emulation</h3>
@@ -538,7 +538,7 @@
         <text x="60" y="300" class="label-text" fill="#8b949e">src/control: hml_control (Op 0-10)</text>
 
         <rect x="40" y="330" width="240" height="110" class="sub-box" />
-        <text x="60" y="355" class="label-text" font-weight="bold">Platform Port Layer (7 Symbols)</text>
+        <text x="60" y="355" class="label-text" font-weight="bold">Platform Port Layer (6 Symbols)</text>
         <text x="60" y="375" class="label-text">ports/freertos_lwip · ports/esp_idf</text>
         <text x="60" y="395" class="label-text">ports/posix · custom bare-metal</text>
         <text x="60" y="420" class="label-text" fill="#39c5cf">hml_clock_us() · hml_sock_*</text>
@@ -555,7 +555,7 @@
         <rect x="355" y="120" width="170" height="80" class="sub-box" />
         <text x="370" y="145" class="label-text" font-weight="bold">Path T0: UDP</text>
         <text x="370" y="165" class="label-text">Port: 55101</text>
-        <text x="370" y="185" class="label-text">Payload: MTU 1458</text>
+        <text x="370" y="185" class="label-text">1500 B MTU · 1428 B Pay</text>
 
         <rect x="355" y="240" width="170" height="100" class="sub-box" />
         <text x="370" y="265" class="label-text" font-weight="bold">Path T1a: RoCEv2</text>
@@ -723,22 +723,23 @@
     <p>T1a structures complete InfiniBand RoCEv2 Unreliable Connected (UC) RDMA WRITE datagrams in user-space without kernel verbs dependencies:</p>
     <ul>
       <li><strong>IPv4 Header (20 Bytes):</strong> IHL 5, Protocol 17 (UDP), Source IP, Destination IP, TTL 64, Checksum.</li>
-      <li><strong>UDP Header (8 Bytes):</strong> Dest Port 4791 (or unprivileged test port 14791), UDP length.</li>
+      <li><strong>UDP Header (8 Bytes):</strong> Dest Port 4791 (IANA RoCEv2; loopback demux tests default to mirror 14791), UDP length, checksum 0.</li>
       <li><strong>BTH — Base Transport Header (12 Bytes):</strong>
         <ul>
-          <li><code>OpCode = 0x2A</code>: Transport Service UC (<code>0b001 &lt;&lt; 5</code>) | RDMA WRITE (<code>0x0A</code>).</li>
-          <li><code>Flags = 0x00</code>, <code>Partition Key = 0xFFFF</code>, <code>Dest QP (24-bit)</code>, <code>PSN (24-bit)</code>.</li>
+          <li><code>OpCode</code>: <code>0x2A</code> (UC Write Only), <code>0x2B</code> (UC Write w/ Imm), <code>0x0A</code> (RC Write Only), or <code>0x0B</code> (RC Write w/ Imm).</li>
+          <li><code>Flags</code> (<code>SE|M|PadCnt|TVer</code>), <code>P_Key = 0xFFFF</code>, <code>Resv8a = 0x00</code>, <code>DestQP (24-bit BE)</code>, <code>AckReq/Resv7</code>, <code>PSN (24-bit BE)</code>.</li>
         </ul>
       </li>
       <li><strong>RETH — RDMA Extended Transport Header (16 Bytes):</strong>
         <ul>
           <li><code>Virtual Address (u64 BE)</code>: <code>remote_addr + fragment_offset</code>.</li>
           <li><code>Remote Key (rkey) (u32 BE)</code>: Memory key configured via control plane.</li>
-          <li><code>DMA Length (u32 BE)</code>: Payload length (up to 1440 bytes).</li>
+          <li><code>DMA Length (u32 BE)</code>: Unpadded payload length (up to 1440 B, or 1436 B with <code>ImmDt</code>).</li>
         </ul>
       </li>
-      <li><strong>Payload (N Bytes):</strong> Data written directly into the destination remote window.</li>
-      <li><strong>ICRC (4 Bytes):</strong> CRC-32/IEEE computed over BTH, RETH, and Payload, transmitted in <strong>Little-Endian</strong> order.</li>
+      <li><strong>Optional ImmDt (0 or 4 Bytes):</strong> Big-endian u32 Immediate Data (present for opcodes <code>0x2B</code> / <code>0x0B</code>).</li>
+      <li><strong>Payload + Zero Pad (N + 0..3 Bytes):</strong> Payload written into remote window plus 0..3 zero alignment bytes (count in <code>PadCnt</code>).</li>
+      <li><strong>ICRC (4 Bytes):</strong> IBTA Annex A17 Invariant CRC-32/IEEE computed over an 8-byte <code>0xFF</code> pseudo-LRH prefix, masked IPv4/UDP/BTH headers (ToS, TTL, IP csum, UDP csum, BTH[4] masked to <code>0xFF</code>), RETH, optional ImmDt, payload, and alignment pad, transmitted in <strong>Little-Endian</strong> order.</li>
     </ul>
 
     <h3>3. T1a Out-of-Band Frame Completion (The Meta Slot)</h3>
@@ -809,8 +810,8 @@ target_link_libraries(my_firmware PRIVATE
     <div class="step-box">
       <div class="step-num">2</div>
       <div class="step-content">
-        <h4>Implement the 7-Symbol Port Contract</h4>
-        <p>Microcontrollers supply system clock and network sockets by implementing the 7 mandatory symbols in <code>hml_port.h</code> and <code>hml_sock.h</code>:</p>
+        <h4>Implement the 6-Symbol Port Contract</h4>
+        <p>Microcontrollers supply system clock and network sockets by implementing the 6 mandatory symbols in <code>hml_port.h</code> and <code>hml_sock.h</code>:</p>
         <pre><code>#include &lt;hml/hml_port.h&gt;
 #include &lt;hml/hml_sock.h&gt;
 
@@ -836,10 +837,10 @@ hml_status hml_sock_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bind
 hml_status hml_sock_set_dest(hml_sock_t *s, uint32_t ip, uint16_t port);
 
 /* 4. Non-blocking send: MUST return HML_ERR_AGAIN on buffer exhaustion */
-hml_status hml_sock_send(hml_sock_t *s, const uint8_t *buf, size_t n);
+hml_status hml_sock_send(hml_sock_t *s, const void *buf, size_t n);
 
 /* 5. Receive datagram */
-hml_status hml_sock_recv(hml_sock_t *s, uint8_t *buf, size_t cap, size_t *out_n, int timeout_ms);
+hml_status hml_sock_recv(hml_sock_t *s, void *buf, size_t cap, size_t *out_n, int timeout_ms);
 
 /* 6. Close socket */
 void hml_sock_close(hml_sock_t *s);</code></pre>
@@ -861,7 +862,7 @@ void hml_sock_close(hml_sock_t *s);</code></pre>
 
 static uint8_t g_staging_buf[MCU_MAX_FRAME];
 static uint8_t g_gather_buf[MCU_MAX_FRAME];
-static uint8_t g_reasm_ctx_mem[2048]; // Sized via hml_reasm_ctx_size()
+static uint8_t g_reasm_ctx_mem[16384]; /* must be &gt;= hml_reasm_ctx_size() (~9.8 KiB) */
 
 hml_reasm_ctx_t *reasm = NULL;
 hml_status st = hml_reasm_open_buffers(&reasm, g_reasm_ctx_mem, sizeof(g_reasm_ctx_mem),
@@ -988,7 +989,7 @@ sudo ./run_lab.sh --keep
 sudo ./teardown_rxe.sh</code></pre>
 
     <h3>4. Running the RoCEv2 Demux Receiver</h3>
-    <p>The host RoCE receiver binds to UDP port 14791 (or privileged port 4791) and processes BTH/RETH writes into an internal memory window:</p>
+    <p>The host RoCE receiver binds to UDP port 14791 (loopback mirror of IANA RoCEv2 port 4791) and processes BTH/RETH writes into an internal memory window:</p>
     <pre><code># Start the RoCE receiver listening on port 14791:
 ./build/host/roce_demux/hml_host_roce \
     --port 14791 \
@@ -1005,7 +1006,7 @@ sudo ./teardown_rxe.sh</code></pre>
     --frames 10 \
     --size 9000 \
     --rkey 0xDEADBEEF \
-    --remote-addr 0x100000</code></pre>
+    --window-base 0x100000</code></pre>
     <p>Both receiver and sender calculate and display matching IEEE CRC-32 checksums, proving bit-level integrity through the RoCE demux.</p>
   </section>
 
@@ -1141,12 +1142,12 @@ class HmlReceiverOp : public Operator {
         <tr><th>Path</th><th>Transport</th><th>Memory Tier</th><th>DLDevice</th><th>Hardware / Module Requirement</th><th>Status</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>Path 1</strong></td><td>T0 Framed UDP</td><td>Tier 1: CPU-Only</td><td><code>kDLCPU</code></td><td>Standard POSIX Sockets</td><td><span class="badge green">VERIFIED</span></td></tr>
-        <tr><td><strong>Path 2</strong></td><td>T0 Framed UDP</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code></td><td>Pinned Host RAM + <code>cudaMemcpyAsync</code></td><td><span class="badge green">VERIFIED</span></td></tr>
-        <tr><td><strong>Path 3</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 1: CPU-Only</td><td><code>kDLCPU</code></td><td>Verbs (Soft-RoCE <code>rxe0</code> / emulated)</td><td><span class="badge green">VERIFIED</span></td></tr>
-        <tr><td><strong>Path 4</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code></td><td>Soft-RoCE + CUDA stream sync</td><td><span class="badge green">VERIFIED</span></td></tr>
-        <tr><td><strong>Path 5</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 3: GPU-Direct</td><td><code>kDLCUDA</code></td><td>Direct VRAM BAR1 (Probe + Fallback)</td><td><span class="badge green">VERIFIED</span></td></tr>
-        <tr><td><strong>Path 6</strong></td><td>Socket Control</td><td>Control Handshake</td><td>N/A</td><td>Custom UDP 55102 (SET_DEST/START/STOP)</td><td><span class="badge green">VERIFIED</span></td></tr>
+        <tr><td><strong>Path 1</strong></td><td>T0 Framed UDP</td><td>Tier 1: CPU-Only</td><td><code>kDLCPU</code></td><td>In-process pipeline self-test (POSIX host)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
+        <tr><td><strong>Path 2</strong></td><td>T0 Framed UDP</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code> (or CPU fallback)</td><td>Pinned Host RAM + <code>cudaMemcpyAsync</code> (verified on Colab T4)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
+        <tr><td><strong>Path 3</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 1: CPU-Only</td><td><code>kDLCPU</code></td><td>Verbs (Soft-RoCE / emulated in self-test)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
+        <tr><td><strong>Path 4</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code> (or CPU fallback)</td><td>Verbs + CUDA stream sync (falls back to CPU if no CUDA)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
+        <tr><td><strong>Path 5</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 3: GPU-Direct</td><td><code>kDLCUDA</code> (probe fallback)</td><td>Direct VRAM BAR1 (probe + fallback; hardware ConnectX deferred)</td><td><span class="badge badge-amber">FALLBACK ONLY</span></td></tr>
+        <tr><td><strong>Path 6</strong></td><td>Socket Control</td><td>Control Handshake</td><td>N/A</td><td>Live loopback UDP 55102 (SET_DEST/START/STOP/RESET)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
       </tbody>
     </table>
 
@@ -1199,15 +1200,19 @@ ctest --test-dir build -R test_6way_matrix -V</code></pre>
       </thead>
       <tbody>
         <tr><td>0</td><td><code>HML_OK</code></td><td>Operation completed successfully.</td></tr>
-        <tr><td>-1</td><td><code>HML_ERR_ARG</code></td><td>Null pointer or invalid configuration parameter passed to function.</td></tr>
-        <tr><td>-2</td><td><code>HML_ERR_NOMEM</code></td><td>Memory allocation failed. On MCU: use <code>hml_reasm_open_buffers</code>.</td></tr>
-        <tr><td>-3</td><td><code>HML_ERR_IO</code></td><td>Socket transmission or link layer hardware error.</td></tr>
-        <tr><td>-4</td><td><code>HML_ERR_AGAIN</code></td><td>Non-blocking socket would block. Retry after brief backoff.</td></tr>
-        <tr><td>-5</td><td><code>HML_ERR_TIMEOUT</code></td><td>Receive deadline elapsed without incoming datagram.</td></tr>
-        <tr><td>-6</td><td><code>HML_ERR_CRC</code></td><td>Header or payload CRC-16 mismatch. Datagram dropped.</td></tr>
-        <tr><td>-7</td><td><code>HML_ERR_PROTO</code></td><td>Malformed header, illegal magic <code>HML1</code>, or mismatched fragment index.</td></tr>
-        <tr><td>-8</td><td><code>HML_ERR_NOTSUP</code></td><td>Requested feature (e.g. GPU verbs) not supported by backend.</td></tr>
-        <tr><td>-9</td><td><code>HML_ERR_TOOLARGE</code></td><td>Payload exceeds maximum allowed fragment MTU (1428 bytes).</td></tr>
+        <tr><td>1</td><td><code>HML_ERR_ARG</code></td><td>Null pointer or invalid configuration parameter passed to function.</td></tr>
+        <tr><td>2</td><td><code>HML_ERR_NOMEM</code></td><td>Memory allocation failed. On MCU: use <code>hml_reasm_open_buffers</code>.</td></tr>
+        <tr><td>3</td><td><code>HML_ERR_IO</code></td><td>Socket transmission or link layer hardware error.</td></tr>
+        <tr><td>4</td><td><code>HML_ERR_PROTO</code></td><td>Malformed header, bad magic, wrong version, truncation, or bad fragment index.</td></tr>
+        <tr><td>5</td><td><code>HML_ERR_AGAIN</code></td><td>Non-blocking socket would block or no data available. Retry after brief backoff.</td></tr>
+        <tr><td>6</td><td><code>HML_ERR_TIMEOUT</code></td><td>Receive deadline elapsed without incoming datagram.</td></tr>
+        <tr><td>7</td><td><code>HML_ERR_NOTSUP</code></td><td>Requested feature (e.g. GPU verbs or stub port socket) not supported by backend.</td></tr>
+        <tr><td>8</td><td><code>HML_ERR_BUSY</code></td><td>Resource busy (e.g. duplicate transport registration), retry later.</td></tr>
+        <tr><td>9</td><td><code>HML_ERR_CRC</code></td><td>Header or payload CRC-16 mismatch. Datagram dropped.</td></tr>
+        <tr><td>10</td><td><code>HML_ERR_SEQ</code></td><td>Out-of-order or stale sequence number.</td></tr>
+        <tr><td>11</td><td><code>HML_ERR_TOOLARGE</code></td><td>Payload or frame exceeds configured maximum (e.g. 1428 B fragment cap).</td></tr>
+        <tr><td>12</td><td><code>HML_ERR_STATE</code></td><td>Invalid operation for the current lifecycle state (e.g. <code>GET_DEST</code> before <code>SET_DEST</code>).</td></tr>
+        <tr><td>13</td><td><code>HML_ERR_UNKNOWN</code></td><td>Internal or unspecified error.</td></tr>
       </tbody>
     </table>
 

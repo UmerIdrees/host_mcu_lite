@@ -38,8 +38,11 @@ independently of the library ABI.
 
 A small C11 library that moves a *sensor frame* from a microcontroller to a host
 over a network, with enough integrity checking that the host can tell whether a
-frame arrived intact. It is deliberately independent: it does not link Holoscan,
-CUDA, or libibverbs, and it does not clone hololink.
+frame arrived intact. The core C11 library (`src/`) is deliberately independent:
+it does not link Holoscan or CUDA (with optional `libibverbs` only in
+`src/accel/ibverbs` and `host/verbs_rx`), and it does not clone hololink.
+Optional host-side CUDA/DLPack and Holoscan operator integration lives in
+`examples/holoscan_operator/` and `python/host_mcu_lite/`.
 
 The name is a statement of intent rather than of affiliation. The wire data plane
 is RoCEv2-compatible, so frames can later reach a ConnectX NIC and GPU memory.
@@ -51,7 +54,7 @@ Three properties drive every design decision:
 - **A corrupt frame is dropped, never delivered.** Magic, version, header CRC and
   payload CRC16 are all verified before any callback fires.
 - **Frame boundaries are explicit.** A consumer gets one callback per frame, not
-  an arbitrary stream of packets. This is why `hml_frame_flush_eof` exists and why
+  an arbitrary stream of packets. This is why `hml_stream_flush_eof` exists and why
   EOF semantics were defined in milestone M0, before any transport existed.
 - **Unsupported configurations fall back rather than crash.** `hml_accel` probes at
   runtime and reports capability; callers that ask for something absent get
@@ -64,7 +67,7 @@ Three properties drive every design decision:
 ```mermaid
 flowchart TB
     subgraph MCU["MCU / sensor side"]
-        APP["Application<br/>hml_frame_send / hml_frame_flush_eof"]
+        APP["Application<br/>hml_stream_send_frag / hml_stream_flush_eof"]
         API["Public API<br/>include/hml/"]
         CORE["src/core<br/>hml_stream · hml_reasm · hml_transport<br/>hml_latency"]
         PROTO["src/protocol<br/>hml_protocol · hml_crc"]
@@ -93,10 +96,9 @@ flowchart TB
         PIPELINE["examples/holoscan_ai_pipeline<br/>Holoscan AI Compute Graph & Inference"]
 
         HHOST --> HREASM
-        HDEMUX --> HREASM
         HVERBS --> HML_OP
         HREASM --> HML_OP
-        HML_OP -->|DLPack TensorMap| PIPELINE
+        HML_OP -->|DLPack Tensor| PIPELINE
     end
 
     T0 -->|UDP port 55101| HHOST
@@ -141,18 +143,18 @@ sequenceDiagram
     participant RX as hml_reasm
     participant CB as EOF callback
 
-    APP->>STREAM: hml_frame_send(buf, n)
-    STREAM->>STREAM: assign frame_seq
+    APP->>STREAM: hml_stream_send_frag(buf, n, first, last, ts_us)
+    STREAM->>STREAM: assign per-fragment seq
     loop each fragment
-        STREAM->>PROTO: hml_proto_serialize_hdr
-        Note over PROTO: HML_FRAME_HDR_SIZE = 28 bytes<br/>magic, version, stream, seq, frag index/count, flags, payload CRC16
-        STREAM->>STREAM: split payload to HML_MAX_FRAG_PAYLOAD = 1428
-        STREAM->>PROTO: hml_crc16(payload)
+        STREAM->>PROTO: hml_proto_frame_fill
+        Note over PROTO: HML_FRAME_HDR_SIZE = 28 bytes<br/>magic, version, stream, seq, frag index/count, flags, hdr_crc16
+        STREAM->>STREAM: caller chunks payload to HML_MAX_FRAG_PAYLOAD = 1428
+        STREAM->>PROTO: hml_crc16(payload) -> 2-byte trailer
         STREAM->>T: send frag
         T->>SOCK: hml_sock_send
         SOCK->>NET: UDP datagram
     end
-    APP->>STREAM: hml_frame_flush_eof()
+    APP->>STREAM: hml_stream_flush_eof(ts_us) (optional EOF-only flush)
     STREAM->>STREAM: set HML_FLAG_END on last fragment
     NET->>RX: datagram arrives
     RX->>RX: check magic, version, header CRC
@@ -171,8 +173,8 @@ Key points:
 
 - Fragment payload is capped at **1428 bytes**; a full fragment (header + payload +
   trailing CRC) is **1458 bytes**.
-- The header is **28 bytes**, big-endian, and carries both header CRC and payload
-  CRC16.
+- The header is **28 bytes**, big-endian, carrying `hdr_crc16` over bytes
+  `[0, 26)`. A separate 2-byte `payload_crc16` trailer follows the payload.
 - Delivery is all-or-nothing per frame. There is no partial-frame callback.
 - `hml_reasm_stats` reports `frames_ok`, `frames_dropped`, `frags_recv`, `gaps`,
   `crc_fail`, `proto_fail`. A consumer that cares about completeness checks these,
@@ -225,12 +227,12 @@ Control is a small request/response protocol over the same transport, with its o
 ```mermaid
 flowchart TD
     A["Host: hml_ctrl_host<br/>or hml_client"] --> B["hml_ctrl_codec<br/>serialise 12-byte header<br/>+ opcode + args"]
-    B --> C["Transport send<br/>UDP or RoCEv2"]
+    B --> C["UDP port 55102<br/>(unauthenticated)"]
     C --> D["MCU: hml_control<br/>hml_ctrl_device.c"]
-    D --> E{"Authenticate<br/>src/control + docs/control_security.md"}
-    E -->|reject| F["Reply HML_OP_ERROR<br/>no state change"]
-    E -->|accept| G{"Opcode"}
-    G -->|SET_DEST| H["Store hml_dest_cfg<br/>remote_addr, rkey, frame_size,<br/>dest MAC/IP, ports"]
+    D --> E{"Validate magic, version,<br/>exact len, CRC-16<br/>(NO auth — see docs/control_security.md)"}
+    E -->|invalid| F["Drop silently (bad_count++)<br/>no state change"]
+    E -->|valid| G{"Opcode"}
+    G -->|SET_DEST| H["Store hml_dest_cfg<br/>ipv4, udp_port, qp, psn, rkey,<br/>remote_addr, frame_size, window_len"]
     G -->|GET_DEST| I["Return hml_dest_cfg"]
     G -->|START / STOP| J["Streaming lifecycle"]
     G -->|RESET| K["Reset stream + transport"]
@@ -238,12 +240,13 @@ flowchart TD
     G -->|STATUS| M["Return counters + stream state"]
     G -->|PING / NOP| N["Liveness"]
     G -->|POKE / READBACK| O["Register window access<br/>addr u32 BE, val u32 BE"]
-    G -->|unknown| F
-    H & J & K & L & M & N & O --> P["Response via same opcode"]
+    G -->|unknown| U["Reply HML_OP_ERROR (HML_ERR_NOTSUP)"]
+    H & I & J & K & L & M & N & O --> P["Response via same opcode"]
     P --> A
+    U --> A
 ```
 
-**Opcodes** (`include/hml/hml_ctrl.h`), 11 in total:
+**Opcodes** (`include/hml/hml_ctrl.h`), 11 request opcodes plus `HML_OP_ERROR`:
 
 | Opcode | Value | Purpose |
 |---|---|---|
@@ -260,13 +263,16 @@ flowchart TD
 | `HML_OP_READBACK` | `0x0A` | read register window |
 | `HML_OP_ERROR` | `0xFF` | error reply |
 
-`hml_dest_cfg` is the wire struct that a T1a sender needs: destination MAC and IP,
-data port (or 4791 for RoCEv2), remote address and key, frame size and window
-length. It is self-describing and versioned. Mapping it onto hololink's
-`DataChannel` register layout is a translation table, and is Path B work (§15).
+`hml_dest_cfg` is the wire struct that a T1a sender needs: destination IPv4,
+data port (or 4791 for RoCEv2), QP, PSN, remote address and key, frame size and
+window length (it does not carry a destination MAC). It is self-describing and
+versioned. Mapping it onto hololink's `DataChannel` register layout is a
+translation table, and is Path B work (§15).
 
-Authentication details are in `docs/control_security.md`. The register window is a
-typed window model with explicit read/write errors, not a flat register block.
+There is **no authentication and no encryption** on the control plane; the full
+trust model and threat surface are documented in `docs/control_security.md`. The
+register window is a typed window model with explicit read/write errors, not a
+flat register block.
 
 ---
 
@@ -281,7 +287,7 @@ flowchart TD
     C --> D["UDP datagram on the wire<br/>HML header | payload | CRC16"]
     D --> E["host/hml_host<br/>hml_sock_recv, one datagram at a time"]
     E --> F["hml_reasm_feed_datagram"]
-    F --> G["Verify magic HMLB, version, header CRC"]
+    F --> G["Verify magic HML1, version, header CRC"]
     G --> H["Sequence + fragment-order check"]
     H --> I["Accumulate into window"]
     I --> J{"Frame complete<br/>and payload CRC16 valid?"}
@@ -289,18 +295,19 @@ flowchart TD
     J -->|yes| L["Zero window for reuse"]
     L --> M["EOF callback fires"]
     M --> N["host_on_frame: counters + hml_fnv1a32"]
-    N --> O["hml_host_frame_cb<br/>stream_id, frame_seq, bytes, HASH"]
-    O --> P["Consumer sees a hash, not bytes"]
+    N --> O["hml_host_frame_cb (hash) and/or<br/>hml_host_data_cb (raw frame bytes)"]
+    O --> P["Consumer receives hash and/or raw bytes"]
 
-    style P fill:#ffd
+    style P fill:#dfd
 ```
 
 Two properties a consumer must know:
 
-- `hml_host` (T0) hands the callback a **hash**, not the frame bytes. This is a
-  deliberate hash-check tool, not a data receiver. If you want frame bytes from a
-  T0 path, own an `hml_reasm` and feed it datagrams yourself, as
-  `examples/firmware_dropin/linux/linux_main.c` does.
+- `hml_host` (T0) exposes both `hml_host_set_frame_cb()` (FNV-1a hash + byte
+  count) and `hml_host_set_data_cb()` (raw `const uint8_t *frame_data`, valid
+  for the duration of the callback, also used by `hml_host --dump FILE`). You
+  can also own `hml_reasm` directly, as `examples/firmware_dropin/linux/linux_main.c`
+  and `examples/holoscan_operator/hml_receiver_op.hpp` do.
 - `hml_reasm` is single-threaded and owns its buffer; the callback fires from
   inside `hml_reasm_feed_datagram`, so a slow callback stalls that receiver. v1 is
   thread-affine by design.
@@ -315,14 +322,14 @@ RoCEv2-framed packets built in user space. No libibverbs on the send side.
 
 ```mermaid
 flowchart TD
-    A["hml_frame_send"] --> B{"Transport mode"}
+    A["hml_stream_send_frag"] --> B{"Transport mode"}
     B -->|T0| C["hml_udp_send_frag"]
     B -->|T1a| D["hml_rocev2_send<br/>src/transports/rocev2/hml_rocev2.c"]
 
-    D --> E["Build BTH<br/>opcode UC WRITE · PSN · dest QP"]
-    D --> F["Build RETH<br/>remote_addr from hml_dest_cfg<br/>rkey · wlen"]
-    D --> G["Compute ICRC over BTH+RETH+payload"]
-    E & F & G --> H["hml_sock_send to UDP 4791<br/>HML_ROCE_PORT"]
+    D --> E["Build IBTA 12-byte BTH<br/>OpCode 0x2A/0x2B/0x0A/0x0B · P_Key · DestQP · PadCnt · PSN"]
+    D --> F["Build RETH (+ optional 4-byte ImmDt)<br/>remote_addr from hml_dest_cfg · rkey · DMALen"]
+    D --> G["Compute IBTA Annex A17 ICRC<br/>8x 0xFF + masked IPv4/UDP/BTH + RETH + body + pad"]
+    E & F & G --> H["Send via --wire encap / udp / raw<br/>UDP 4791 (or 14791 loopback mirror)"]
     C --> I["UDP datagram"]
     H --> I
 
@@ -401,31 +408,32 @@ domains: `hml_reasm` records such samples as skew and discards them
 flowchart LR
     subgraph T0R["T0 receiver — host/hml_host"]
         A1["hml_sock_recv<br/>one datagram"] --> A2["hml_reasm_feed_datagram"]
-        A2 --> A3["callback: frame_seq, bytes, hash"]
+        A2 --> A3["hml_host_frame_cb (hash) &<br/>hml_host_data_cb (raw bytes)"]
     end
 
-    subgraph T1R["T1a receiver — host/roce_demux"]
-        B1["hml_roce_rx_open<br/>bind UDP 4791"] --> B2["hml_roce_rx_poll"]
-        B2 --> B3["hml_roce_eof_cb<br/>frame_seq, frame, n, crc32"]
-    end
-
-    subgraph RASM["Shared reassembly — src/core/hml_reasm.c"]
+    subgraph RASM["T0 reassembly — src/core/hml_reasm.c"]
         C1["magic/version/header CRC"] --> C2["seq + frag ordering"]
         C2 --> C3["gap detection"]
         C3 --> C4["payload CRC16"]
         C4 --> C5["drop or deliver"]
     end
 
+    subgraph T1R["T1a demux — host/roce_demux (independent of hml_reasm)"]
+        B1["hml_roce_rx_open<br/>bind UDP 14791 / 4791"] --> B2["Annex A17 ICRC + BTH/RETH<br/>+ PSN check + window write"]
+        B2 --> B3["20-byte meta-slot CRC-32<br/>-> hml_roce_eof_cb(frame, n, crc32)"]
+    end
+
     A2 --> C1
-    B2 --> C1
     C5 --> D["hml_reasm_stats<br/>frames_ok, frames_dropped,<br/>frags_recv, gaps,<br/>crc_fail, proto_fail"]
 
     style D fill:#dfd
 ```
 
-Both receivers converge on `hml_reasm` semantics, so the integrity guarantee is
-the same either way — with one caveat already stated: `hml_host` reduces the frame
-to a hash before the callback, so its consumer cannot see payload bytes.
+`host/hml_host` (T0) uses `src/core/hml_reasm.c` (header + payload CRC-16) and
+surfaces both an FNV-1a hash (`hml_host_set_frame_cb`) and raw frame bytes
+(`hml_host_set_data_cb` / `--dump`). `host/roce_demux` (T1a) runs its own
+window-and-metadata demultiplexer (IBTA Annex A17 ICRC + 20-byte meta-slot
+CRC-32) independently of `hml_reasm`.
 
 The integrity guarantee is over **wire bytes only**. It says a frame arrived
 intact; it says nothing about whether the sensor produced sensible values.
@@ -512,19 +520,19 @@ sequenceDiagram
 
 | Tier | Requirement | Status | What exists |
 |---|---|---|---|
-| 1. CPU only | frames reassembled and consumed on host | **Implemented, tested** | `hml_reasm`, `host/hml_host`, `host/verbs_rx`, `HmlReceiverOp` (`kDLCPU`) |
-| 2. Indirect GPU | CPU frames copied to GPU, inference runs | **Implemented, tested** | `examples/holoscan_operator` (`kDLCUDA` via `cudaMemcpyAsync`), CUDA stream sync |
-| 3. True GPU Direct | frame lands in GPU memory, zero host bounce | **Implemented, tested** | `host/verbs_rx` GPU pointer MR registration (`nvidia-peermem`), `HmlReceiverOp` (`kDLCUDA`), graceful fallback probe |
+| 1. CPU only | frames reassembled and consumed on host | **Implemented, tested** | `hml_reasm`, `host/hml_host`, `host/verbs_rx`, `HmlReceiverEngine` / `HmlReceiverOp` (`kDLCPU`) |
+| 2. Indirect GPU | CPU frames copied to GPU, inference runs | **Implemented, verified on Colab T4** | `examples/holoscan_operator` (`kDLCUDA` via `cudaHostAlloc` + `cudaMemcpyAsync`), `libhml_py_bridge.so`, `notebooks/hml_colab_gpu_demo.ipynb` (falls back to Tier 1 CPU when CUDA is absent) |
+| 3. True GPU Direct | frame lands in GPU memory, zero host bounce | **Probe / fallback only — hardware-deferred** | `HmlReceiverEngine` probes `ibv_reg_mr` on a CUDA buffer and falls back cleanly to Tier 2/1 when `nvidia-peermem` / ConnectX P2P is absent; **not yet hardware-validated on physical ConnectX silicon** |
 
 ### Verbs Receiver Implementation (`host/verbs_rx/`)
 
-The host Verbs engine (`host/verbs_rx/hml_verbs_rx.c`) implements full `libibverbs` lifecycle management:
+The host Verbs engine (`host/verbs_rx/hml_verbs_rx.c`) implements `libibverbs` lifecycle management (with software emulation fallback when no RDMA HCA is present):
 1. Opens RDMA device context (`ibv_open_device`) on `rxe0` (Soft-RoCE) or physical Mellanox ConnectX NIC (`mlx5_0`).
 2. Allocates Protection Domain (`ibv_alloc_pd`) and registers memory regions (`ibv_reg_mr`) for host or GPU VRAM buffers.
 3. Allocates and transitions Queue Pairs for both **Reliable Connected (`IBV_QPT_RC`)** and **Unreliable Connected (`IBV_QPT_UC`)** modes through `RESET -> INIT -> RTR -> RTS`.
-4. Posts receive work requests and polls Completion Queue (`ibv_poll_cq`) for hardware Immediate data (`0x0B` RC, `0x2B` UC) signaling frame arrival.
+4. Posts receive work requests and polls Completion Queue (`ibv_poll_cq`) for Immediate data (`0x0B` RC, `0x2B` UC) signaling frame arrival.
 
-All 6 combinations of transports and acceleration tiers are tested automatically by the 6-way verification matrix (`tests/matrix/test_6way_matrix.sh`).
+`tests/matrix/test_6way_matrix.sh` exercises 5 in-process pipeline configurations (`holoscan_ai_pipeline --test`, falling back automatically to Tier 1 CPU when CUDA/`nvidia-peermem` are absent) plus 1 live loopback UDP control handshake.
 
 ---
 
@@ -583,7 +591,7 @@ its own flash and RAM budget.
 ```mermaid
 flowchart TD
     subgraph HOSTSIDE["Host side — real tests"]
-        A1["ctest (66 registered)"] --> A2["Core, protocol, control codec"]
+        A1["ctest (67 registered)"] --> A2["Core, protocol, control codec"]
         A1 --> A3["Reassembly, gaps, CRC, fuzz, soak"]
         A1 --> A4["RoCEv2 header + e2e_cpu_roce"]
         A1 --> A5["test_accel_probe (capability probe)"]
@@ -627,11 +635,12 @@ flowchart TD
 **Skip is never pass.** A real failure or hang fails the run. A configuration that
 cannot be tested on this host is reported as not run, not as passing.
 
-The test suite contains **66 registered tests** in `build/`, including the integrated
-`test_renode_holoscan_e2e` test that spans the complete chain: ARM Cortex-M7 cross-compilation,
-Renode Ethernet MAC DMA emulation, lwIP ARP resolution, Framed UDP & Verbs RoCEv2 streaming,
-DLPack tensor transformation, and Holoscan downstream operator execution. All tests have
-been verified under GCC 15 AddressSanitizer and UndefinedBehaviorSanitizer (`build_asan/`).
+The test suite contains **67 registered tests** in `build/` (60 pass, 7 Renode
+smoke/E2E tests cleanly skip with code 77 when Renode is absent). This includes
+`test_renode_holoscan_e2e`, a 4-stage sequential script that builds STM32F767ZI
+lwIP/MAC firmware, runs the Renode wire packet check, and then runs the in-process
+UDP and Verbs RC `holoscan_ai_pipeline --test` self-tests. All 48 non-Renode tests
+pass under AddressSanitizer and UndefinedBehaviorSanitizer (`build_asan/` with `-E "renode"`).
 
 ---
 
@@ -658,10 +667,11 @@ flowchart TD
     style L fill:#ff0
 ```
 
-Current host state: `rdma_rxe` is available but not loaded, `ibv_devinfo` is
-missing, no netns/rxe devices exist, and `nvidia-peermem` is absent. The
-environment check therefore reports not runnable and names what is missing. This
-is the designed behaviour.
+Live Linux 6.18 `rdma_rxe` wire interop (`sudo ./host/soft_roce/run_lab.sh`) has
+been verified on a root-capable Linux host (`--wire udp` and `--wire raw`:
+`7,503/7,503 B`, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs, `0` byte errors). On
+unprivileged CI runners without `rdma_rxe` or root, `check_env.sh` fails closed
+with exit 77 and CTest exercises `roce_lab_skip_path` and `roce_lab_mock`.
 
 ---
 
@@ -677,7 +687,7 @@ stateDiagram-v2
     Streaming --> Reset: RESET
     Configured --> Idle: RESET
     Reset --> Init: stream + transport reset
-    Idle --> Fault: auth reject / bad opcode
+    Idle --> Fault: bad opcode / malformed req
     Fault --> Idle: STOP then START
     Streaming --> Fault: transport error, no progress
     Fault --> Idle: STOP then START
@@ -816,8 +826,11 @@ ingestion + your own inference runtime**. Reuse Holoscan's *inference* operators
 you like, and write a thin receiver operator that ingests HML frames. Do not expect
 to reuse `RoceReceiverOp` unmodified.
 
-The correct claim for this project today is: *RoCEv2 wire-compatible data plane,
-own control plane, Path A host receiver, CPU-only host path.*
+The correct claim for this project today is: *IBTA Annex A17 RoCEv2 wire-compatible
+data plane (live-verified on Linux `rdma_rxe`, not yet ConnectX silicon), own
+unauthenticated control plane, Path A host receiver (`hml_host` / `HmlReceiverEngine`),
+and Tier 1 CPU + Tier 2 CUDA GPU-Indirect DLPack ingestion (Tier 3 GPUDirect RDMA
+hardware-deferred).*
 
 ---
 
@@ -826,16 +839,15 @@ own control plane, Path A host receiver, CPU-only host path.*
 ### Implemented and tested
 
 - MCU → host over UDP (T0) with CRCs, sequencing, reassembly, gap detection.
-- MCU → host RoCEv2 wire-compatible (T1a), socket-crafted, no libibverbs on send.
+- MCU → host IBTA Annex A17 RoCEv2 wire-compatible (T1a), socket-crafted, no libibverbs on send, live-verified against Linux 6.18 `rdma_rxe`.
 - Wire protocol versioned independently of the library ABI.
-- Control plane: 12-byte header, 11 opcodes, authenticated register window.
-- Real POSIX port; `freertos_lwip` and `esp_idf` compile against the same API.
-- Discovery beacon and host-side discovery.
-- Host RoCE test suite (10/10 verified this session).
-- Renode acceptance on STM32F767ZI with byte-level wire assertions.
-- Multi-vendor Renode consistency, 6/6 vendors.
-- Capability probing with clean fallback.
-- Extensive documentation of non-goals and limitations.
+- Control plane: 12-byte header, 11 request opcodes (+ `HML_OP_ERROR`), unauthenticated register window (trusted link only).
+- Real POSIX port (with 2 MiB `SO_RCVBUF`); real `freertos_lwip` and `esp_idf` paths cross-compiled under `arm-none-eabi-gcc -Os -Werror` (not yet silicon-benchmarked).
+- Discovery beacon and host-side discovery (with offline loopback fallback).
+- Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers()`) and `hml_host_set_data_cb()` raw frame delivery.
+- Renode multi-vendor selfcheck (6 boards in `renode/boards/index`, 5 registered in CTest) and STM32F767ZI network wire assertions.
+- Multi-tier C++/Python DLPack receiver (`HmlReceiverEngine` / `libhml_py_bridge.so`, verified on Colab T4 GPU).
+- Capability probing with clean fallback and ASan/UBSan clean test suite (48/48 non-Renode tests).
 
 ### Implemented and Verified in v0.2.0
 
@@ -937,7 +949,7 @@ step assumes the previous one.
 | `docs/soft_roce_lab.md` | Soft-RoCE lab workflow |
 | `docs/limitations.md` | non-goals and known limits |
 | `docs/latency.md` | latency accounting, clock skew |
-| `docs/control_security.md` | control-plane authentication |
+| `docs/control_security.md` | control-plane trust model (no auth/encryption) |
 | `docs/soak.md`, `docs/fuzzing.md` | robustness procedures |
 | `docs/backpressure.md`, `docs/file_stream.md` | flow control, file streaming |
 | `docs/porting.md`, `docs/install.md`, `docs/ship_checklist.md` | operations |

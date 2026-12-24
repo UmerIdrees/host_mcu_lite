@@ -45,7 +45,7 @@ Each was configured and built successfully.
 | --- | --- | --- | --- |
 | `HML_BUILD_TESTS` | `ON` | build the CTest suites under `tests/` | yes (default) |
 | `HML_BUILD_EXAMPLES` | `ON` | build `hml_gen`, `hml_host`, `hml_host_roce`, `hml_gen_roce`, `hml_bridge_demo`, `hml_ctrl_device`, `hml_ctrl_host` | yes (default) |
-| `HML_WARNINGS_AS_ERRORS` | `OFF` | add `-Werror` on top of the always-on `-Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes` | yes, `-DHML_WARNINGS_AS_ERRORS=ON` builds clean |
+| `HML_WARNINGS_AS_ERRORS` | `OFF` | add `-Werror` on top of the always-on `-Wall -Wextra -Wpedantic -Wshadow` | yes, `-DHML_WARNINGS_AS_ERRORS=ON` builds clean |
 | `HML_INSTALL` | `ON` | include `cmake/install.cmake`, i.e. emit install rules and the package config | yes (default) |
 
 A library-only build (no tools, no tests) is verified:
@@ -90,9 +90,9 @@ the in-tree host tools, adapters and tests are POSIX programs and keep linking
 ctest --test-dir build --output-on-failure
 ```
 
-Verified: **`100% tests passed, 0 tests failed out of 62`**. 56 run and pass;
-the 6 Renode smoke tests report *Skipped* because no Renode binary is present,
-which is a skip rather than a pass and is counted here as such.
+Verified: **`100% tests passed, 0 tests failed out of 67`**. 60 run and pass;
+the 7 Renode smoke/E2E tests report *Skipped* (exit 77) when no Renode binary is
+present, which is a skip rather than a pass and is counted here as such.
 
 Total wall time was 228 s. An earlier run of the same tree showed
 `test_bridge_lifecycle` and `test_soak_roce` failing under concurrent load and
@@ -114,8 +114,9 @@ Two caveats you must read before treating a red run as a broken build:
   ```
 
   It creates network namespaces and RDMA devices and needs root, and it exits
-  77 (CTest "skipped") when the environment cannot run it. It has never been run
-  to completion in this project.
+  77 (CTest "skipped") when the environment cannot run it. Live Linux 6.18
+  `rdma_rxe` wire interop has been verified via `sudo ./host/soft_roce/run_lab.sh`;
+  unprivileged CI runners exercise `roce_lab_skip_path` and `roce_lab_mock`.
 
 ## 4. Install
 
@@ -180,7 +181,7 @@ find_package(hml REQUIRED)
 target_link_libraries(fw PRIVATE hml::hml_core)   # no POSIX
 ```
 
-`hml_config.cmake` also defines the component variables
+`hmlConfig.cmake` also defines the component variables
 `hml_core_FOUND`, `hml_posix_FOUND`, `hml_control_FOUND`, `hml_shared_FOUND`,
 `hml_transport_FOUND` and `hml_firmware_FOUND`, and rejects an unknown component
 by name instead of ignoring it.
@@ -287,9 +288,9 @@ additional `target_link_libraries` call. It *appends* rather than overwrites, so
 `hml_crc16`.
 
 Linking `hml::hml_protocol` alone works if you only need codecs and CRCs.
-Linking `hml::hml_port_posix` alone is what an embedded consumer would do if it
-substitutes its own port — but on a host build it will not give you
-`hml_proto_frame_fill` without also asking for `hml::hml_protocol`.
+Linking `hml::hml_firmware` (or setting `hml_NO_DEFAULT_PORT` before
+`find_package(hml)` and linking `hml::hml_core`) is what an embedded consumer
+does when it substitutes its own port instead of `hml::hml_port_posix`.
 
 `hml_udp` and `hml_rocev2` are the one gap that is now a switch rather than a
 wall: `-DHML_INSTALL_TRANSPORTS=ON` installs and exports them. Their public
@@ -371,9 +372,10 @@ that order or wrap the group in `-Wl,--start-group ... -Wl,--end-group`.
 
 ## 7. What the install does *not* do
 
-* No `pkg-config` name other than `hml`. There is no `hml_core.pc`.
-* No CMake package config for a component split, no
-  `find_package(hml COMPONENTS ...)`.
+* No per-component `.pc` files beyond the three shipped profiles (`hml.pc`,
+  `hml_shared.pc`, and `hml_firmware.pc`); e.g. there is no `hml_core.pc`.
+  (CMake `find_package(hml COMPONENTS ...)` *is* supported for `core`, `posix`,
+  `control`, `shared`, `transport`, and `firmware`.)
 * No CPack packaging, no distribution tarball target.
 * No `HML_BUILD_SHARED_LIBS` support; the static and shared arms are controlled
   by `HML_BUILD_STATIC` / `HML_BUILD_SHARED` instead, and both are on by
@@ -393,7 +395,7 @@ Every command, and what it actually did:
 | --- | --- |
 | `cmake -S . -B build` | configured, `-- hml_accel: libibverbs backend = 0` |
 | `cmake --build build -j` | built clean with `-Werror` |
-| `ctest --test-dir build --output-on-failure` | 22/22 of this track's tests pass on a warm build; 3 tests flake under load. 25 total, incl. 3 Renode tests from another track |
+| `ctest --test-dir build --output-on-failure` | **100% tests passed, 0 failed out of 67** (60 passed, 7 Renode smoke/E2E skipped when Renode is absent) |
 | `cmake -S . -B build -DHML_BUILD_TESTS=OFF -DHML_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release -DHML_WARNINGS_AS_ERRORS=ON` | configured and built clean |
 | `cmake --install build --prefix /tmp/hml` | 4 archives + 4 shared, 15 headers, 6 cmake files, 3 `.pc` |
 | `DESTDIR=/tmp/stage cmake --install build --prefix /usr/local` | staged under `/tmp/stage/usr/local`, `.pc` still relocatable |
@@ -408,10 +410,10 @@ Every command, and what it actually did:
 | `pkg-config --libs hml_firmware` | `-lhml_core -lhml_protocol`, no port |
 | `gcc ... $(pkg-config --cflags --libs hml_shared)` | linked against the `.so`; fails to start without `LD_LIBRARY_PATH`, passes with it |
 | `HML_BUILD_SHARED=OFF` / `HML_BUILD_STATIC=OFF` | both configure, build and install (4 archives/0 shared, 0 archives/4 shared) |
-| `HML_NO_POSIX=ON` | builds and installs protocol+core only; a `find_package` consumer reports `HML_HAS_POSIX_PORT=0`, links no socket symbol, and runs |
+| `HML_NO_POSIX=ON` | builds and installs protocol+core only; a `find_package` consumer reports `HML_HAS_POSIX_PORT=0`, links no socket symbol, and supplies the six contract symbols |
 | `HML_NO_POSIX=ON HML_BUILD_STATIC=OFF` | shared-only portless install, consumable |
 | `HML_INSTALL_TRANSPORTS=ON` | 6 archives + 6 shared |
-| `ctest --test-dir build --timeout 120 --output-on-failure` | **100% tests passed, 0 failed out of 62**; 6 Renode smoke tests skipped (no Renode binary) |
+| `ctest --test-dir build --timeout 120 --output-on-failure` | **100% tests passed, 0 failed out of 67**; 7 Renode smoke/E2E tests skipped (no Renode binary) |
 | `cmake -S examples/firmware_dropin/non_rtos -B /tmp/x && cmake --build /tmp/x` | `PASS: non-RTOS drop-in demo 4/4`; `nm -u` shows no socket symbol, `ldd` shows libc only |
 | the same with `-DHML_FIRMWARE_SHARED=ON` | `PASS`, reports `linkage=shared` |
 | `cmake -S examples/firmware_dropin/linux -B /tmp/y -DCMAKE_PREFIX_PATH=/tmp/hml` | `PASS: linux drop-in demo over real loopback UDP`, static linkage |

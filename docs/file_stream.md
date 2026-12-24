@@ -287,8 +287,9 @@ host frames=3 bytes=27000 bad_len=0 bad_crc=0
 
 `crc=` on the sender is the CRC-32 the frame's metadata record carries and the
 receiver prints; `hash=` is the FNV-1a a T0 receiver would print for the same
-frame. Port 14791 is the unprivileged mirror of the IANA RoCEv2 port 4791;
-pass `--port 4791` as root to use the real one. Additional flags:
+frame. Port 14791 is a separate loopback mirror of IANA RoCEv2 port 4791 (to
+avoid colliding with kernel `rdma_rxe`); pass `--port 4791` for the standard
+RoCEv2 port. Additional flags:
 `--rkey`, `--window-base`, `--qp`, `--psn`, `--frame-size`; see
 `hml_gen --help`.
 

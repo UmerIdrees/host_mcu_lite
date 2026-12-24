@@ -9,7 +9,7 @@
 > - **IBTA Annex A17 RoCEv2 & live Linux 6.18 `rdma_rxe` interop:** `hml_gen_roce --wire encap|udp|raw --pcap`, CI Annex A17 PCAP byte verifier, and `sudo ./host/soft_roce/run_lab.sh` (`hml_rxe_interop`).
 > - **Fuzzing & bounded soak:** 6 parser/device fuzz targets (`tests/fuzz/`) and 4 bounded soak tests (`tests/soak/`).
 > - **Multi-tier Holoscan & Python DLPack bridge:** `test_6way_matrix`, `hml_verbs_rx_demo`, and `python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest`.
-> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,790 B sender-only / 3,283 B RoCEv2 / 640 B ESP-IDF / 616 B FreeRTOS Flash).
+> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,790 B sender-only / 3,291 B RoCEv2 / 10,418 B full embedded library / 640 B ESP-IDF / 616 B FreeRTOS Flash).
 >
 > Sections §1–§9 below preserve the detailed M0–M5 walkthrough and CLI
 > reference; see [ship_checklist.md](ship_checklist.md) and
@@ -27,8 +27,12 @@
 
 ## 1. Build
 
-C11, CMake, no external dependencies. The core library and all 18 tests build
-and run with **no RoCE NIC, no GPU, no RDMA, no root and no network**.
+Strict C11 core + CMake (default repository build also uses C++17 for
+`examples/holoscan_operator` and `examples/holoscan_ai_pipeline`), with no
+required third-party dependencies. The core library and all **67 registered
+CTest entries** (60 pass, 7 Renode smoke/E2E cleanly skip with code 77 when
+Renode is absent) build and run with **no RoCE NIC, no GPU, no RDMA, no root
+and no network**.
 
 ```sh
 cmake -S . -B build
@@ -55,25 +59,28 @@ environment variable `HML_ENABLE_ROCE_LAB=1` at configure time.
 
 ### 1.1 What gets built
 
-Six executables, all in the build tree:
+Key CLI and example executables in the build tree:
 
 ```
-adapters/synthetic/hml_gen           synthetic T0 sender
-host/hml_host/hml_host               T0 CPU receiver (Path A)
+adapters/synthetic/hml_gen           synthetic T0 (udp) & T1a (rocev2) sender
+adapters/filestream/hml_filestream   file-backed HMLF capture/replay CLI
+host/hml_host/hml_host               T0 CPU receiver (Path A, --dump / --latency)
 host/roce_demux/hml_host_roce        RoCEv2 T1a demux / receiver
+host/roce_gen/hml_gen_roce           IBTA Annex A17 RoCEv2 emitter (--wire/--pmtu/--imm/--pcap)
+host/verbs_rx/hml_verbs_rx_demo      Verbs RC/UC receiver validation engine (97 checks)
+host/soft_roce/hml_rxe_interop       live Linux rdma_rxe wire-interop binary (links libibverbs if found)
 src/control/hml_ctrl_device          control-plane device (M2)
 src/control/hml_ctrl_host            control-plane scripted client (M2)
 src/bridge/hml_bridge_demo           M4 bridge demo / lifecycle script
+examples/hello/hello_hml             zero-heap static-buffer framing/reasm example
+examples/holoscan_ai_ingest/hml_ai_ingest_demo   raw-buffer host ingestion demo
+examples/holoscan_ai_pipeline/holoscan_ai_pipeline  multi-tier receiver & mock AI pipeline
 ```
 
-`host/soft_roce/` builds **no C target** and links **no libibverbs**. It is
-shell scripts plus a note, deliberately, so the library stays green on a host
-with no RDMA at all.
-
-Note that `HML_BUILD_EXAMPLES` builds the six tools above; the top-level
-`examples/` directory is reserved by the plan's layout and is **currently
-empty**. There is no example program to run yet — the worked examples in §5 are
-CLI invocations, which is the honest substitute.
+`examples/holoscan_operator/libhml_py_bridge.so` is also built for the Python
+DLPack bridge (`python/host_mcu_lite/`). When `libibverbs-dev` is absent,
+`hml_rxe_interop` and `hml_verbs_rx` still build cleanly via their skip/emulation
+fallback paths so the suite stays green on hosts without RDMA.
 
 ---
 
@@ -83,20 +90,23 @@ CLI invocations, which is the honest substitute.
 ctest --test-dir build --output-on-failure
 ```
 
-Result on this tree, unmodified:
+Result on this tree, unmodified (without Renode installed):
 
 ```
-100% tests passed, 0 tests failed out of 18
-Total Test time (real) =  13.24 sec
+100% tests passed, 0 tests failed out of 67
+(60 passed, 7 Renode smoke/E2E skipped with code 77)
 ```
 
 List the tests without running them with `ctest --test-dir build -N`. Run one
 with `-R`, e.g. `ctest --test-dir build -R test_roce_e2e -V`.
 
-### 2.1 Test inventory
+### 2.1 Core M0–M5 baseline test inventory
 
-`roce_lab_skip_path` is listed first because CTest orders it first; it belongs
-to M3b.
+The table below details the original 18 M0–M5 core tests; see
+[ship_checklist.md](ship_checklist.md) §4 for the full 67-test breakdown
+(including `test_latency`, `test_roce_cli`, `test_roce_fallback`, `test_verbs_rx`,
+`roce_lab_mock`, `example_hello_hml`, 13 fuzz tests, 4 bounded soak tests,
+5 `e2e_cpu` tests, `test_6way_matrix`, and 19 Renode tests).
 
 | # | Test | Milestone | What it actually asserts |
 | --- | --- | --- | --- |
@@ -110,7 +120,7 @@ to M3b.
 | 8 | `test_discovery` | M2 | Golden 28-byte beacon incl. CRC `0xAB47`; `ts_us` round-trips above 2^32 (48-bit encoding); `len != 28` rejected; CRC mismatch. |
 | 9 | `test_lifecycle` | M2 | `discover → set_dest → get_dest → get_caps → poke/readback → start → status → stop` against the real device and client, including a request/response timeout path. |
 | 10 | `test_icrc` | M3 | RoCEv2 ICRC over BTH..end-of-payload, cross-checked against an independent reference and the canonical IEEE vector. |
-| 11 | `test_roce_hdr` | M3 | Full T1a datagram layout byte for byte: IPv4 `0x45`, total length, DF `0x4000`, TTL, **IP header checksum against an independent reference**, UDP length/checksum `0`, BTH `0x2A` with 24-bit BE PSN at bytes 3..5, AETH `0x0000`, RETH VA/rkey/len, ICRC byte order. |
+| 11 | `test_roce_hdr` | M3 | Full IBTA Volume 1 + Annex A17 T1a datagram layout byte for byte: IPv4 `0x45`, total length, DF `0x4000`, TTL, **IP header checksum against an independent reference**, UDP length/checksum `0`, 12-byte BTH (`0x2A`/`0x2B`/`0x0A`/`0x0B`, `P_Key`, `DestQP`, `PadCnt`, 24-bit BE PSN at BTH bytes 9..11), 16-byte RETH VA/rkey/DMALen, optional 4-byte `ImmDt`, 4-byte zero alignment padding, and Annex A17 ICRC invariance/sensitivity. |
 | 12 | `test_roce_e2e` | M3 | T1a emitter → UDP → demux over the real socket, in three phases. Real output in §5.3. |
 | 13 | `test_bridge_lifecycle` | M4 | The 7-step M4 lifecycle end to end — **169 checks**. Also runnable standalone, §5.4. |
 | 14 | `test_bridge_periph` | M4 | Stub I2C/GPIO/UART windows: register read/write, NAK and timeout surfaced as errors rather than silent success, a mid-stream poke that does not tear down the data plane. |
@@ -119,33 +129,36 @@ to M3b.
 | 17 | `test_core_no_ifdef` | M5 | `src/core` contains **no `#ifdef`**. The M5 structural pass criterion: the core stays portable and vendors live in `ports/`. |
 | 18 | `test_ports_api` | M5 | POSIX, `freertos_lwip` and `esp_idf` ports present the same API surface and compile against the same headers. |
 
-### 2.2 What the 18 tests do *not* cover
+### 2.2 What the automated suite still does *not* cover
 
-Stated plainly so nobody reads "18/18 green" as more than it is:
+Stated plainly so nobody reads "67/67 green" as more than it is:
 
-* **No NIC capture.** T1a bytes are pinned against our own golden vectors and
-  decoded by our own demux. An encoder and a decoder that agree prove
-  self-consistency, not interoperability. See §8.
-* **No soak, no fuzz.** The plan's 1 h M1 soak, 24–72 h M7 soak and 1M-packet
-  fuzz have not been run. `hml_host` is a long-running loop but has never been
-  left running for hours.
-* **No measured performance.** Nothing in this repository reports a throughput,
-  latency or CPU number. §6.
-* **No multi-host or netns run.** Every test is same-host loopback. The M1
-  1 GbE two-host case and the M3 netns capture are unrun.
-* **No aarch64.** The M0 pass criterion is x86_64 **and** aarch64 loopback.
-  Only x86_64 has been built.
-* **The Soft-RoCE lab has never been executed**, only its skip path.
+* **No physical ConnectX NIC capture.** IBTA Annex A17 packets and PCAPs are
+  verified byte-for-byte in CI and live against Linux 6.18 Soft-RoCE (`rdma_rxe`),
+  but have not yet been tested against physical ConnectX silicon or a hardware
+  RDMA switch fabric. See §8.
+* **No multi-hour soak or 1M+ standalone fuzz record.** Bounded soak tests
+  (`tests/soak`, 5–30 s) and 6 fuzz targets (`tests/fuzz`, self-mutate + 281-case
+  corpus) run in CTest and under ASan+UBSan, but the plan's 24–72 h soak has not
+  been run.
+* **No physical-network latency or MCU silicon benchmarks.** Latency is
+  instrumented (`hml_latency`, [latency.md](latency.md)) on shared-clock
+  loopback only; there is no two-host physical LAN, aarch64 CI, or physical
+  ESP32/STM32 silicon benchmark yet.
+* **Live `rdma_rxe` is not run on GitHub CI.** Unprivileged CI runners execute
+  `roce_lab_skip_path` and `roce_lab_mock`; live kernel `rdma_rxe` runs require
+  root on a Linux host (`sudo ./host/soft_roce/run_lab.sh`).
 
 ---
 
 ## 3. Optional, hardware-dependent tests
 
-### 3.1 The Soft-RoCE lab (M3b) — never run
+### 3.1 The Soft-RoCE lab (M3b) — live-verified on Linux 6.18, fail-closed in CI
 
-**Status: scripts and docs only. The lab itself has never been executed**
-because no RDMA-capable host was available. The default suite contains only the
-fail-closed self-check, so CI is unaffected.
+**Status: verified live on Linux 6.18 `rdma_rxe` (`hml_rxe_interop`, both
+`--wire udp` and `--wire raw`: `7,503/7,503 B`, `0` byte errors); gated off in
+unprivileged CI via exit 77.** The default suite runs `roce_lab_skip_path` and
+`roce_lab_mock` so CI stays green with no root or RDMA hardware.
 
 `host/soft_roce/` contains `check_env.sh`, `setup_rxe.sh`, `run_lab.sh`,
 `teardown_rxe.sh`, `lab_common.sh` and `skip_selfcheck.sh`.
@@ -180,39 +193,50 @@ ConnectX** and M3b can never be a T1 acceptance gate.
 Flags and defaults below are transcribed from each `usage()` function in the
 source. Note two traps in §7.
 
-### 4.1 `hml_gen` — synthetic T0 sender
+### 4.1 `hml_gen` — synthetic T0 (`udp`) & T1a (`rocev2`) sender
 
 ```
 usage: hml_gen [--dest-ip A.B.C.D] [--port N] [--frames N] [--size N] [--rate N]
-                [--seed N] [--xport NAME] [--stream-id N] [--seq-start N] [--eof-only]
+          [--seed N] [--xport NAME] [--stream-id N] [--seq-start N] [--eof-only]
+          [--rkey HEX] [--window-base HEX] [--qp N] [--psn N] [--frame-size N]
   --dest-ip   destination IPv4 (default 127.0.0.1)
-  --port      destination UDP port (default 55101)
+  --port      destination UDP port (default 55101 for udp, 14791 for rocev2)
   --frames    frames to send (default 10)
   --size      payload bytes per frame (default 9000)
   --rate      frames per second, 0 = as fast as possible (default 0)
   --seed      synthetic pattern seed (default 1)
-  --xport     transport name from the registry (default udp)
+  --xport     transport name from the registry: udp (T0) or rocev2 (T1a)
   --eof-only  close frames with a zero-payload EOF-only flush
+  --rkey      rocev2 RETH remote key (default 0xDEADBEEF)
+  --window-base  rocev2 remote window base VA (default 0x100000)
+  --qp        rocev2 queue pair number (default 1)
+  --psn       rocev2 initial PSN, 24 bits (default 1)
+  --frame-size  rocev2 bytes per frame; 0 = use --size (default 0)
 ```
 
-Undocumented in the usage text but accepted: `--stream-id` (default 1) and
-`--seq-start` (default 0). **UDP only** — see §7.1.
+Also accepted: `--stream-id` (default 1) and `--seq-start` (default 0). Both
+`--xport udp` and `--xport rocev2` are registered and supported (see
+[file_stream.md](file_stream.md) §6).
 
 ### 4.2 `hml_host` — T0 CPU receiver
 
 ```
 usage: hml_host [--port N] [--frames N] [--verbose] [--stats] [--max-frame BYTES]
+            [--latency] [--budget-us N] [--dump FILE]
   --port N       UDP data port to bind (default 55101)
   --frames N     stop after N completed frames (default 0 = forever)
   --verbose      print one line per completed frame
   --stats        print a stats line every second while running
   --max-frame N  reassembly buffer (default 1048576)
+  --latency      print the EOF latency histogram on every stats line
+  --budget-us N  p99 EOF-latency budget for the exit verdict (default unset)
+  --dump FILE    write assembled frame payloads to FILE
 ```
 
 Prints one `frame seq=… bytes=… hash=0x…` line per completed frame with
-`--verbose`, then on exit a `summary …` line and a `reasm …` line carrying every
-reassembly counter. `--stats` emits a periodic line only while frames are still
-arriving, so a sub-second run shows none.
+`--verbose`, then on exit a `summary …` line, a `reasm …` line carrying every
+reassembly counter, and a `latency …` line. `--stats` emits a periodic line only
+while frames are still arriving, so a sub-second run shows none.
 
 `SIGINT`/`SIGTERM` are handled: the host prints its summary and exits 0 rather
 than dying mid-frame.
@@ -221,14 +245,14 @@ than dying mid-frame.
 
 ```
 usage: hml_host_roce [--port N] [--window-base HEX] [--window-len N] [--frame-size N]
-                     [--rkey HEX] [--frames N] [--no-icrc] [--verbose]
+                     [--rkey HEX] [--qp N] [--frames N] [--no-icrc] [--verbose]
 ```
 
-Defaults: `--port 14791` (the unprivileged mirror of the privileged 4791),
+Defaults: `--port 14791` (loopback mirror of IANA RoCEv2 port 4791),
 `--window-base 0x100000`, `--window-len 65536`, `--frame-size 9000`,
-`--rkey 0xDEADBEEF`, `--frames 0` (forever). Numeric arguments accept decimal or
-`0x` hex. `--no-icrc` disables ICRC verification so an ICRC-error path can be
-observed rather than hidden. See §7.2.
+`--rkey 0xDEADBEEF`, `--qp 0` (accept any QP), `--frames 0` (forever). Numeric
+arguments accept decimal or `0x` hex. `--no-icrc` disables ICRC verification so
+an ICRC-error path can be observed rather than hidden. See §7.2.
 
 ### 4.4 `hml_ctrl_device` — control-plane device
 
@@ -242,10 +266,12 @@ usage: hml_ctrl_device [options]
   --reply-ip A.B.C.D  where responses are sent (default 127.0.0.1)
   --reply-port N    client port that receives responses (default 45599)
   --uuid N          device uuid (default 1)
-  --caps N          HML_CAP_* bitmask (default 3)      <-- see §7.3
+  --caps N          HML_CAP_* bitmask (default 0x11 = UDP|MCU)
   --fw N            firmware version hex (default 0x00010000)
   --frames N        synthetic datagrams to send after START, 0 = forever
   --data-port N     fallback data port when no dest was set (default 55101)
+  --qp-type uc|rc   RoCEv2 QP transport service (default rc)
+  --imm             enable RDMA Write with Immediate signaling
   --pace-us N       inter-frame delay in us (default 2000)
 ```
 
@@ -305,29 +331,36 @@ and the 20-byte end-of-frame metadata record are built in exactly one place
 (`src/transports/rocev2`) — this tool crafts no packets of its own.
 
 ```
-usage: hml_gen_roce [--dest-ip A.B.C.D] [--port N] [--src-port N] [--frames N] [--size N]
-          [--rkey HEX] [--qp N] [--psn N] [--window-base HEX] [--frame-size N]
-          [--stream-id N] [--seed N] [--rate N] [--verbose] [--fallback-t0]
+usage: hml_gen_roce [--dest-ip A.B.C.D] [--src-ip A.B.C.D] [--port N] [--src-port N]
+          [--frames N] [--size N] [--rkey HEX] [--qp N] [--psn N]
+          [--window-base HEX] [--frame-size N] [--stream-id N] [--seed N]
+          [--rate N] [--wire encap|udp|raw] [--pmtu N] [--qp-type uc|rc]
+          [--imm] [--no-meta] [--pcap PATH] [--verbose] [--fallback-t0]
           [--selftest]
   --dest-ip      destination IPv4 (default 127.0.0.1)
-  --port         destination UDP port (default 14791; production is 4791 and
-                 needs root / CAP_NET_BIND_SERVICE)
+  --src-ip       source IPv4 for IBTA Annex A17 ICRC / bind (default auto)
+  --port         destination UDP port (default 14791; production is 4791)
   --src-port     source UDP port, 0 = ephemeral (default 0)
   --frames       frames to send (default 10)
   --size         payload bytes per frame (default 9000)
   --rkey         RETH remote key (default 0xDEADBEEF)
-  --qp           RoCEv2 queue pair number (default 1)
+  --qp           RoCEv2 destination Queue Pair number (default 1)
   --psn          initial RoCEv2 PSN, 24 bits (default 1)
-  --window-base  remote window base VA, also the first data write address
-                 (default 0x100000)
-  --frame-size   bytes per frame; 0 = use --size (default 0). Also places
-                 the end-of-frame metadata slot at VA base + frame_size
+  --window-base  remote window base VA (default 0x100000)
+  --frame-size   bytes per frame; 0 = use --size (default 0)
+  --wire         encap (for hml_host_roce), udp (real RoCEv2 UDP payload),
+                 or raw (SOCK_RAW IP_HDRINCL for rdma_rxe / ConnectX)
+  --pmtu         IBTA Path MTU split in bytes, e.g. 1024 (default 0 = off)
+  --qp-type      uc (default) or rc
+  --imm          use RDMA_WRITE_ONLY_WITH_IMM (0x2B/0x0B) on EOF
+  --no-meta      suppress 20-byte EOF meta write (use with --imm for rxe)
+  --pcap         write all emitted IBTA RoCEv2 packets to a .pcap file
   --stream-id    stream id (default 1)
   --seed         synthetic pattern seed (default 1)
   --rate         frames per second, 0 = as fast as possible (default 0)
-  --verbose      print the config and the first packet's BTH/PSN/RETH
-  --fallback-t0  if the RoCEv2 open fails, send as T0 UDP instead
-  --selftest     build one datagram in-process, print it, exit (no sockets)
+  --verbose      print config and first packet's IBTA BTH/RETH fields
+  --fallback-t0  if RoCEv2 open fails, send as T0 UDP instead
+  --selftest     build one IBTA datagram in-process, print it, exit
   --help         this text
 
 per frame:   sent frame=<i> bytes=<n> chunks=<k> hash=0x%08x crc=0x%08x
@@ -342,33 +375,29 @@ Notes worth knowing before you use it:
   The frame payload is the same deterministic synthetic pattern in both cases, so
   the two tools can be compared byte for byte.
 * **`chunks=` counts data fragments only.** Each frame costs
-  `chunks + 1` datagrams: the fragments plus the end-of-frame metadata write
-  that the transport emits when the last fragment carries `HML_FLAG_END`. There
-  is no extra zero-payload EOF fragment — that would be a second frame, not a
-  safety net. A 9000-byte frame is 7 chunks of ≤ `HML_MAX_FRAG_PAYLOAD`
+  `chunks + 1` datagrams (unless `--no-meta` is set): the fragments plus the
+  end-of-frame metadata write that the transport emits when the last fragment
+  carries `HML_FLAG_END`. A 9000-byte frame is 7 chunks of ≤ `HML_MAX_FRAG_PAYLOAD`
   (1428 B), inside the 1440 B RoCEv2 payload cap.
-* **Default port is 14791, not 4791**, for the same reason as every other tool
-  here (§7.4): 4791 is below 1024 and needs root or `CAP_NET_BIND_SERVICE`.
-  Use `--port 4791` for production, as root.
-* **`--selftest` opens no sockets at all.** It calls the pure datagram builder
-  and prints the result, so the wire format can be checked in a sandbox with no
-  NIC, no peer and no privileges:
+* **Default port is 14791, not 4791**, to avoid colliding with a kernel
+  `rdma_rxe` listener bound to UDP 4791 (§7.4). Use `--port 4791` for
+  production RoCEv2 (note: UDP 4791 is unprivileged; only `--wire raw`
+  requires root / `CAP_NET_RAW`).
+* **`--selftest` opens no sockets at all.** It calls the pure IBTA Annex A17
+  datagram builder and prints the result, so the wire format can be checked in
+  a sandbox with no NIC, no peer and no privileges:
 
   ```sh
-  ./host/roce_gen/hml_gen_roce --selftest
+  ./build/host/roce_gen/hml_gen_roce --selftest
   ```
 
   ```
   selftest len=1500 payload=1440 first16=450005dc000040004011370f7f000001
-  selftest bth0=0x2a psn=0x000001 va=0x00100000 rkey=0xdeadbeef icrc_le=0xc42bfe0b
+  selftest bth0=0x2a pkey=0xffff dqp=0x000001 psn=0x000001 va=0x00100000 rkey=0xdeadbeef icrc_le=0x542a1171
   ```
 
-  1500 = 20 B IP + 8 B UDP + 12 B BTH + 4 B AETH + 16 B RETH + 1440 B payload
-  + 4 B ICRC. `first16` is the IP/UDP/BTH prefix, byte for byte what
-  `test_roce_hdr` pins.
-* **This section supersedes the opening line of §5.3** ("There is no standalone
-  T1a emitter CLI"). §5.3 is still the right place for the loss/corruption
-  injection; §5.5 below is the two-process wire run.
+  1500 = 20 B IP + 8 B UDP + 12 B BTH + 16 B RETH + 1440 B payload + 4 B ICRC.
+  `first16` is the IPv4/UDP prefix, pinned by `test_roce_hdr`.
 
 ---
 
@@ -507,12 +536,12 @@ What this proves, op by op, against the wire spec:
   `--frame-size 9000` only sizes the `hml_dest_cfg` field, it does not pad the
   demo payload.
 
-### 5.3 T1a RoCEv2: `test_roce_e2e`
+### 5.3 T1a RoCEv2 fault injection: `test_roce_e2e`
 
-**There is no standalone T1a emitter CLI.** `hml_gen` is T0-only (§7.1), and
-`hml_host_roce` is a receiver, not a sender. The T1a path is exercised through
-the CTest end-to-end test, which drives the real emitter over a real UDP socket
-into the real demux:
+For two-process CLI streaming over T1a, use `hml_gen_roce` (§4.7, §5.5) or
+`hml_gen --xport rocev2` ([file_stream.md](file_stream.md) §6). To exercise the
+loss and corruption injection phases, run the CTest end-to-end test, which
+drives the real emitter over a real UDP socket into the real demux:
 
 ```sh
 ctest --test-dir build -R test_roce_e2e -V
@@ -637,17 +666,17 @@ host frames=3 bytes=27000 bad_len=0 bad_crc=0
 What to read out of that, rather than just "it worked":
 
 * `xport=rocev2` — the sender is on the real T1a transport, not a fallback.
-* `pkts=24` and `writes=21` — `21 = 3 × (7 data + 1 metadata)`, and
-  `psn_last=24` is the sender's own count of the same 24 datagrams. The
-  receiver's packet count and the sender's PSN range agreeing is the check that
-  no write was lost on the way.
+* `pkts=24` and `writes=21` — `pkts = 24 = 3 × (7 data + 1 metadata)` and
+  `writes = 21 = 3 × 7` data writes; `psn_last=24` is the sender's own count of
+  the same 24 datagrams. The receiver's packet count and the sender's PSN range
+  agreeing is the check that no write was lost on the way.
 * `icrc_err=0`, `psn_gaps=0`, `proto_err=0`, `meta_drops=0` — every failure
   class stays at zero, so the ICRC, the PSN sequence and the metadata record are
   all being validated, not skipped.
 * `crc=0x…` on both sides is the same value: the sender's `crc=` and the
   receiver's `crc=` are the same CRC-32/IEEE over the same 9000 payload bytes.
-* `seq=6, 13, 20` — the receiver counts the metadata write as a consumed
-  sequence slot, so a frame of 7 fragments starts 8 apart, not 7.
+* `seq=6, 13, 20` — each 9000-byte frame spans 7 fragments (`0..6`, `7..13`,
+  `14..20`), so the closing fragment's `seq` advances by 7 per frame.
 * `pkt0 … rlen=1428` — the first datagram's RETH length is one fragment, i.e.
   the fragmentation is happening on the wire and not being faked by one big
   datagram.
@@ -728,7 +757,7 @@ transports behind the caller's back.
 | `gaps` | `hml_reasm_stats` | Non-contiguous fragment index observed within a frame |
 | `crc_fail` | `hml_reasm_stats` | Header or trailing payload CRC mismatch |
 | `proto_fail` | `hml_reasm_stats` | Truncated, bad magic, bad version, over-long payload, bad `frag_idx` |
-| `eof` count, `bytes`, `last_hash` | `hml_host` summary | `hash` is CRC-32 of the frame payload, so it doubles as a content check |
+| `eof` count, `bytes`, `last_hash` | `hml_host` summary | `hash` is 32-bit FNV-1a of the frame payload, so it doubles as a content check |
 | `bad_crc`, `bad_len` | `hml_host_roce` | Per-frame CRC and length disagreement after metadata validation |
 | `psn_gaps`, `proto_err`, `icrc_err`, `meta_drops` | RoCEv2 demux | Distinct counters per failure class, so an ICRC error is never conflated with a protocol error |
 | `hml_control_bad_count()` | control plane | Malformed control datagrams dropped |
@@ -746,15 +775,13 @@ transports behind the caller's back.
 | `pkt_loss_%` | Not computed. `gaps` and `frames_dropped` are raw counters. A percentage needs an injected-loss denominator, which only the phase-B test has. |
 | CPU% | Not instrumented on any port. |
 | drop-policy hits | Counters exist; the *policy* (drop-oldest vs stop-stream) is asserted only at unit level, never under real backpressure. |
-| pcap golden artifacts | **Not produced.** The plan lists pcap samples per tier as golden artifacts; none exist in the tree. |
+| pcap golden artifacts | `hml_gen_roce --pcap <file>` emits standard IBTA Annex A17 PCAPs (verified byte-for-byte in CI); no binary `.pcap` artifact is committed in-tree. |
 
-### 6.3 How a future measurement should be added
+### 6.3 Latency measurement status
 
-Without designing it here: `ts_us` is already in the frame header and the
-metadata record, and the receiver records a completion time, so p50/p99 needs a
-histogram on the receive path keyed by frame. It should be added to
-`hml_reasm_stats` or `hml_host` and must be reported as a distribution over a
-stated sample size and MTU, not a single number.
+EOF-latency histogram instrumentation is now implemented in `src/core/hml_latency.c`
+(`hml_reasm_get_latency()`, `hml_host --latency --budget-us`, and `test_latency`).
+See [latency.md](latency.md) for the loopback-only clock-domain caveat.
 
 ---
 
@@ -762,44 +789,35 @@ stated sample size and MTU, not a single number.
 
 Things that will waste your time if you are not told.
 
-### 7.1 `hml_gen` has no RoCEv2 mode, despite `--xport`
+### 7.1 `hml_gen --xport rocev2` vs. `hml_gen_roce`
 
-`--xport NAME` reads a name from the transport registry and the default is
-`udp`, but the tool only ever calls `hml_udp_register()`. Asking for RoCEv2
-fails:
-
-```
-$ ./adapters/synthetic/hml_gen --xport rocev2
-hml_gen: unknown transport 'rocev2'
-$ echo $?
-1
-```
-
-The flag looks like it should work and does not. T1a is driven by the
-`src/transports/rocev2` emitter through `test_roce_e2e` (§5.3), or by your own
-code. A standalone T1a sender CLI is **not yet implemented**.
+`hml_gen` now registers both `udp` (T0) and `rocev2` (T1a) transports (`--xport
+udp|rocev2`), and `hml_gen_roce` (§4.7) provides the dedicated IBTA Annex A17
+RoCEv2 emitter with `--wire encap|udp|raw`, `--pmtu`, `--imm`, `--no-meta`,
+`--pcap`, and `--fallback-t0`.
 
 ### 7.2 `hml_host_roce` has no `--help`
 
 There is no `--help`/`-h` branch in its argument loop, so asking for help
 prints usage and **exits 2**, the same as a bad flag. Use the usage text in
-§4.3. (`hml_gen`, `hml_host`, `hml_ctrl_device`, `hml_ctrl_host` and
-`hml_bridge_demo` all do handle `--help` and exit 0.)
+§4.3. (`hml_gen`, `hml_gen_roce`, `hml_host`, `hml_ctrl_device`, `hml_ctrl_host`
+and `hml_bridge_demo` all handle `--help` and exit 0.)
 
-### 7.3 `hml_ctrl_device --caps` help text is stale
+### 7.3 `hml_ctrl_device --caps` default
 
-The usage text says `--caps N  HML_CAP_* bitmask (default 3)`, but the code
-actually defaults to `HML_CAP_UDP | HML_CAP_MCU` = **`0x11`**. The real run in
-§5.2 prints `caps=0x11`. Trust the code, not the help text. (Pass `--caps`
-explicitly if you care about the value.)
+`hml_ctrl_device` defaults to `HML_CAP_UDP | HML_CAP_MCU` = **`0x11`** (matching
+its current `--help` text; pass `--caps` explicitly if you want a different
+bitmask).
 
-### 7.4 Port 4791 is privileged
+### 7.4 Why loopback RoCEv2 tests default to port 14791
 
-Production RoCEv2 uses the IANA port **4791**, which is below 1024 and needs
-root or `CAP_NET_BIND_SERVICE`. Every test and tool in this tree uses the
-unprivileged mirror `HML_ROCE_TEST_PORT` = **14791** instead. If a RoCEv2 bind
-fails with `EACCES`, that is the port, not a bug — and the core is expected to
-fall back to T0 automatically.
+Production RoCEv2 uses IANA UDP port **4791** (an unprivileged registered port;
+it is **not** `< 1024`). However, when the Linux `rdma_rxe` kernel module is
+loaded, the kernel binds UDP 4791 for its RoCEv2 receive tunnel
+(`rxe_udp_encap_recv`). To avoid colliding with `rdma_rxe`, loopback demux
+tests and tools default to the separate mirror port `HML_ROCE_TEST_PORT` =
+**14791** instead. (Only raw IP socket mode `--wire raw` requires root or
+`CAP_NET_RAW`.)
 
 ### 7.5 Physical ConnectX NIC capture still deferred (`rdma_rxe` + PCAP now verified)
 
@@ -812,29 +830,23 @@ GPUDirect testing remain hardware-deferred.
 
 ---
 
-## 8. What would have to happen before claiming more
+## 8. What remains before claiming more
 
-Ranked by how much it would change the project's story.
+Ranked by how much it would change the project's story:
 
-1. **A NIC capture, or a real receiver.** T1a's two deliberate deviations from
-   the obvious layout — BTH opcode **`0x2A`** (UC transport service) where a
-   plain RDMA Write is normally **`0x0A`** (RC), and a **20-byte
-   little-endian** metadata record where the early M3 notes described a 16-byte
-   trailer — are pinned by golden vectors and round-trip through our own
-   demux, but have never met an independent implementation. Both are cheap to
-   change (constants in `src/transports/rocev2/`) and expensive to discover
-   wrong in the field.
-2. **The M1 soak and the M7 soak.** Memory flatness, no leak, and drop-counter
-   behaviour over hours, as opposed to seconds.
-3. **A fuzz run** on the frame, config, control and beacon parsers, plus
-   ASAN/UBSAN. The parsers are written to fail closed and unit tests cover each
-   rejection, but a 1M-packet run has not happened.
-4. **aarch64.** The M0 pass criterion names it explicitly.
-5. **Executed Soft-RoCE lab** (M3b) for verbs CQ/MR correctness, explicitly
-   *not* as a ConnectX performance proxy.
-6. **RoCE NIC + `nvidia-peermem`** for T2, which remains deferred.
-7. **A latency budget**, written down, then measured. Right now "p99 within
-   budget" has no budget to be within.
+1. **Physical ConnectX NIC + GPUDirect (`nvidia-peermem`) validation.** IBTA
+   Annex A17 packet format, `0x2A`/`0x2B` UC + `0x0A`/`0x0B` RC opcodes,
+   `PadCnt`, and ICRC are now verified live against Linux 6.18 `rdma_rxe`, but
+   have not yet been captured on physical ConnectX silicon or hardware RDMA
+   switch fabrics.
+2. **Multi-hour soaks (24–72 h).** Bounded soak tests (`tests/soak`) pass in
+   CTest and under ASan+UBSan, but multi-day memory flatness has not been run.
+3. **Standalone 1M+ malformed-packet fuzz record.** Six fuzz harnesses + a
+   281-case corpus + deterministic self-mutation run in CTest and ASan/UBSan CI,
+   but a standalone 1M+ coverage-guided libFuzzer run has not been archived.
+4. **Physical MCU silicon benchmarks** (ESP32 / STM32) and **`aarch64` CI**.
+5. **Dual-host latency with clock discipline** — today `HML_LATENCY_BUDGET_US`
+   (40 ms) is a loopback-only smoke threshold ([latency.md](latency.md)).
 
 M6b — making stock Holoscan apps work unmodified — is not on this list because
 it is a scope decision, not a test: see
@@ -844,13 +856,10 @@ it is a scope decision, not a test: see
 
 ## 9. Additions: the `hml_gen_roce` T1a sender pass
 
-Appended rather than folded into the sections above, so the original text of
-this guide stays as written.
+### 9.1 The three `hml_gen_roce` CLI & fallback tests
 
-### 9.1 Three new tests
-
-The suite listed in §2.1 numbers 18 tests; with this pass it is **22**
-(`ctest --test-dir build -N`). §2.1 is deliberately left as it was.
+These three tests joined the suite alongside `test_latency` and the later fuzz,
+soak, e2e, matrix, verbs, and Renode suites (67 tests total in `v0.2.0`):
 
 | Test | Kind | What it actually asserts |
 | --- | --- | --- |
@@ -880,26 +889,17 @@ else in the transport, the core or the frozen headers moved.
 ### 9.3 Ports, again, for the new tool
 
 `hml_gen_roce` defaults to **14791** for the reason in §7.4: production RoCEv2
-is **4791**, which is below 1024 and therefore needs root or
-`CAP_NET_BIND_SERVICE`. Nothing in the default path needs privileges. The
-fallback demo deliberately binds the *source* port from a plain socket without
-`SO_REUSEADDR`, because `hml_sock` sets `SO_REUSEADDR` and two `SO_REUSEADDR`
-sockets may share a UDP port — that asymmetry is what makes the forced failure
-deterministic instead of racy.
+is UDP **4791** (unprivileged, but claimed by kernel `rdma_rxe` when loaded).
+Nothing in the default `--wire encap` or `--wire udp` path needs privileges
+(only `--wire raw` needs root or `CAP_NET_RAW`). The fallback demo deliberately
+binds the *source* port from a plain socket without `SO_REUSEADDR`, because
+`hml_sock` sets `SO_REUSEADDR` and two `SO_REUSEADDR` sockets may share a UDP
+port — that asymmetry is what makes the forced failure deterministic instead of
+racy.
 
 ### 9.4 Latency
 
-The T0 receiver in §5.6 prints a `latency p50=… p99=…` line; it is
-`hml_host`'s EOF-latency histogram and is still marked `verdict=TBD` because
-there is no written budget to compare it against (§6.2, §8 item 7). The
-dedicated latency write-up belongs in `docs/latency.md`, which is not in this
-tree yet — do not quote a latency figure from this file as a project number.
-
-### 9.5 Two stale statements this pass supersedes
-
-Neither was edited in place; both are noted here.
-
-* §5.3 opens with "There is no standalone T1a emitter CLI". There is one now:
-  `hml_gen_roce` (§4.7), driven over a real socket in §5.5.
-* §2.1 numbers 18 tests and the guide table says "the 18 tests". The count is 22
-  (§9.1). `test_latency` from the M5 latency pass is the fourth of the additions.
+The T0 receiver in §5.6 prints a `latency p50=… p99=…` line; it is `hml_host`'s
+EOF-latency histogram (`verdict=TBD` unless `--budget-us` is passed). See
+[latency.md](latency.md) for the full definition, loopback measurements, and
+the 40 ms loopback smoke budget (`HML_LATENCY_BUDGET_US`).

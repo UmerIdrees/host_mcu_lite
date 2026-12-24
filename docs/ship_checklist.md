@@ -1,10 +1,10 @@
-# v0.2.0-ship checklist
+# v0.2.0 release checklist
 
-An honest, item-by-item account of what is verified in `v0.2.0-ship` and what
+An honest, item-by-item account of what is verified in `v0.2.0` and what
 is not. Every line is either **verified with evidence** or explicitly
 **BLOCKED**, with the reason. Nothing here is a goal, a plan, or a projection.
 
-Version: `0.2.0` (from `include/hml/hml_version.h`). Protocol version: `1`
+Version: `0.2.0` (from `include/hml/hml_types.h`). Protocol version: `1`
 (`HML_PROTO_VERSION`).
 
 ---
@@ -19,7 +19,7 @@ Version: `0.2.0` (from `include/hml/hml_version.h`). Protocol version: `1`
 | **Holoscan AI** | NVIDIA Holoscan Custom Operator (`HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` + `hml_dlpack_receiver.py --selftest`) |
 | **Renode E2E** | STM32F767ZI Cortex-M7 DMA -> lwIP ARP -> Wire -> Holoscan Graph | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, skips with 77 when Renode absent) |
 | **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 48/48 tests passed, zero defects) |
-| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 7,127 B full / 1,790 B sender-only Flash; not yet run on physical silicon) |
+| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 10,418 B full [3,291 B RoCEv2] / 1,790 B sender-only Flash; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |
 | **M6b** | hololink / Emulator control interop (BOOTP + ECB + DataChannel) | **NOT IMPLEMENTED** — out of scope by user decision |
 
@@ -57,8 +57,9 @@ receiver, and the sensor HAL.
 **Reproduce:**
 
 ```sh
-./build/adapters/synthetic/hml_gen --frames 3 --size 9000 &
-./build/host/hml_host/hml_host --frames 3 --size 9000
+./build/host/hml_host/hml_host --frames 3 --verbose &
+sleep 0.2
+./build/adapters/synthetic/hml_gen --frames 3 --size 9000
 ```
 
 Both processes print the same FNV-1a hash for the same byte stream. This is
@@ -118,47 +119,30 @@ with code 77 when Renode is absent) and **48/48 passed under ASan + UBSan**
 | Suite group | Count | What it covers |
 | --- | --- | --- |
 | Core & M0–M2 unit/codec/control tests | 9 | `test_crc`, `test_frame_codec`, `test_latency`, `test_loopback`, `test_reasm`, `test_stream`, `test_ctrl_codec`, `test_discovery`, `test_lifecycle` |
-| M3 RoCEv2 & M3b Soft-RoCE skip path | 7 | `test_icrc`, `test_roce_hdr`, `test_roce_e2e`, `test_roce_cli`, `test_roce_fallback`, `test_roce_cli_fallback`, `roce_lab_skip_path` |
-| M4 bridge & M5 portability/accel/verbs/examples | 11 | `test_bridge_*`, `test_accel_probe`, `test_core_no_ifdef`, `test_ports_api`, `test_verbs_rx`, `example_hello_hml`, `test_holoscan_ai_ingest`, etc. |
+| M3 RoCEv2 & M3b Soft-RoCE skip/mock paths | 8 | `test_icrc`, `test_roce_hdr`, `test_roce_e2e`, `test_roce_cli`, `test_roce_fallback`, `test_roce_cli_fallback`, `roce_lab_skip_path`, `roce_lab_mock` |
+| M4 bridge, M5 portability/accel, verbs & hello example | 8 | `test_bridge_lifecycle`, `test_bridge_periph`, `test_bridge_phase`, `test_accel_probe`, `test_core_no_ifdef`, `test_ports_api`, `test_verbs_rx`, `example_hello_hml` |
 | Fuzzing (6 targets × self-mutate + corpus + driver) | 13 | Frame, reasm, config, control, control-device, RoCE RX parsers |
 | Bounded soak tests | 4 | `test_soak_reasm`, `test_soak_reasm_long`, `test_soak_ctrl`, `test_soak_roce` |
-| E2E CPU & 6-Way Holoscan Matrix | 6 | `e2e_cpu_*`, `test_6way_matrix` (UDP/Verbs × CPU/GPU-Indirect/GPU-Direct fallback) |
-| Renode multi-vendor (selfcheck, native selftest, smoke + E2E) | 17 | 10 pass everywhere (`selfcheck` + `native_selftest`); 7 skip cleanly with code 77 when Renode is absent |
+| E2E CPU & 6-Way Matrix | 6 | `e2e_cpu_matrix`, `e2e_cpu_udp-loopback`, `e2e_cpu_roce-e2e`, `e2e_cpu_reasm-edge`, `e2e_cpu_control-beacon`, `test_6way_matrix` |
+| Renode multi-vendor (selfcheck, native selftest, smoke + E2E) | 19 | 12 pass everywhere (`selfcheck` + `native_selftest` across base + 5 vendors); 7 skip cleanly with code 77 when Renode is absent (`6 × *_smoke` + `test_renode_holoscan_e2e`) |
 
 ### Known flakes (honest disclosure)
 
-Observed on this VirtualBox guest, which shares cores with concurrent builds.
-These are **load-sensitivity**, not broken logic, but they are real and a user
-running on a loaded machine will hit them:
+Observed on a VirtualBox guest sharing cores with concurrent builds.
+These are **load-sensitivity**, not broken logic:
 
-* **`test_loopback`** — `p99 <= L_BUDGET_US` (40 ms) failed once on a cold
-  run. The tail p99 on a busy VM sits at 10–26 ms, so a burst pushes it over.
-  Mitigation: run on an idle machine; the budget is a loopback smoke threshold,
-  not a hardware SLA. See [backpressure.md](backpressure.md) §4.
-* **`test_roce_e2e`** — occasionally `eof_frames=501` (one extra frame) and a
-  phase that injected 2% loss lost 100% of its frames. Cause: the receive
-  socket buffer overflowed because nothing sizes `SO_RCVBUF` and the demux
-  drains per-poll. It is a receive-rate issue, not a protocol bug.
-* **`test_bridge_lifecycle`** — `hml_client_discover(cl, 500, ...)` returns
-  `HML_ERR_TIMEOUT` (6) intermittently, roughly 2 fails in 8 runs:
-
-  ```text
-  FAIL tests/m4/test_bridge_lifecycle.c:142: discovery beacon -> 6, expected 0
-  ```
-
-  **This is a structural race, not load.** The device's beacon period defaults
-  to `HML_CTRL_DEFAULT_BEACON_PERIOD_MS` = **1000 ms** and the device thread
-  polls every 20 ms, so the *first* beacon goes out within ~20 ms of
-  `hml_control_open`. The test's discovery step is the first thing the host
-  does, with a **500 ms** window — half the beacon period. The host therefore
-  succeeds only if its listen socket is already bound when that one initial
-  beacon fires. If the device thread wins the scheduling race, the host misses
-  it and then waits 500 ms for a beacon that is not due for another ~1000 ms.
-
-  The fix is in the test or the API ergonomics, not in this library's logic:
-  either wait longer than one beacon period, or set `beacon_period_ms` low
-  (`HML_CTRL_MIN_BEACON_PERIOD_MS` is 10 ms). Worth fixing before it is read as
-  a regression by anyone running the suite.
+* **`test_loopback`** — `p99 <= L_BUDGET_US` (40 ms) can fail under heavy CPU
+  contention. The tail p99 on a busy VM sits at 10–26 ms, so a burst pushes it
+  over. Mitigation: run on an idle machine; the budget is a loopback smoke
+  threshold, not a hardware SLA. See [backpressure.md](backpressure.md) §4.
+* **`test_roce_e2e`** — `ports/posix/hml_port_posix.c` now requests a 2 MiB
+  `SO_RCVBUF` (best-effort, clamped by kernel `rmem_max`), which mitigates the
+  earlier loopback receive overflow; on hosts where `net.core.rmem_max` is
+  capped low under heavy load, burst drops can still cause phase mismatches.
+* **`test_bridge_lifecycle`** — the earlier 500 ms vs. 1000 ms discovery race
+  was **fixed** in `tests/m4/test_bridge_lifecycle.c` (`beacon_period_ms = 50`,
+  `hml_client_discover` timeout `1500 ms`). A timeout now occurs only if the
+  host VM stalls longer than 1.5 s.
 
 None of these reproduce on a warm, idle machine consistently. If a flake shows
 up in your CI, re-run it once on a quiet machine before treating it as a
@@ -227,7 +211,7 @@ that operator expects hololink to have configured the bridge via BOOTP + ECB +
 DataChannel. The shipped host path is `hml_host`, a CPU receiver that speaks our
 own framed protocol. The plan is explicit that RoCEv2 packets alone do not unlock
 the stock operator. See [hololink_compat_notes.md](hololink_compat_notes.md) for
-the gap analysis, and [limitations.md](limitations.md) §Interop.
+the gap analysis, and [limitations.md](limitations.md) §1.
 
 ---
 
@@ -268,7 +252,7 @@ constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.
 | 9.18 | Components buildable and installable independently | **VERIFIED** | all six option combinations configure, build and install: default, `HML_NO_POSIX`, `HML_BUILD_SHARED=OFF`, `HML_BUILD_STATIC=OFF`, `HML_NO_POSIX`+static-off, `HML_INSTALL_TRANSPORTS` |
 | 9.19 | Shared objects load and export only `HML_API` | **VERIFIED** | `nm -D` on each `.so`; consumer fails to start without `LD_LIBRARY_PATH` and passes with it |
 | 9.20 | Firmware `add_subdirectory` drop-in works | **VERIFIED** | `examples/firmware_dropin/non_rtos`, static and shared, `PASS 4/4`; no socket symbol in the binary, `ldd` shows libc only |
-| 9.21 | A portless install is consumable by a bare-metal consumer | **VERIFIED** | `-DHML_NO_POSIX=ON` install: consumer supplies the 7 contract symbols, links no socket code, reports `HML_HAS_POSIX_PORT=0`, runs |
+| 9.21 | A portless install is consumable by a bare-metal consumer | **VERIFIED** | `-DHML_NO_POSIX=ON` install: consumer supplies the 6 contract symbols, links no socket code, reports `HML_HAS_POSIX_PORT=0`, runs |
 | 9.22 | Partitioning documented, and the GPU story stated honestly | **VERIFIED** | [final_partitioning.md](final_partitioning.md), [gpu_host_pipeline.md](gpu_host_pipeline.md) |
 | 9.5 | Install guide with copy-paste commands | **VERIFIED** | [install.md](install.md) |
 | 9.6 | API reference for the public surface | **VERIFIED** | [public_api.md](public_api.md) |
@@ -294,7 +278,6 @@ constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.
 4. **Latency histogram tail** — widen the 64 × 50 µs histogram or report a coarse tail so `p99` is a true percentile rather than `max` on loaded hosts.
 5. **Control-plane security hardening** — add auth, encryption, and replay protection before deploying on any untrusted network; see [control_security.md](control_security.md).
 6. **Long-duration soaks, `aarch64` CI, and 1.0 ABI freeze** — 24–72 h T0/T1a soaks, 1M+ fuzz record, `aarch64` runner, and ABI symbol freeze (9.11–9.15).
-7. **Fix `test_bridge_lifecycle` 500 ms vs 1000 ms discovery cadence race** (§4).
 
 ---
 

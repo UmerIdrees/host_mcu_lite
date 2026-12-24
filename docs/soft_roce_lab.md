@@ -50,7 +50,7 @@ To run the real lab you need:
 Debian/Ubuntu sketch:
 
 ```sh
-sudo apt-get install -y iproute2 rdma-core libibverbs-utils kmod \
+sudo apt-get install -y iproute2 rdma-core libibverbs-dev ibverbs-utils kmod \
                         linux-modules-extra-$(uname -r)
 ```
 
@@ -71,7 +71,7 @@ sudo dnf install -y iproute rdma-core libibverbs-utils kmod \
 | `host/soft_roce/check_env.sh` | read-only environment report; exit 0 = runnable, 77 = not |
 | `host/soft_roce/setup_rxe.sh` | idempotently builds the two-namespace rxe lab |
 | `host/soft_roce/teardown_rxe.sh` | removes it; safe to run twice |
-| `host/soft_roce/hml_rxe_interop.c` | real wire-interop binary (`hml_rocev2` in `hml-a` -> `libibverbs` UC QP on `rxe1` in `hml-b`, `--wire udp` and `--wire raw`) |
+| `host/soft_roce/hml_rxe_interop.c` | real wire-interop binary (`hml_rocev2` in `hml-a` -> `libibverbs` UC QP on `rxe_host` in `init_net`, `--wire udp` and `--wire raw`) |
 | `host/soft_roce/run_lab.sh` | driver: report -> setup -> verify -> dump -> live `hml_rxe_interop` -> loopback pair -> teardown |
 | `host/soft_roce/skip_selfcheck.sh` | CTest `roce_lab_skip_path`: proves every script fails closed |
 | `host/soft_roce/artifacts/` | logs, git-ignored, created on demand |
@@ -152,16 +152,14 @@ HML_ENABLE_ROCE_LAB=1 cmake -S . -B build && sudo -E ctest --test-dir build -R r
 ```
 
 `roce_lab` is **not** registered by default, so a plain `ctest` run never needs
-root, RDMA or `rdma_rxe`. Verified: a default configure lists exactly one
-`roce_lab*` test (`roce_lab_skip_path`, passing), and
+root, RDMA or `rdma_rxe`. Verified: a default configure lists two `roce_lab*`
+tests (`roce_lab_skip_path` and `roce_lab_mock`, both passing), and
 `-DHML_ENABLE_ROCE_LAB=ON` (or `HML_ENABLE_ROCE_LAB=1` in the environment)
 adds `roce_lab`, which reports `Skipped` -- never `Failed` -- on a box
 without the lab.
 
-Implementation note: the top-level `CMakeLists.txt` calls `enable_testing()`
-*after* `add_subdirectory(host/soft_roce)`, so `host/soft_roce/CMakeLists.txt`
-calls `enable_testing()` locally as well -- otherwise `add_test()` there would
-be silently a no-op. Do not remove that line.
+Note: `host/soft_roce/CMakeLists.txt` also calls `enable_testing()` locally so
+it stays self-contained even if configured standalone.
 
 Lint: the scripts are POSIX-bash clean and shellcheck-clean. Lint them with
 source following enabled, because `lab_common.sh` is sourced:
@@ -256,8 +254,9 @@ Step (e2) of `run_lab.sh` looks for already-built M3 binaries in `$HML_BUILD_DIR
 If both exist, the pair is run over loopback (`127.0.0.1`) with the receiver's
 documented defaults -- port **14791**, window_base **0x100000**, window_len
 **65536**, frame_size **9000**, rkey **0xDEADBEEF** -- and the resulting logs
-are saved to `artifacts/`. Note that 14791 is an unprivileged mirror of
-`HML_ROCE_PORT` (4791); binding 4791 needs root or `CAP_NET_BIND_SERVICE`.
+are saved to `artifacts/`. Note that 14791 is a separate mirror of
+`HML_ROCE_PORT` (4791) so loopback demux tests do not collide with the kernel
+`rdma_rxe` listener bound to UDP 4791.
 
 If the emitter CLI is not built, step (e) **skips with a message and the lab
 still passes**. In-tree, M3 loopback coverage does not depend on this lab at

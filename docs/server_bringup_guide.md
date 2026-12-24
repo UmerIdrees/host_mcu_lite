@@ -149,15 +149,15 @@ Status : PASS (100% Zero-Drop)
   ```
 * **Terminal 3 (Monitor):** Run `nvidia-smi` to observe the pipeline active under GPU processes.
 
-### 3. Integrated Renode MCU to Holoscan E2E Test
-Cross-compiles Cortex-M7 firmware, emulates the Synopsys MAC physical wire, resolves ARP, and ingests packets into Holoscan:
+### 3. Renode Cortex-M7 Wire Test + Pipeline Self-Test Harness
+Sequentially builds STM32F767ZI lwIP/MAC firmware, runs the standalone Renode Synopsys MAC/ARP wire packet check, and runs the in-process UDP and Verbs RC `holoscan_ai_pipeline --test` self-tests:
 ```bash
 ./tests/matrix/test_renode_holoscan_e2e.sh
 ```
-*Expected: 4/4 Stages PASSED.*
+*Expected: 4/4 Stages PASSED (or exit 77 skip if Renode / `arm-none-eabi-gcc` is absent).*
 
-### 4. 6-Way Holoscan Matrix Test
-Validates all transport-tier combinations (UDP/RoCEv2 RC/UC across CPU, GPU-Indirect, and GPU-Direct probe):
+### 4. 6-Way Matrix Test
+Validates 5 in-process pipeline configurations (`holoscan_ai_pipeline --test`, with automatic fallback to CPU if CUDA/`nvidia-peermem` are absent) plus 1 live loopback UDP control handshake:
 ```bash
 ./tests/matrix/test_6way_matrix.sh
 ```
@@ -167,7 +167,7 @@ Validates all transport-tier combinations (UDP/RoCEv2 RC/UC across CPU, GPU-Indi
 ```bash
 ctest --test-dir build --output-on-failure
 ```
-*Expected: 100% tests passed (headless GUI smoke tests skip cleanly with code 77).*
+*Expected: 100% tests passed across 67 entries (7 Renode smoke/E2E tests skip cleanly with code 77 when Renode is absent).*
 
 ---
 

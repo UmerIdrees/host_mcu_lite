@@ -1,6 +1,6 @@
 # Limitations and non-goals
 
-What `v0.2.0-ship` does **not** do, and why. This is the document to read before
+What `v0.2.0` does **not** do, and why. This is the document to read before
 you rely on anything in the [README](../README.md).
 
 The project is an **independent, HSB-inspired library**, not a Holoscan port and
@@ -241,7 +241,7 @@ than in the protocol.
   in-tree host tools, adapters and tests are POSIX programs and link it. A build
   that never compiles socket code at all is `firmware/hml_object`, which never
   adds that directory. A `-DHML_NO_POSIX=ON` install is genuinely portless and
-  consumable — verified with a consumer that supplies only the seven contract
+  consumable — verified with a consumer that supplies only the six contract
   symbols and links no socket code.
 * **Transports are not installed by default.** `-DHML_INSTALL_TRANSPORTS=ON`
   adds `hml_udp` and `hml_rocev2`. They are off because their registration
@@ -280,6 +280,6 @@ than in the protocol.
 * [control_security.md](control_security.md) — the trust model.
 * [backpressure.md](backpressure.md) — overflow policy and loss counters.
 * [porting.md](porting.md) — bringing it to a new target.
-* [final_partitioning.md](final_partitioning.md) — the component split and the seven-symbol port contract.
-* [gpu_host_pipeline.md](gpu_host_pipeline.md) — where the host path hands you a hash instead of the bytes.
+* [final_partitioning.md](final_partitioning.md) — the component split and the six-symbol port contract.
+* [gpu_host_pipeline.md](gpu_host_pipeline.md) — how a GPU consumer attaches, `hml_host_set_data_cb()`, and where hardware GPUDirect stops.
 * [latency.md](latency.md) — the latency definition.

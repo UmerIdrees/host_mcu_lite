@@ -5,6 +5,18 @@ renode/build/
 bin/
 lib/
 
+# Python packaging & caches
+build_py/
+dist/
+*.egg-info/
+python/host_mcu_lite/_lib/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Large demo media (hosted on GitHub Releases rather than git history)
+docs/videos/
+
 # Test artifacts and emulator droppings
 logs/
 snapshots/

@@ -176,12 +176,24 @@ ctest --test-dir build_asan --output-on-failure -E "renode"
 
 Expect 100% pass across all 48 unit, example, fuzz, soak, and matrix tests with zero leaks, zero buffer overruns, and zero undefined behavior.
 
-### 9. Python DLPack Bridge (`PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
+### 9. Python DLPack Bridge (`pip install` / `PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
 
-`examples/holoscan_operator/libhml_py_bridge.so` + [`hml_dlpack_receiver.py`](examples/holoscan_operator/hml_dlpack_receiver.py) expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) with zero Python build-time dependencies — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU tensors otherwise:
+`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) with zero Python build-time dependencies — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU tensors otherwise:
 
 ```sh
+# Install directly from source (builds libhml_py_bridge.so via CMake):
+pip install .
+hml-dlpack-selftest
+
+# Or run directly from a CMake build tree:
 python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
+```
+
+```python
+from host_mcu_lite import HmlDLPackReceiver
+
+with HmlDLPackReceiver(port=55101, tier="auto") as rx:
+    tensor = rx.poll_torch(timeout_ms=1000)  # zero-copy kDLCUDA (or kDLCPU) torch.Tensor
 ```
 
 To run end-to-end live UDP ingestion into a **free NVIDIA T4 GPU** running a PyTorch 1D-CNN anomaly detector, open [`notebooks/hml_colab_gpu_demo.ipynb`](notebooks/hml_colab_gpu_demo.ipynb) in Google Colab (or open this repo directly in GitHub Codespaces via [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json)).
@@ -340,21 +352,18 @@ run and its result recorded.
 | [docs/backpressure.md](docs/backpressure.md) | What the send and receive paths actually do when buffers fill; the latency histogram and budget |
 | [docs/control_security.md](docs/control_security.md) | The control/discovery surface, its trust assumptions, and the authentication and authorization gaps |
 | [docs/porting.md](docs/porting.md) | Bringing up a new MCU port, the frozen port contract, and what is still stubbed |
-| [docs/holoscan_mcu_lite_Plan.md](docs/holoscan_mcu_lite_Plan.md) | The approved plan, plus implementation status per milestone |
+| [docs/host_mcu_lite_Plan.md](docs/host_mcu_lite_Plan.md) | The approved plan, plus implementation status per milestone |
 | [docs/protocol_v1.md](docs/protocol_v1.md) | Normative byte-level wire spec: frame, config, control, beacon, RoCEv2, CRC, and what each parser rejects |
 | [docs/latency.md](docs/latency.md) | Latency definition, the clock-domain caveat, measurements, and the 40 ms loopback budget |
 | [docs/testing.md](docs/testing.md) | Build, the test inventory, CLI reference, worked examples, fault injection, metrics, hardware gaps |
 | [docs/capability_matrix.md](docs/capability_matrix.md) | Per-port capability rows |
 | [docs/soft_roce_lab.md](docs/soft_roce_lab.md) | M3b Soft-RoCE (`rdma_rxe`) lab procedure |
 | [docs/hololink_compat_notes.md](docs/hololink_compat_notes.md) | M6b / Path-B scoping and the decision gate for stock Holoscan interop |
+| [docs/host_mcu_lite_complete_guide.html](docs/host_mcu_lite_complete_guide.html) | Self-contained HTML architecture, wire protocol, and deployment guide |
+| [CHANGELOG.md](CHANGELOG.md) | Release notes for `v0.2.0` |
+| [SECURITY.md](SECURITY.md) | Trust model and vulnerability reporting policy |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Engineering invariants, CI commands, and PR checklist |
 | [refs/prior_art.md](refs/prior_art.md) | What was taken from each prior-art project, what was deliberately not, and why |
-
-Two of the pre-existing documents are known stale and are owned by another
-track: `docs/testing.md` still says "18 tests" and `docs/capability_matrix.md`
-still says latency is "not yet instrumented". Both statements are superseded —
-the suite has 67 CTest entries (48 under ASan/UBSan excluding Renode) and
-latency *is* instrumented. Use [docs/ship_checklist.md](docs/ship_checklist.md)
-and this README as the authority until they are refreshed.
 
 ---
 
@@ -415,6 +424,21 @@ reuses the same framing but has no room for flags, so the frame is closed by one
   can reach UDP 55102 can reprogram the destination and poke registers. Only
   deploy it on a link you fully trust. Details and the full threat surface:
   [docs/control_security.md](docs/control_security.md).
+
+---
+
+## Commercial Support, Custom Porting & Enterprise Add-Ons
+
+The core C11 library, IBTA Annex A17 RoCEv2 packetizer, and Python DLPack bridge in this repository are **MIT-licensed and free to use**.
+
+For teams deploying microcontroller sensors into production PyTorch, Jetson, or NVIDIA Holoscan pipelines without investing in $3,000+ FPGA sensor bridges, commercial services and enterprise add-ons are available:
+
+- **Fixed-Scope MCU-to-GPU Bring-Up:** Custom porting and zero-copy ETH/Wi-Fi DMA drivers for STM32H7/F7, ESP32-S3, NXP i.MX RT1180/1170, TI AM243x, or Zephyr RTOS.
+- **Production Security Pack:** Authenticated and encrypted control/data planes (DTLS / ChaCha20-Poly1305 / replay protection) for untrusted networks.
+- **Stock Holoscan `hololink` Interop & GPUDirect Tuning:** Custom `DataChannel`/BOOTP/ECB bridges, ConnectX + `nvidia-peermem` tuning, and multi-MCU PTP-synchronized ingestion.
+- **Commercial Support SLA & ABI-Frozen Builds:** Dedicated engineering support, compliance/MISRA-C hardening, and long-term ABI maintenance.
+
+To inquire, open a [Commercial Inquiry issue](https://github.com/UmerIdrees/host_mcu_lite/issues/new?template=commercial_inquiry.md) or sponsor the project via [GitHub Sponsors](https://github.com/sponsors/UmerIdrees).
 
 ---
 

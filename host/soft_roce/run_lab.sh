@@ -64,6 +64,9 @@ on_exit() {
       HML_RXE_SKIP='' "$SCRIPT_DIR/teardown_rxe.sh" || true
     fi
   fi
+  if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && [ -d "$ARTIFACTS" ]; then
+    chown -R "${SUDO_UID}:${SUDO_GID}" "$ARTIFACTS" 2>/dev/null || true
+  fi
   exit "$_rc"
 }
 trap on_exit EXIT
@@ -181,8 +184,111 @@ else
   lab_info "ibstat not installed: skipped the per-device state dump (optional)"
 fi
 
-# ---- (e) M3 socket-RoCE sanity pair over loopback ----------------------
-lab_step "(e) M3 socket-RoCE (T1a) loopback sanity pair, if the binaries exist"
+# ---- (e) Real hml_rocev2 -> Linux kernel rdma_rxe wire-interop test -----
+lab_step "(e) Real IBTA Annex A17 RoCEv2 wire interop: hml_rocev2 -> kernel rdma_rxe (init_net)"
+_interop_bin=""
+for _d in "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build" \
+          /tmp/opencode/build /tmp/opencode/build-release /tmp/opencode/build-d; do
+  for _c in "$_d/host/soft_roce/hml_rxe_interop" "$_d/hml_rxe_interop"; do
+    if [ -x "$_c" ]; then _interop_bin=$_c; break; fi
+  done
+  [ -n "$_interop_bin" ] && break
+done
+
+if lab_is_mock; then
+  lab_ok "real rdma_rxe wire interop skipped in --mock mode (simulated)"
+elif [ -z "$_interop_bin" ]; then
+  lab_warn "hml_rxe_interop binary not built; build the project first to run live kernel rxe interop."
+else
+  # Note: Linux rdma_rxe binds its UDP/4791 RoCEv2 receive tunnel socket
+  # (rxe_udp_encap_recv) in init_net (root namespace). Bridge netns hml-a
+  # (10.200.1.1, sender) to init_net (10.200.1.2, rxe_host receiver) over a
+  # dedicated veth link so real kernel rxe receives the wire packets.
+  _RXE_HOST_DEV="rxe_host"
+  _RXE_VETH_RX="veth-hml-rx"
+  _RXE_VETH_TX="veth-hml-tx"
+  _RXE_TX_IP="10.200.1.1"
+  _RXE_RX_IP="10.200.1.2"
+
+  rdma link del "$_RXE_HOST_DEV" >/dev/null 2>&1 || true
+  ip link del "$_RXE_VETH_RX" >/dev/null 2>&1 || true
+  ip link add "$_RXE_VETH_RX" type veth peer name "$_RXE_VETH_TX"
+  ip link set "$_RXE_VETH_TX" netns "$HML_NS_A"
+  ip -n "$HML_NS_A" link set "$_RXE_VETH_TX" name eth1
+  ip addr add "$_RXE_RX_IP/24" dev "$_RXE_VETH_RX"
+  ip link set "$_RXE_VETH_RX" mtu "$HML_MTU" up
+  ip -n "$HML_NS_A" addr add "$_RXE_TX_IP/24" dev eth1
+  ip -n "$HML_NS_A" link set eth1 mtu "$HML_MTU" up
+  rdma link add "$_RXE_HOST_DEV" type rxe netdev "$_RXE_VETH_RX"
+
+  # Prime ARP and allow ib_cache to populate IPv4 RoCEv2 GID on rxe_host.
+  ip netns exec "$HML_NS_A" ping -c 2 -W 2 "$_RXE_RX_IP" >/dev/null 2>&1 || true
+  lab_ok "veth wire ready: $HML_NS_A ($_RXE_TX_IP) <-> init_net ($_RXE_RX_IP / $_RXE_HOST_DEV)"
+
+  for _wire in udp raw; do
+    _rfile="$ARTIFACTS/rxe-ready-$_wire-$STAMP.env"
+    _rxlog="$ARTIFACTS/rxe-interop-rx-$_wire-$STAMP.txt"
+    _txlog="$ARTIFACTS/rxe-interop-tx-$_wire-$STAMP.txt"
+    rm -f "$_rfile"
+
+    "$_interop_bin" \
+      --role rx --dev "$_RXE_HOST_DEV" --src-ip "$_RXE_TX_IP" \
+      --psn 0x1000 --frames 3 --size 2501 --timeout-ms 10000 \
+      --ready-file "$_rfile" >"$_rxlog" 2>&1 &
+    _rx_pid=$!
+
+    _waited=0
+    while [ ! -f "$_rfile" ] && kill -0 "$_rx_pid" 2>/dev/null && [ "$_waited" -lt 50 ]; do
+      sleep 0.1
+      _waited=$((_waited + 1))
+    done
+
+    if [ ! -f "$_rfile" ]; then
+      set +e
+      wait "$_rx_pid"
+      _rx_rc=$?
+      set -e
+      if [ "$_rx_rc" = "$HML_LAB_SKIP_RC" ]; then
+        lab_warn "hml_rxe_interop ($_wire) skipped (exit 77): see $(basename "$_rxlog")"
+        sed 's/^/      /' "$_rxlog" || true
+        break
+      fi
+      sed 's/^/      /' "$_rxlog" >&2 || true
+      rdma link del "$_RXE_HOST_DEV" >/dev/null 2>&1 || true
+      ip link del "$_RXE_VETH_RX" >/dev/null 2>&1 || true
+      lab_die "hml_rxe_interop rx ($_wire) failed before ready (exit $_rx_rc)"
+    fi
+
+    # shellcheck disable=SC1090
+    . "$_rfile"
+    set +e
+    ip netns exec "$HML_NS_A" "$_interop_bin" \
+      --role tx --dst-ip "$_RXE_RX_IP" --src-ip "$_RXE_TX_IP" \
+      --qp "$RXE_QP" --rkey "$RXE_RKEY" --va "$RXE_VA" \
+      --psn 0x1000 --frames 3 --size 2501 --pmtu 1024 \
+      --wire "$_wire" >"$_txlog" 2>&1
+    _tx_rc=$?
+    wait "$_rx_pid"
+    _rx_rc=$?
+    set -e
+
+    if [ "$_tx_rc" != "0" ] || [ "$_rx_rc" != "0" ]; then
+      sed 's/^/      /' "$_txlog" >&2 || true
+      sed 's/^/      /' "$_rxlog" >&2 || true
+      rdma link del "$_RXE_HOST_DEV" >/dev/null 2>&1 || true
+      ip link del "$_RXE_VETH_RX" >/dev/null 2>&1 || true
+      lab_die "REAL rdma_rxe wire interop FAILED for --wire $_wire (tx=$_tx_rc rx=$_rx_rc)"
+    fi
+    lab_ok "REAL rdma_rxe kernel wire interop PASSED (--wire $_wire: 3 x 2501 B, PMTU=1024, PadCnt=3, 0x2B ImmDt)"
+    grep -E 'RXE_TX_|RXE_FRAME|RXE_INTEROP_PASS' "$_txlog" "$_rxlog" | sed 's/^/      /' || true
+  done
+
+  rdma link del "$_RXE_HOST_DEV" >/dev/null 2>&1 || true
+  ip link del "$_RXE_VETH_RX" >/dev/null 2>&1 || true
+fi
+
+# ---- (e2) M3 socket-RoCE sanity pair over loopback ---------------------
+lab_step "(e2) M3 socket-RoCE (T1a) loopback sanity pair, if the binaries exist"
 _rx_bin=""
 _tx_bin=""
 for _d in "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build" \
@@ -193,7 +299,7 @@ for _d in "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build" \
     done
   fi
   if [ -z "$_tx_bin" ]; then
-    for _c in "$_d/host/roce_demux/hml_gen_roce" "$_d/hml_gen_roce"; do
+    for _c in "$_d/host/roce_gen/hml_gen_roce" "$_d/host/roce_demux/hml_gen_roce" "$_d/hml_gen_roce"; do
       if [ -x "$_c" ]; then _tx_bin=$_c; break; fi
     done
   fi
@@ -221,17 +327,20 @@ else
   if [ -z "$_rx_bin" ]; then
     lab_info "SKIPPED: hml_gen_roce exists but hml_host_roce does not; cannot run the pair."
   else
-    "$_rx_bin" --port 14791 --window-base 0x100000 --window-len 65536 \
+    timeout 15 "$_rx_bin" --port 14791 --window-base 0x100000 --window-len 65536 \
                --frame-size 9000 --rkey 0xDEADBEEF --frames 1 --verbose \
                >"$_rxlog" 2>&1 &
     _rx_pid=$!
     sleep 1
     if kill -0 "$_rx_pid" 2>/dev/null; then
       set +e
-      timeout 20 "$_tx_bin" --port 14791 --dest 127.0.0.1 --frames 1 \
+      timeout 15 "$_tx_bin" --port 14791 --dest-ip 127.0.0.1 --frames 1 \
             >"$_txlog" 2>&1
       _tx_rc=$?
       set -e
+      if [ "$_tx_rc" != "0" ]; then
+        kill "$_rx_pid" 2>/dev/null || true
+      fi
       wait "$_rx_pid" 2>/dev/null || true
       if [ "$_tx_rc" = "124" ]; then
         lab_warn "the M3 emitter timed out after 20s; see $(basename "$_txlog")"

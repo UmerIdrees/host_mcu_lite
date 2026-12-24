@@ -1,26 +1,29 @@
-# M3b -- optional Soft-RoCE (rdma_rxe) verbs lab.
+# M3b -- optional Soft-RoCE (rdma_rxe) verbs lab & live wire-interop verifier.
 #
-# SCRIPTS AND DOCUMENTATION ONLY. This directory builds no C target and links
-# no libibverbs: the lab is shell scripts under host/soft_roce/ plus the note
-# in docs/soft_roce_lab.md. The library itself must keep building and testing
-# green on a machine with no RDMA hardware, no root and no rdma_rxe module,
-# so nothing here is part of a default build.
-#
-# Tests registered here:
-#
-#   roce_lab_skip_path  always registered, always expected to PASS. It runs
-#                       skip_selfcheck.sh, which invokes every lab script with
-#                       HML_RXE_SKIP=1 and requires exit 77 (CTest "skipped").
-#                       This works everywhere: no root, no RDMA, no network.
-#
-#   roce_lab            registered ONLY when the user opts in, because it
-#                       creates network namespaces and RDMA devices:
-#                         cmake -S . -B build -DHML_ENABLE_ROCE_LAB=ON
-#                       or  HML_ENABLE_ROCE_LAB=1 cmake -S . -B build
-#                       It exits 77 (SKIP_RETURN_CODE) when the environment
-#                       cannot run the lab, so it can never fail CI by
-#                       accident. Set HML_LAB_KEEP=1 to inspect the lab after
-#                       the run; it is torn down via an EXIT trap otherwise.
+# Builds hml_rxe_interop (uses hml_verbs_rx + hml_rocev2; compiles cleanly with
+# or without libibverbs-dev and fails closed with exit 77 if native libibverbs
+# or an rdma_rxe device is unavailable at runtime). The library itself keeps
+# building and testing green on machines with no RDMA hardware and no root.
+
+add_executable(hml_rxe_interop
+  hml_rxe_interop.c
+  ${CMAKE_SOURCE_DIR}/host/roce_gen/hml_roce_wire_posix.c
+)
+target_include_directories(hml_rxe_interop PRIVATE
+  ${CMAKE_SOURCE_DIR}/include
+  ${CMAKE_SOURCE_DIR}/src/transports/rocev2
+  ${CMAKE_SOURCE_DIR}/host/roce_gen
+  ${CMAKE_SOURCE_DIR}/adapters/synthetic
+  ${CMAKE_SOURCE_DIR}/host/verbs_rx
+)
+target_link_libraries(hml_rxe_interop PRIVATE
+  hml_verbs_rx
+  hml_rocev2
+  hml_synth
+  hml_core
+  hml_protocol
+  hml_port_posix
+)
 
 if(NOT HML_BUILD_TESTS)
   return()

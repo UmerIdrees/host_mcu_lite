@@ -121,7 +121,7 @@ lab_ok "$HML_RXE_A bound to $HML_ETH_A in $HML_NS_A, $HML_RXE_B bound to $HML_ET
 
 # ---- connectivity sanity -------------------------------------------------
 lab_step "Verifying IP connectivity across the pair"
-if ping -c 2 -W 2 -I "$HML_ETH_A" "$HML_IP_B" >/dev/null 2>&1; then
+if ip netns exec "$HML_NS_A" ping -c 2 -W 2 "$HML_IP_B" >/dev/null 2>&1; then
   lab_ok "ping $HML_IP_A -> $HML_IP_B succeeded"
 else
   lab_warn "ping $HML_IP_A -> $HML_IP_B failed (no iputils-ping, or netfilter dropped it); the RoCE data path may still work"

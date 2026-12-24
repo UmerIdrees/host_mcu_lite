@@ -128,8 +128,8 @@ ensure_rxe_module() {
     lab_ok "rdma_rxe present (mock/dry-run mode)"
     return 0
   fi
-  if module_present rdma_rxe; then
-    lab_ok "rdma_rxe present"
+  if [ -d /sys/module/rdma_rxe ]; then
+    lab_ok "rdma_rxe already loaded"
     return 0
   fi
   if ! command -v modprobe >/dev/null 2>&1; then

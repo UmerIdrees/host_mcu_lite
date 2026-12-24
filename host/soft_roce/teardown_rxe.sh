@@ -104,13 +104,13 @@ lab_ok_q "netns $HML_NS_A / $HML_NS_B removed"
 
 # ---- 4. anything that leaked into the root namespace --------------------
 if command -v rdma >/dev/null 2>&1; then
-  for _dev in "$HML_RXE_A" "$HML_RXE_B"; do
+  for _dev in "$HML_RXE_A" "$HML_RXE_B" rxe_host; do
     if rxe_exists "$_dev"; then
       rdma link del "$_dev" >/dev/null 2>&1 || true
     fi
   done
 fi
-for _dev in "$HML_VETH_A" "$HML_VETH_B"; do
+for _dev in "$HML_VETH_A" "$HML_VETH_B" veth-hml-rx veth-hml-tx; do
   if link_exists "$_dev"; then
     ip link del "$_dev" >/dev/null 2>&1 || true
   fi

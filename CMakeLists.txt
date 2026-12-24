@@ -80,8 +80,8 @@ foreach(_d
     adapters/filestream
     host/hml_host
     host/roce_demux
-    host/soft_roce
     host/verbs_rx
+    host/soft_roce
     ports/freertos_lwip
     ports/esp_idf
     renode

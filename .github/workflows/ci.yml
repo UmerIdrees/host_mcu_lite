@@ -29,6 +29,52 @@ jobs:
       - name: Verify Python DLPack UDP bridge (real UDP loopback)
         run: python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
 
+      - name: Verify IBTA Annex A17 RoCEv2 PCAP wire format (PMTU=1024, PadCnt=3, 0x2B ImmDt)
+        run: |
+          ./build/host/roce_gen/hml_gen_roce --dest-ip 127.0.0.1 --port 14795 \
+            --qp 0x001234 --psn 0x001000 --frames 2 --size 2501 --pmtu 1024 \
+            --imm --no-meta --pcap /tmp/ci_roce.pcap
+          python3 - <<'PY'
+          import struct, zlib
+          with open('/tmp/ci_roce.pcap', 'rb') as f:
+              magic, _, _, _, _, _, link = struct.unpack('<IHHiIII', f.read(24))
+              assert magic == 0xa1b2c3d4 and link == 1
+              pkts = imm_cnt = pad_cnt = 0
+              while True:
+                  rh = f.read(16)
+                  if not rh:
+                      break
+                  _, _, incl, _ = struct.unpack('<IIII', rh)
+                  ip = bytearray(f.read(incl)[14:])
+                  ihl = (ip[0] & 0x0F) * 4
+                  bth = ip[ihl+8:ihl+20]
+                  op, pad = bth[0], (bth[1] >> 4) & 3
+                  pkey = struct.unpack('!H', bth[2:4])[0]
+                  dqp = (bth[5] << 16) | (bth[6] << 8) | bth[7]
+                  va, rkey, dmalen = struct.unpack('!QII', ip[ihl+20:ihl+36])
+                  has_imm = op in (0x2B, 0x0B)
+                  if has_imm:
+                      imm_cnt += 1
+                  pay_off = ihl + (40 if has_imm else 36)
+                  wire_pay = len(ip) - pay_off - 4
+                  assert pkey == 0xFFFF and dqp == 0x001234
+                  assert wire_pay % 4 == 0 and wire_pay - pad == dmalen and dmalen <= 1024
+                  if pad:
+                      pad_cnt += 1
+                  masked = bytearray(b'\xff' * 8) + bytearray(ip[:-4])
+                  masked[8+1] = 0xFF; masked[8+8] = 0xFF
+                  masked[8+10] = 0xFF; masked[8+11] = 0xFF
+                  masked[8+ihl+6] = 0xFF; masked[8+ihl+7] = 0xFF
+                  masked[8+ihl+8+4] = 0xFF
+                  calc = zlib.crc32(bytes(masked)) & 0xFFFFFFFF
+                  wire = struct.unpack('<I', ip[-4:])[0]
+                  assert calc == wire, f'pkt {pkts} ICRC mismatch: {calc:#x} != {wire:#x}'
+                  pkts += 1
+              assert pkts == 8 and imm_cnt == 2 and pad_cnt == 2
+              print(f'CI PASS: {pkts} IBTA Annex A17 RoCEv2 packets verified (imm={imm_cnt}, padded={pad_cnt})')
+          PY
+          rm -f /tmp/ci_roce.pcap
+
       - name: Verify CMake install & bare-metal firmware drop-in
         run: |
           cmake --install build --prefix /tmp/hml_install
@@ -41,6 +87,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install native verbs headers for ASan/UBSan coverage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libibverbs-dev
 
       - name: Build with AddressSanitizer + UndefinedBehaviorSanitizer
         run: |

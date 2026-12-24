@@ -1,4 +1,4 @@
-# holoscan_mcu_lite.resc -- Renode platform + firmware load for the MCU smoke
+# host_mcu_lite.resc -- Renode platform + firmware load for the MCU smoke
 # test.
 #
 # WHAT THIS IS
@@ -40,8 +40,8 @@
 #   that was not observed. If you have Renode and the platform does not load,
 #   fix it here and say so in docs/renode.md -- do not paper over it.
 
-:name: holoscan_mcu_lite
-:description: holoscan_mcu_lite MCU smoke platform (Cortex-M4, USART, 2 MiB flash, 512 KiB SRAM, 4 MiB SDRAM window). Emulator only; not silicon.
+:name: host_mcu_lite
+:description: host_mcu_lite MCU smoke platform (Cortex-M4, USART, 2 MiB flash, 512 KiB SRAM, 4 MiB SDRAM window). Emulator only; not silicon.
 
 $elf?=hml_mcu_demo.elf
 

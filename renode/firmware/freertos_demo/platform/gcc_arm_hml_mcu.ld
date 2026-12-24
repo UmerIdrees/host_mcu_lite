@@ -1,7 +1,7 @@
 /*
  * gcc_arm_hml_mcu.ld -- minimal linker script for the Cortex-M smoke demo.
  *
- * It matches the platform description in renode/holoscan_mcu_lite.resc:
+ * It matches the platform description in renode/host_mcu_lite.resc:
  *
  *   FLASH  0x08000000  2 MiB   code, rodata, the .data initialiser image
  *   SRAM   0x20000000  512 KiB stack, .data, .bss

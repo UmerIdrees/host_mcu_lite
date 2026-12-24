@@ -1,5 +1,5 @@
 # riscv.resc -- Renode platform + firmware load for the GD32VF103-style RV32IMAC
-# vendor platform in the holoscan_mcu_lite multi-vendor harness.
+# vendor platform in the host_mcu_lite multi-vendor harness.
 #
 # WHAT THIS IS
 #   128 KiB of flash at address 0, 32 KiB of SRAM at 0x20000000, one console
@@ -54,7 +54,7 @@
 # WHY THE HEAP IS IN SRAM AND SMALLER THAN EVERY OTHER ROW
 #   hml_reasm_open(&r, 0) uses the library default frame size of 1 MiB and
 #   mallocs TWO buffers, i.e. 2 MiB of heap, which is why the BASE platform
-#   (renode/holoscan_mcu_lite.resc) needs its 4 MiB SDRAM window. This board is
+#   (renode/host_mcu_lite.resc) needs its 4 MiB SDRAM window. This board is
 #   built with --frame-bytes 4096: 18 KiB of heap inside 32 KiB of SRAM, after a
 #   4 KiB stack. Same code paths, same checks, smaller frame cap.
 #

@@ -24,9 +24,8 @@
  *   what would notice.
  *
  * WHERE THE AUTHORITY IS
- *   Renode 1.17.0, portable install at
- *   /home/vboxuser/hml_toolchain_cache/renode_1.17.0-portable
- *   Verified against Infrastructure.dll with ikdasm. The model picks the
+ *   Renode 1.17.0 portable build, verified against Infrastructure.dll with
+ *   ikdasm. The model picks the
  *   "STM32F" descriptor variant because the platform does not set `version:`, and
  *   the model's default for this peripheral is the STM32F layout. That is why
  *   the bit positions below are the STM32F ones and not the BeagleV ones.

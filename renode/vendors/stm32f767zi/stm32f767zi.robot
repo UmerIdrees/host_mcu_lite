@@ -4,7 +4,7 @@
 # WHAT THIS TEST PROVES, PRECISELY
 #   IF IT EVER PASSES: the stm32f767zi demo image booted on an emulated
 #   Cortex-M7 with the memory map in stm32f767zi.resc, brought up the FPU, left
-#   the caches off on purpose, ran the shipping holoscan_mcu_lite codec, CRC and
+#   the caches off on purpose, ran the shipping host_mcu_lite codec, CRC and
 #   reassembly code, and printed a DONE line with result=PASS. That is the
 #   entire claim.
 #
@@ -119,7 +119,7 @@ Emulated STM32F767ZI Cortex-M7 Runs The hml Codec And Reassembly Checks
     # carries. If a future change makes this image transmit, that assertion is
     # what fails first, and it should fail until the network example's own robot
     # test takes over.
-    Wait For Line On Uart    .*HML-MCU-DEMO.*holoscan_mcu_lite.*    timeout=120    treatAsRegex=true
+    Wait For Line On Uart    .*HML-MCU-DEMO.*host_mcu_lite.*    timeout=120    treatAsRegex=true
     Wait For Line On Uart    .*not a FreeRTOS port.*    timeout=120    treatAsRegex=true
     Wait For Line On Uart    .*no datagram leaves this image.*    timeout=120    treatAsRegex=true
     # The boot banner is complete: the task is alive and past its own preamble.

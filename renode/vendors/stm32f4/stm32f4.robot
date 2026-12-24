@@ -3,7 +3,7 @@
 #
 # WHAT THIS TEST PROVES, PRECISELY
 #   IF IT EVER PASSES: the stm32f4 demo image booted on an emulated Cortex-M4
-#   with the memory map in stm32f4.resc, ran the shipping holoscan_mcu_lite
+#   with the memory map in stm32f4.resc, ran the shipping host_mcu_lite
 #   codec, CRC and reassembly code, and printed a DONE line with result=PASS.
 #   That would be the entire claim.
 #
@@ -81,7 +81,7 @@ Emulated STM32F407-Style Cortex-M Runs The hml Codec And Reassembly Checks
     # The shared banner and the non-claims. Asserting these means a run that
     # stopped early, or an image that is not the one this repository builds,
     # cannot pass.
-    Wait For Line On Uart    .*HML-MCU-DEMO.*holoscan_mcu_lite.*    timeout=30    treatAsRegex=true
+    Wait For Line On Uart    .*HML-MCU-DEMO.*host_mcu_lite.*    timeout=30    treatAsRegex=true
     Wait For Line On Uart    .*not a FreeRTOS port.*    timeout=30    treatAsRegex=true
     Wait For Line On Uart    .*no datagram leaves this image.*    timeout=30    treatAsRegex=true
     # The boot banner is complete: the task is alive and past its own preamble.

@@ -1,6 +1,6 @@
 /*
  * board_config.h -- stm32f4 (STM32F407-style) board constants for the
- * holoscan_mcu_lite Renode multi-vendor harness.
+ * host_mcu_lite Renode multi-vendor harness.
  *
  * WHAT THIS HEADER IS
  *   The single per-vendor C view of the memory map and the console UART. The
@@ -13,7 +13,7 @@
  *   STM32F407VG-style: 1 MiB of flash at 0x08000000, 128 KiB of SRAM at
  *   0x20000000, USART2 at 0x40004400 with NVIC line 37 (USART2_IRQn in
  *   RM0090). Note that this is NOT the base platform in
- *   renode/holoscan_mcu_lite.resc, which models 2 MiB of flash, 512 KiB of SRAM
+ *   renode/host_mcu_lite.resc, which models 2 MiB of flash, 512 KiB of SRAM
  *   and a 4 MiB SDRAM window; this row is the smaller, no-SDRAM part.
  *
  * STATUS -- READ BEFORE QUOTING ANY OF IT

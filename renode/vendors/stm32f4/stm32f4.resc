@@ -1,5 +1,5 @@
 # stm32f4.resc -- Renode platform + firmware load for the STM32F407-style
-# Cortex-M4 vendor platform in the holoscan_mcu_lite multi-vendor harness.
+# Cortex-M4 vendor platform in the host_mcu_lite multi-vendor harness.
 #
 # WHAT THIS IS
 #   The smallest of the five vendor machines: 1 MiB of flash, 128 KiB of SRAM,
@@ -20,7 +20,7 @@
 # WHY THE HEAP IS IN SRAM AND SMALL
 #   hml_reasm_open(&r, 0) uses the library default frame size of 1 MiB and
 #   mallocs TWO buffers, i.e. 2 MiB of heap, which is why the BASE platform
-#   (renode/holoscan_mcu_lite.resc) needs its 4 MiB SDRAM window. This part has
+#   (renode/host_mcu_lite.resc) needs its 4 MiB SDRAM window. This part has
 #   no SDRAM, so this board is built with --frame-bytes 32768: 74 KiB of heap
 #   inside the 128 KiB of SRAM, after an 8 KiB stack. Same code paths, same
 #   checks, smaller frame cap. See docs/renode_multi_vendor.md section 4.

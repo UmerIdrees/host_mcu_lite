@@ -2,7 +2,7 @@
  * hml_mcu_demo.h -- the portable body of the Renode MCU smoke demo.
  *
  * WHAT THIS FILE IS
- *   Real holoscan_mcu_lite library code, driven from a bare-metal image. It
+ *   Real host_mcu_lite library code, driven from a bare-metal image. It
  *   calls the shipping library entry points (hml_crc16, hml_crc32_ieee,
  *   hml_beacon_fill/parse, hml_ctrl_fill/parse, hml_proto_frame_fill/parse,
  *   hml_proto_cfg_fill/parse, hml_reasm_*) and prints one line per check to a

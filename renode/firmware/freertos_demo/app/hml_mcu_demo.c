@@ -1,7 +1,7 @@
 /*
  * hml_mcu_demo.c -- the check body of the Renode MCU smoke demo.
  *
- * Every check below calls the shipping holoscan_mcu_lite library. Nothing here
+ * Every check below calls the shipping host_mcu_lite library. Nothing here
  * re-implements, stubs or short-circuits a library code path: if a codec, a
  * CRC or the reassembler is wrong, the matching check fails and the image
  * prints HML-MCU-DEMO-FAIL, which makes the Renode robot test fail. That is
@@ -680,7 +680,7 @@ int hml_mcu_demo_run(const hml_mcu_demo_cfg *cfg, const hml_mcu_demo_io *io,
   g_ctx.res = res;
 
   l = ln(buf, sizeof(buf));
-  l = put_str(l, "banner holoscan_mcu_lite version=");
+  l = put_str(l, "banner host_mcu_lite version=");
   l = put_str(l, HML_VERSION_STRING);
   l = put_str(l, " image=hml_mcu_demo.elf rtos=cooperative-stub");
   emit_line("HML-MCU-DEMO", l);

@@ -84,8 +84,8 @@ else
 fi
 
 # ---- 3. the files the harness needs are present ------------------------------
-for f in "$RENO_DIR/holoscan_mcu_lite.resc" \
-         "$RENO_DIR/holoscan_mcu_lite.robot" \
+for f in "$RENO_DIR/host_mcu_lite.resc" \
+         "$RENO_DIR/host_mcu_lite.robot" \
          "$FW_DIR/README.md" \
          "$FW_DIR/app/hml_mcu_demo.c" \
          "$FW_DIR/app/hml_mcu_demo.h" \
@@ -108,7 +108,7 @@ done
 # of leaving it waiting for a line nobody prints.
 markers="HML-MCU-DEMO-READY HML-MCU-DEMO-PHASE HML-MCU-DEMO-TASK HML-MCU-DEMO-DONE HML-MCU-DEMO-FAIL HML-MCU-DEMO-NOTE HML-MCU-DEMO-WARN"
 for m in $markers; do
-  if grep -q "$m" "$FW_DIR/app/hml_mcu_demo.h" && grep -q "$m" "$RENO_DIR/holoscan_mcu_lite.robot"; then
+  if grep -q "$m" "$FW_DIR/app/hml_mcu_demo.h" && grep -q "$m" "$RENO_DIR/host_mcu_lite.robot"; then
     ok "marker $m is defined in the firmware and named in the robot test"
   elif ! grep -q "$m" "$FW_DIR/app/hml_mcu_demo.h"; then
     bad "marker $m is named in the robot test but not defined in app/hml_mcu_demo.h"
@@ -174,7 +174,7 @@ fi
 # loads into a region the emulated machine does not have and the failure looks
 # like a wild jump rather than a mismatched map.
 LD_SCRIPT="$FW_DIR/platform/gcc_arm_hml_mcu.ld"
-RESC="$RENO_DIR/holoscan_mcu_lite.resc"
+RESC="$RENO_DIR/host_mcu_lite.resc"
 STARTUP="$FW_DIR/platform/startup_stub_rtos.c"
 for region in 0x08000000:flash 0x20000000:sram 0x60000000:sdram_heap; do
   addr=${region%%:*}

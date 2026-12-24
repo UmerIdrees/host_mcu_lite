@@ -1,6 +1,6 @@
 /*
  * board_config.h -- stm32f767zi (STM32F767ZI Nucleo) board constants for the
- * holoscan_mcu_lite Renode network dataplane example.
+ * host_mcu_lite Renode network dataplane example.
  *
  * WHAT THIS HEADER IS
  *   The single per-vendor C view of the memory map and the console UART. The

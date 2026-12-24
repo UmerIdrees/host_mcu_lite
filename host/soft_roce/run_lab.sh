@@ -187,8 +187,8 @@ fi
 # ---- (e) Real hml_rocev2 -> Linux kernel rdma_rxe wire-interop test -----
 lab_step "(e) Real IBTA Annex A17 RoCEv2 wire interop: hml_rocev2 -> kernel rdma_rxe (init_net)"
 _interop_bin=""
-for _d in "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build" \
-          /tmp/opencode/build /tmp/opencode/build-release /tmp/opencode/build-d; do
+for _d in "${HML_BUILD_DIR:-}" "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build"; do
+  [ -n "$_d" ] || continue
   for _c in "$_d/host/soft_roce/hml_rxe_interop" "$_d/hml_rxe_interop"; do
     if [ -x "$_c" ]; then _interop_bin=$_c; break; fi
   done
@@ -291,8 +291,8 @@ fi
 lab_step "(e2) M3 socket-RoCE (T1a) loopback sanity pair, if the binaries exist"
 _rx_bin=""
 _tx_bin=""
-for _d in "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build" \
-          /tmp/opencode/build /tmp/opencode/build-release /tmp/opencode/build-d; do
+for _d in "${HML_BUILD_DIR:-}" "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build"; do
+  [ -n "$_d" ] || continue
   if [ -z "$_rx_bin" ]; then
     for _c in "$_d/host/roce_demux/hml_host_roce" "$_d/hml_host_roce"; do
       if [ -x "$_c" ]; then _rx_bin=$_c; break; fi

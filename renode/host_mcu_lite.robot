@@ -1,9 +1,9 @@
 *** settings ***
-# holoscan_mcu_lite.robot -- the Cortex-M smoke test under Renode.
+# host_mcu_lite.robot -- the Cortex-M smoke test under Renode.
 #
 # WHAT THIS TEST PROVES, PRECISELY
 #   The demo image boots on an emulated Cortex-M4, runs the shipping
-#   holoscan_mcu_lite codec, CRC and reassembly code, and prints a DONE line
+#   host_mcu_lite codec, CRC and reassembly code, and prints a DONE line
 #   with result=PASS. That is the entire claim.
 #
 # WHAT IT DOES NOT PROVE -- do not quote this test for any of these
@@ -55,7 +55,7 @@ ${UART}   sysbus.uart
 *** keywords ***
 Prepare Hml Mcu
     Execute Command    $elf=@${ELF}
-    Execute Script    ${CURDIR}/holoscan_mcu_lite.resc
+    Execute Script    ${CURDIR}/host_mcu_lite.resc
     Create Terminal Tester    ${UART}
 
 *** Test Cases ***
@@ -65,7 +65,7 @@ Emulated Cortex-M Runs The hml Codec And Reassembly Checks
     # The image announces itself and states the non-claim. Asserting these
     # means a run that stopped early, or an image that is not the one this
     # repository ships, cannot pass.
-    Wait For Line On Uart    .*HML-MCU-DEMO.*holoscan_mcu_lite.*    timeout=30    treatAsRegex=true
+    Wait For Line On Uart    .*HML-MCU-DEMO.*host_mcu_lite.*    timeout=30    treatAsRegex=true
     Wait For Line On Uart    .*not a FreeRTOS port.*    timeout=30    treatAsRegex=true
     Wait For Line On Uart    .*no datagram leaves this image.*    timeout=30    treatAsRegex=true
     # The boot banner is complete: the task is alive and past its own preamble.

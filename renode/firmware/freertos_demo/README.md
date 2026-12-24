@@ -6,7 +6,7 @@ Read this before quoting anything in this directory.
 
 | Path | What it is |
 | --- | --- |
-| `app/hml_mcu_demo.c` | **REAL.** Runs the shipping `holoscan_mcu_lite` library: CRCs, beacon codec, control codec, `hml_dest_cfg` codec, frame codec, reassembly. Nothing is reimplemented or faked. |
+| `app/hml_mcu_demo.c` | **REAL.** Runs the shipping `host_mcu_lite` library: CRCs, beacon codec, control codec, `hml_dest_cfg` codec, frame codec, reassembly. Nothing is reimplemented or faked. |
 | `platform/startup_stub_rtos.c` | **REAL** Cortex-M reset/`_sbrk`/UART glue, driving a **STUB** task API. |
 | `platform/main_host_selftest.c` | **HOST-ONLY** runner. No Cortex-M, no emulator, no RTOS. |
 | `platform/gcc_arm_hml_mcu.ld` | **REAL** linker script, matching the emulated memory map. |
@@ -39,7 +39,7 @@ instead of hanging.
 ## What the image does not do
 
 * It sends and receives **nothing**. No socket, no UDP, no lwIP, no MAC, no
-  ARP. The emulated platform in `renode/holoscan_mcu_lite.resc` has no network
+  ARP. The emulated platform in `renode/host_mcu_lite.resc` has no network
   peripheral to send with. The beacon and control codecs are exercised by
   handing bytes to the library parsers directly, not by putting them on a wire.
 * It touches no sensor, no DMA, no cache, no MPU/PMP.

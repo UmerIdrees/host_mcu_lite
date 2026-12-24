@@ -1,6 +1,6 @@
 /*
  * board_config.h -- ti_tm4c (TM4C1294-style) board constants for the
- * holoscan_mcu_lite Renode multi-vendor harness.
+ * host_mcu_lite Renode multi-vendor harness.
  *
  * WHAT THIS HEADER IS
  *   The single per-vendor C view of the memory map and the console UART. The

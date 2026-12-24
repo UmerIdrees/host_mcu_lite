@@ -14,9 +14,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-RENODE_PORTABLE="/home/vboxuser/hml_toolchain_cache/renode_1.17.0-portable"
-VENV_BIN="/home/vboxuser/hml_venv/bin"
-export PATH="${RENODE_PORTABLE}:${VENV_BIN}:${PATH}"
+if [ -n "${HML_RENODE_DIR:-}" ] && [ -d "${HML_RENODE_DIR}" ]; then
+  export PATH="${HML_RENODE_DIR}:${PATH}"
+fi
+if [ -n "${HML_VENV_BIN:-}" ] && [ -d "${HML_VENV_BIN}" ]; then
+  export PATH="${HML_VENV_BIN}:${PATH}"
+fi
 
 BUILD_DIR="${ROOT_DIR}/build"
 VERBS_RX_DEMO="${BUILD_DIR}/host/verbs_rx/hml_verbs_rx_demo"

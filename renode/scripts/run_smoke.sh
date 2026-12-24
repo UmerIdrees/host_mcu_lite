@@ -13,7 +13,7 @@
 #
 # WHAT A PASS MEANS, AND WHAT IT DOES NOT
 #   A pass means: the demo image booted on an emulated Cortex-M4, executed the
-#   shipping holoscan_mcu_lite codec/CRC/reassembly code, and printed
+#   shipping host_mcu_lite codec/CRC/reassembly code, and printed
 #   HML-MCU-DONE... result=PASS on the UART.
 #   A pass does NOT mean: FreeRTOS works, lwIP works, a datagram crosses a
 #   network, a sensor works, or any real MCU was involved. The image's RTOS is
@@ -227,7 +227,7 @@ set +e
       --show-log \
       --save-logs=always \
       --variable "ELF:$ELF" \
-      "$RENODE_DIR_LOCAL/holoscan_mcu_lite.robot"
+      "$RENODE_DIR_LOCAL/host_mcu_lite.robot"
 ) >"$ROBOT_LOG" 2>&1
 rc=$?
 set -e

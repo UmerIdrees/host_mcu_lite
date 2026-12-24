@@ -13,7 +13,7 @@
  * PLATFORM'S
  *   hml_reasm_open(&r, 0) takes the library default of HML_MAX_FRAME_SIZE (1
  *   MiB) and allocates TWO buffers of that size, i.e. 2 MiB of heap. The base
- *   platform (renode/holoscan_mcu_lite.resc) can afford that because it models a
+ *   platform (renode/host_mcu_lite.resc) can afford that because it models a
  *   4 MiB SDRAM window and puts the heap there. An STM32F407 has no external
  *   SDRAM at all: 128 KiB of SRAM is the whole budget, and 8 KiB of stack plus
  *   roughly 5 KiB of .bss leaves a little under 112 KiB. So this board is built

@@ -1,5 +1,5 @@
 # stm32f767zi.resc -- Renode platform + firmware load for the STM32F767ZI
-# (NUCLEO-F767ZI) vendor platform in the holoscan_mcu_lite harness.
+# (NUCLEO-F767ZI) vendor platform in the host_mcu_lite harness.
 #
 # WHAT THIS IS, AND WHY IT IS NOT LIKE THE OTHER FOUR .resc FILES
 #   The stm32f4, nxp_lpc, ti_tm4c and microchip_sam machines each say in their

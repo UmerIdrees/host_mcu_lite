@@ -12,13 +12,13 @@
  *
  *   Its entire purpose is to keep app/hml_mcu_demo.c compiling under
  *   -Wall -Wextra -Wpedantic -Werror and to keep the UART marker strings in
- *   sync with renode/holoscan_mcu_lite.robot, on a machine that has neither
+ *   sync with renode/host_mcu_lite.robot, on a machine that has neither
  *   arm-none-eabi-gcc nor Renode installed. That is a real, narrow, useful
  *   job. It is emphatically NOT a microcontroller test result and must never
  *   be reported as one: an x86_64 run says nothing about Cortex-M codegen,
  *   alignment, endianness traps, stack depth, MMIO, interrupts or timing.
  *
- *   The genuine Cortex-M execution is renode/holoscan_mcu_lite.robot, and
+ *   The genuine Cortex-M execution is renode/host_mcu_lite.robot, and
  *   that one is skipped whenever Renode or the ARM toolchain is missing.
  */
 

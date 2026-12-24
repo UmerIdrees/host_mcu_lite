@@ -1,5 +1,5 @@
 # nxp_lpc.resc -- Renode platform + firmware load for the LPC4337-style
-# Cortex-M4 vendor platform in the holoscan_mcu_lite multi-vendor harness.
+# Cortex-M4 vendor platform in the host_mcu_lite multi-vendor harness.
 #
 # WHAT THIS IS
 #   An XIP Cortex-M4: code executes in place out of the serial flash at
@@ -32,7 +32,7 @@
 # WHY THE HEAP IS IN SRAM AND SMALL
 #   hml_reasm_open(&r, 0) uses the library default frame size of 1 MiB and
 #   mallocs TWO buffers, i.e. 2 MiB of heap, which is why the BASE platform
-#   (renode/holoscan_mcu_lite.resc) needs its 4 MiB SDRAM window. This part has
+#   (renode/host_mcu_lite.resc) needs its 4 MiB SDRAM window. This part has
 #   no SDRAM in this platform, so this board is built with --frame-bytes 32768:
 #   74 KiB of heap inside 136 KiB of SRAM, after an 8 KiB stack. Same code
 #   paths, same checks, smaller frame cap.

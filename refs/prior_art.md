@@ -1,12 +1,12 @@
 # Prior art — what was taken, what was not, and why
 
-Reference notes for `holoscan_mcu_lite`. The plan calls this directory
+Reference notes for `host_mcu_lite`. The plan calls this directory
 "notes linking Emulator + NXP RT1180 demos"; this file does that and adds the
 negative decisions, which matter more than the positive ones for a project whose
 main risk is accidentally becoming a clone of something it was meant to be
 inspired by.
 
-Companion documents: [holoscan_mcu_lite_Plan.md](../docs/holoscan_mcu_lite_Plan.md)
+Companion documents: [host_mcu_lite_Plan.md](../docs/host_mcu_lite_Plan.md)
 (the Emulator/SDK appendix and the v1 non-goals),
 [hololink_compat_notes.md](../docs/hololink_compat_notes.md) (the M6b / Path-B
 gate), [protocol_v1.md](../docs/protocol_v1.md) (what the wire actually looks

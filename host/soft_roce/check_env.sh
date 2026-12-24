@@ -180,8 +180,8 @@ fi
 
 printf '\n--- M3 SOCKET-RoCE BUILD ARTIFACTS (informational) ---\n'
 _found=0
-for _d in "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build" "$SCRIPT_DIR/../build" \
-          /tmp/opencode/build /tmp/opencode/build-release /tmp/opencode/build-d; do
+for _d in "${HML_BUILD_DIR:-}" "$SCRIPT_DIR/../../build" "$SCRIPT_DIR/../build"; do
+  [ -n "$_d" ] || continue
   for _b in hml_gen_roce hml_host_roce; do
     if [ -x "$_d/host/roce_demux/$_b" ] || [ -x "$_d/$_b" ]; then
       printf '  [ ok ] %s found under %s\n' "$_b" "$_d"

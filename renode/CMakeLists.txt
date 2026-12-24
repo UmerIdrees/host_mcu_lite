@@ -11,7 +11,7 @@
 # is the honesty ordering):
 #
 #   renode_smoke                 the real thing. Builds the Cortex-M image and
-#                                runs renode/holoscan_mcu_lite.robot, which
+#                                runs renode/host_mcu_lite.robot, which
 #                                boots an emulated Cortex-M4 and asserts on the
 #                                firmware's UART output. SKIP_RETURN_CODE 77,
 #                                so a box without Renode or without the ARM

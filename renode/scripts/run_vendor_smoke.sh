@@ -13,7 +13,7 @@
 #
 # WHAT A PASS MEANS, AND WHAT IT DOES NOT
 #   A pass means: the vendor's demo image booted on its emulated machine,
-#   executed the shipping holoscan_mcu_lite codec/CRC/reassembly code, and
+#   executed the shipping host_mcu_lite codec/CRC/reassembly code, and
 #   printed HML-MCU-DEMO-DONE ... result=PASS on the UART.
 #   A pass does NOT mean: FreeRTOS works, lwIP works, a datagram crosses a
 #   network, a sensor works, or any real MCU was involved. The image's RTOS is

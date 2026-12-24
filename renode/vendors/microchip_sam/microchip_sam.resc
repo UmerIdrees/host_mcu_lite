@@ -1,5 +1,5 @@
 # microchip_sam.resc -- Renode platform + firmware load for the SAME70-style
-# Cortex-M7 vendor platform in the holoscan_mcu_lite multi-vendor harness.
+# Cortex-M7 vendor platform in the host_mcu_lite multi-vendor harness.
 #
 # WHAT THIS IS
 #   A 2 MiB flash mapped at 0x00400000, 384 KiB of SRAM at 0x20400000, one
@@ -44,7 +44,7 @@
 # WHY THE HEAP IS IN SRAM AND SMALLER THAN THE BASE PLATFORM'S
 #   hml_reasm_open(&r, 0) uses the library default frame size of 1 MiB and
 #   mallocs TWO buffers, i.e. 2 MiB of heap, which is why the BASE platform
-#   (renode/holoscan_mcu_lite.resc) needs its 4 MiB SDRAM window. This board is
+#   (renode/host_mcu_lite.resc) needs its 4 MiB SDRAM window. This board is
 #   built with --frame-bytes 131072: 266 KiB of heap inside 384 KiB of SRAM,
 #   after an 8 KiB stack. Same code paths, same checks, smaller frame cap.
 #

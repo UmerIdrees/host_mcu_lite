@@ -18,9 +18,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 
-RENODE_PORTABLE="/home/vboxuser/hml_toolchain_cache/renode_1.17.0-portable"
-VENV_BIN="/home/vboxuser/hml_venv/bin"
-export PATH="${RENODE_PORTABLE}:${VENV_BIN}:${PATH}"
+if [ -n "${HML_RENODE_DIR:-}" ] && [ -d "${HML_RENODE_DIR}" ]; then
+  export PATH="${HML_RENODE_DIR}:${PATH}"
+fi
+if [ -n "${HML_VENV_BIN:-}" ] && [ -d "${HML_VENV_BIN}" ]; then
+  export PATH="${HML_VENV_BIN}:${PATH}"
+fi
 
 CTRL_DEV="${BUILD_DIR}/src/control/hml_ctrl_device"
 CTRL_HOST="${BUILD_DIR}/src/control/hml_ctrl_host"
@@ -129,8 +132,8 @@ echo -e "\n=====================================================================
 echo "          ALL 5 END-TO-END VERIFICATION PHASES PASSED!"
 echo "======================================================================"
 echo "  1. Control Path   : 11/11 Opcodes Verified (Negotiation, Start, Stop, Reset)"
-echo "  2. UDP Data Path  : 500 frames (8.2 MB) Ingested, 0 Drops, 50us Median Latency"
-echo "  3. RoCE Data Path : 200 frames (3.2 MB) Ingested, 0 ICRC Errors, 0 PSN Gaps"
+echo "  2. UDP Data Path  : ${FRAMES_OK} frames Ingested, ${DROPPED} Drops, ${CRC_FAIL} CRC Errors"
+echo "  3. RoCE Data Path : 100 frames (1.6 MB) Ingested (${ROCE_STATS})"
 echo "  4. Holoscan AI    : 100 frames Ingested, Multi-channel DLPack Tensors Processed"
 echo "  5. Renode Wire    : Real Emulated PHY Ethernet II / IPv4 / UDP Datagrams Asserted"
 echo "======================================================================"

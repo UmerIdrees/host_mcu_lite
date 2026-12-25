@@ -22,27 +22,36 @@ The project uses semantic versioning; `0.x` releases have a pre-1.0 ABI.
   - Added per-stream completed-frame deduplication (`last_done_base`) so duplicate single-fragment and completed frames are never delivered twice.
   - Added signed 32-bit modular stale-fragment guard so late duplicates from prior frames never destroy an in-flight frame.
   - Replaced cross-stream sequence-number eviction with true monotonic `lru_tick` eviction preferring idle slots, and raised default slots from 2 to 8 (configurable up to 64).
-  - Fixed mid-frame `hml_stream_flush_eof()` (`HML_FLAG_END` zero-payload flush) so staged fragments are delivered instead of dropped.
+  - Fixed mid-frame `hml_stream_flush_eof()` (`HML_FLAG_END` zero-payload flush) so staged fragments are delivered instead of dropped, and deduplicated repeated trailing EOF flushes via `last_done_end_seq`.
+  - Enforced `_Alignof(hml_reasm_ctx_t)` alignment in `hml_reasm_open_buffers()` (returning `HML_ERR_ARG` on misaligned backing memory) and aligned `g_reasm_ctx_mem` with `_Alignas(max_align_t)` in `examples/hello/hello_hml.c`.
   - Defaulted `clock_synced = false` so unsynchronized cross-machine timestamps increment `skew_samples` rather than recording bogus multi-second latency values; added fast path avoiding extra gather copy on in-order multi-fragment frames.
-- **DLPack tensor ownership safety (`examples/holoscan_operator/`, `python/host_mcu_lite/`):**
+- **DLPack tensor ownership safety (`examples/holoscan_operator/`, `examples/holoscan_ai_ingest/`, `python/host_mcu_lite/`):**
   - Replaced shared single-buffer `DLManagedTensor` emission with a thread-safe reference-counted `TensorBufferPool` (Host RAM & CUDA VRAM) so multiple live tensors never alias and remain readable after `HmlReceiverEngine::shutdown()` / `rx.close()` until their DLPack deleter runs.
-  - Added closed-handle guards in `HmlDLPackReceiver`, fixed partial-init resource leaks in `init_udp_transport()` / `shutdown()`, and added `test_dlpack_safety` verified under ASan + LSan + UBSan.
-- **Core, Adapter, Control, Bridge, RoCE Demux & Verbs fixes:**
+  - Added closed-handle guards and strict `ValueError` validation (`port`, `max_frame_bytes`, `tier`) in `HmlDLPackReceiver`, clean timed-listening exit in `host_mcu_lite.__main__`, fixed partial-init resource leaks in `init_udp_transport()` / `shutdown()`, replaced the stale `examples/holoscan_operator/hml_dlpack_receiver.py` duplicate with a compatibility shim, and added `test_dlpack_safety` verified under ASan + LSan + UBSan.
+  - Hardened reference `examples/holoscan_ai_ingest/hml_receiver_op.hpp` to clean up socket/reasm on CUDA initialization failure, drain queued UDP fragments per `compute()` tick, and allocate per-frame `DLManagedTensor`-owned GPU buffers instead of aliasing a single shared buffer.
+- **Core, Adapter, Control, Bridge, RoCE & Verbs fixes:**
   - Fixed silent stale-tail corruption in `adapters/filestream/hml_filestream.c` by separating `buf_cap` from `buf_len` so shorter records following longer records report and deliver exact lengths (`test_filestream`).
   - Fixed `host/verbs_rx/hml_verbs_rx.c` returning positive `HML_ERR_*` values instead of negative error codes from `hml_verbs_poll_cq()`, and guarded `uint64_t` `offset + len` wraparound in `hml_verbs_simulate_write_imm()`.
-  - Fixed `src/control/hml_control.c` overwriting `cb_ctx` when `hml_control_set_read_cb()` was called (now uses dedicated `read_ctx`).
-  - Fixed `uint32_t` wraparound in `src/bridge/hml_bridge.c` peripheral window overlap checks for windows ending at `0x100000000`.
+  - Fixed `src/control/hml_control.c` overwriting `cb_ctx` when `hml_control_set_read_cb()` was called (now uses dedicated `read_ctx`), and fixed non-blocking `hml_control_poll(c, 0)` and `hml_client` `timeout_ms == 0` / `INT_MAX` clamping edge cases (`src/control/hml_client.c`).
+  - Made `src/transports/rocev2/hml_rocev2.c` fragment/flush retries idempotent across `HML_ERR_AGAIN` mid-PMTU splits and trailing EOF metadata writes (`test_retry_idempotency`).
+  - Fixed `uint32_t` wraparound in `src/bridge/hml_bridge.c` peripheral window overlap checks for windows ending at `0x100000000`, and serialized `d->bridge` accesses across threads with a `pthread_mutex_t` in `src/bridge/hml_bridge_demo.c`.
   - Fixed `host/roce_demux/hml_roce_demux.c` failing to ignore exact duplicate PSNs (`fwd == 0`), which previously incremented `psn_gaps` and re-executed the RDMA write.
   - Fixed big-endian byte-order swap bug in `hml_ipv4_ne_to_host()` (`src/transports/udp/hml_udp_priv.h`).
 - **MCU Port & ESP32 Sender hardening:**
   - Mapped lwIP `ERR_MEM` / `ERR_RTE` in `ports/freertos_lwip/hml_port_freertos.c` to retryable `HML_ERR_AGAIN`.
   - Guarded `s->fd >= FD_SETSIZE` before `FD_SET()` in `ports/esp_idf/hml_port_esp.c`.
   - Added invalid IPv4 validation and `HML_ERR_AGAIN` TX backoff retries in `examples/esp32_sender/main/esp32_hml_sender.c`.
+- **Renode firmware & vendor startup fixes (`renode/`):**
+  - Fixed `_sbrk()` byte-accurate 8-byte-aligned heap accounting (previously truncated by `uint32_t*` division/4x shrink) and `hml_clock_us()` tick-to-microsecond multiplication (`ticks * portTICK_PERIOD_MS * 1000`) across all 7 vendor/generic startup files.
+  - Fixed `freertos_stub.c` to advance `g_ticks` on SysTick stall fallback so elapsed time never freezes at 0.
+  - Fixed ARMv7-M `SCB_CCSIDR` ways/sets extraction and `SCB_DCISW` way shift (`bits [31:30]`) in `startup_stm32f767zi.c`.
+  - Added `len > HML_ETH_FRAME_STRIDE` RX bounds rejection in `hml_eth_synopsys.c`, multi-frame `HML_ERR_AGAIN` retries in `hml_mcu_net_demo.c`, and dynamic `hml_reasm_ctx_size()` reporting in `hml_mcu_demo.c`.
 - **STM32F767ZI lwIP UDP wire compatibility (`renode/vendors/stm32f767zi/firmware/`):**
   - Removed double byte-swap (`lwip_htons(s->dest_port)`) in `hml_sock_lwip.c` when calling lwIP's host-order `udp_sendto()`, which previously emitted UDP port `34835` (`0x8813`) on the wire instead of `5000` (`0x1388`).
   - Set `HML_FLAG_START | HML_FLAG_END` on emitted single-fragment frames in `hml_mcu_net_demo.c` so `hml_reasm` fires its EOF callback on live host reception; added optional `--frames` and `--port` flags to `renode/scripts/build_vendor_net.sh`.
-- **Alignment/short-frame safety in `MockInferenceOp` (`examples/holoscan_ai_pipeline/main.cpp`):**
-  - Replaced unaligned pointer dereference with bounds-checked `std::memcpy` for 4-byte sample extraction.
+- **Pipeline CLI & example fixes (`examples/`):**
+  - Replaced unaligned pointer dereference with bounds-checked `std::memcpy` in `MockInferenceOp`, added strict CLI argument validation (exit 2 on invalid values/flags), computed `--test` throughput from `bytes_received`, and treated timed `--live --frames 0 --timeout-ms N` exit as clean pass in `examples/holoscan_ai_pipeline/main.cpp`.
+  - Fixed `examples/firmware_dropin/linux/linux_main.c` `pump()` returning positive `hml_status` codes instead of negative error codes.
 
 ## [0.2.0] - 2026-12-24
 

@@ -62,59 +62,113 @@ class HmlReceiverOp : public Operator {
     // 1. Create UDP socket
     hml_status st = hml_sock_udp_create(&sock_, 0, port_.get(), false);
     if (st != HML_OK) {
+      sock_ = nullptr;
       throw std::runtime_error("HmlReceiverOp: failed to bind UDP port " + std::to_string(port_.get()));
     }
 
     // 2. Open HML reassembler
     st = hml_reasm_open(&reasm_, max_frame_bytes_.get());
     if (st != HML_OK) {
+      reasm_ = nullptr;
       hml_sock_close(sock_);
+      sock_ = nullptr;
       throw std::runtime_error("HmlReceiverOp: failed to initialize reassembler");
     }
 
     // 3. Set EOF callback
     hml_reasm_set_eof_cb(reasm_, on_eof_static, this);
 
-    // 4. Allocate CUDA pinned / device memory
-    cudaSetDevice(cuda_device_id_.get());
-    cudaError_t cu_st = cudaMalloc(&d_gpu_buffer_, max_frame_bytes_.get());
+    // 4. Select CUDA device and create async transfer stream
+    cudaError_t cu_st = cudaSetDevice(cuda_device_id_.get());
     if (cu_st != cudaSuccess) {
-      throw std::runtime_error("HmlReceiverOp: cudaMalloc failed");
+      cleanup_resources();
+      throw std::runtime_error("HmlReceiverOp: cudaSetDevice failed");
     }
-    cudaStreamCreate(&cu_stream_);
+    cu_st = cudaStreamCreate(&cu_stream_);
+    if (cu_st != cudaSuccess) {
+      cu_stream_ = nullptr;
+      cleanup_resources();
+      throw std::runtime_error("HmlReceiverOp: cudaStreamCreate failed");
+    }
   }
 
   void compute(InputContext&, OutputContext& op_output, ExecutionContext&) override {
     uint8_t rx_buf[HML_MAX_FRAG_SIZE];
-    size_t rx_bytes = 0;
+    frame_ready_ = false;
+    last_frame_data_ = nullptr;
+    last_frame_size_ = 0;
 
-    // Poll socket for available datagrams (5 ms timeout)
-    hml_status st = hml_sock_recv(sock_, rx_buf, sizeof(rx_buf), &rx_bytes, 5);
-    if (st == HML_OK && rx_bytes > 0) {
-      frame_ready_ = false;
-      // Feed datagram into reassembly pipeline
+    // Drain available UDP datagrams in a single compute() tick so multi-fragment
+    // frames assemble without waiting one scheduler tick per fragment.
+    constexpr int kMaxFragsPerTick = 256;
+    for (int i = 0; i < kMaxFragsPerTick; ++i) {
+      size_t rx_bytes = 0;
+      const int wait_ms = (i == 0) ? 5 : 0;
+      hml_status st = hml_sock_recv(sock_, rx_buf, sizeof(rx_buf), &rx_bytes, wait_ms);
+      if (st == HML_ERR_TIMEOUT || st == HML_ERR_AGAIN) {
+        break;
+      }
+      if (st != HML_OK || rx_bytes == 0) {
+        break;
+      }
+
       hml_reasm_feed_datagram(reasm_, rx_buf, rx_bytes);
 
-      // If an EOF frame was completed by this datagram, emit to Holoscan graph
-      if (frame_ready_ && last_frame_size_ > 0) {
-        // Copy frame to CUDA device memory asynchronously
-        cudaMemcpyAsync(d_gpu_buffer_, last_frame_data_, last_frame_size_,
-                        cudaMemcpyHostToDevice, cu_stream_);
-        cudaStreamSynchronize(cu_stream_);
+      if (frame_ready_ && last_frame_size_ > 0 && last_frame_data_ != nullptr) {
+        // Allocate a dedicated per-frame GPU buffer owned by the emitted DLPack tensor
+        // so subsequent frames never alias it and stop() never causes a use-after-free.
+        void* d_frame = nullptr;
+        if (cudaMalloc(&d_frame, last_frame_size_) != cudaSuccess) {
+          frame_ready_ = false;
+          throw std::runtime_error("HmlReceiverOp: per-frame cudaMalloc failed");
+        }
+        cudaError_t cpy_st = cudaMemcpyAsync(d_frame, last_frame_data_, last_frame_size_,
+                                             cudaMemcpyHostToDevice, cu_stream_);
+        cudaError_t sync_st = (cpy_st == cudaSuccess) ? cudaStreamSynchronize(cu_stream_) : cpy_st;
+        if (sync_st != cudaSuccess) {
+          cudaFree(d_frame);
+          frame_ready_ = false;
+          throw std::runtime_error("HmlReceiverOp: H2D CUDA copy failed");
+        }
 
-        // Construct Holoscan Tensor metadata and emit
-        std::vector<int64_t> shape = {static_cast<int64_t>(last_frame_size_)};
-        auto tensor = std::make_shared<Tensor>(d_gpu_buffer_, shape, DLDataType{kDLUInt, 8, 1});
+        auto* shape_arr = new int64_t[1]{static_cast<int64_t>(last_frame_size_)};
+        auto dl_ctx = std::make_shared<DLManagedTensorContext>();
+        DLManagedTensor& dmt = dl_ctx->tensor;
+        dmt.dl_tensor.data = d_frame;
+        dmt.dl_tensor.device = DLDevice{kDLCUDA, cuda_device_id_.get()};
+        dmt.dl_tensor.ndim = 1;
+        dmt.dl_tensor.dtype = DLDataType{kDLUInt, 8, 1};
+        dmt.dl_tensor.shape = shape_arr;
+        dmt.dl_tensor.strides = nullptr;
+        dmt.dl_tensor.byte_offset = 0;
+        dmt.manager_ctx = shape_arr;
+        dmt.deleter = [](DLManagedTensor* self) {
+          if (!self) return;
+          if (self->dl_tensor.data) {
+            cudaFree(self->dl_tensor.data);
+            self->dl_tensor.data = nullptr;
+          }
+          delete[] static_cast<int64_t*>(self->manager_ctx);
+          self->manager_ctx = nullptr;
+        };
+
+        auto tensor = std::make_shared<Tensor>(dl_ctx);
         op_output.emit(tensor, "out_tensor");
+
+        frame_ready_ = false;
+        last_frame_data_ = nullptr;
+        last_frame_size_ = 0;
+        break;
       }
     }
   }
 
   void stop() override {
-    if (d_gpu_buffer_) {
-      cudaFree(d_gpu_buffer_);
-      d_gpu_buffer_ = nullptr;
-    }
+    cleanup_resources();
+  }
+
+ private:
+  void cleanup_resources() {
     if (cu_stream_) {
       cudaStreamDestroy(cu_stream_);
       cu_stream_ = nullptr;
@@ -129,7 +183,6 @@ class HmlReceiverOp : public Operator {
     }
   }
 
- private:
   static void on_eof_static(void* ctx, uint16_t stream_id, uint32_t seq,
                            const uint8_t* frame, size_t n, const hml_frame_hdr* hdr) {
     auto* self = static_cast<HmlReceiverOp*>(ctx);
@@ -149,7 +202,6 @@ class HmlReceiverOp : public Operator {
   hml_sock_t* sock_{nullptr};
   hml_reasm_ctx_t* reasm_{nullptr};
 
-  void* d_gpu_buffer_{nullptr};
   cudaStream_t cu_stream_{nullptr};
 
   const uint8_t* last_frame_data_{nullptr};

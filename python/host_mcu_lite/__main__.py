@@ -38,6 +38,8 @@ def _run_live(args: argparse.Namespace) -> int:
             if deadline is not None:
                 rem_ms = int((deadline - time.monotonic()) * 1000.0)
                 if rem_ms <= 0:
+                    if args.frames <= 0:
+                        break
                     print(
                         f"[host_mcu_lite] FAIL timeout after {args.timeout_ms} ms "
                         f"({received}/{args.frames} frames)",

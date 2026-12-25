@@ -107,10 +107,10 @@ static int pump(hml_reasm_ctx_t *r, hml_sock_t *sock, int timeout_ms, int rounds
      * wait reports HML_ERR_TIMEOUT, a poll or an interrupted recv reports
      * HML_ERR_AGAIN. Only a real error is negative here. */
     if (st == HML_ERR_TIMEOUT || st == HML_ERR_AGAIN) return got;
-    if (st != HML_OK) return (int)st;
+    if (st != HML_OK) return -(int)st;
     if (n == 0u) continue;
     st = hml_reasm_feed_datagram(r, buf, n);
-    if (st != HML_OK) return (int)st;
+    if (st != HML_OK) return -(int)st;
     got++;
   }
   return got;

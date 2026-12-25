@@ -195,6 +195,17 @@ class HmlDLPackReceiver:
         tier: str = "auto",
         lib_path: Optional[str] = None,
     ) -> None:
+        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+            raise ValueError(f"port must be an int in 1..65535, got {port!r}")
+        if (
+            isinstance(max_frame_bytes, bool)
+            or not isinstance(max_frame_bytes, int)
+            or max_frame_bytes <= 0
+        ):
+            raise ValueError(f"max_frame_bytes must be a positive int, got {max_frame_bytes!r}")
+        if tier not in _TIER_MAP:
+            raise ValueError(f"unknown tier {tier!r}; expected one of {tuple(_TIER_MAP)}")
+
         resolved_lib = str(pathlib.Path(lib_path or find_bridge_library()).resolve())
         self._lib = ctypes.CDLL(resolved_lib)
         self._lib.hml_py_open.argtypes = [ctypes.c_uint16, ctypes.c_size_t, ctypes.c_int]
@@ -232,7 +243,7 @@ class HmlDLPackReceiver:
 
         self._destructor = _PINNED_DESTRUCTORS[resolved_lib][1]
 
-        tier_id = _TIER_MAP.get(tier, 0)
+        tier_id = _TIER_MAP[tier]
         self._handle = self._lib.hml_py_open(port, max_frame_bytes, tier_id)
         if not self._handle:
             raise RuntimeError(f"hml_py_open failed on UDP port {port}")
@@ -366,6 +377,21 @@ class HmlDLPackReceiver:
 
 def selftest() -> int:
     import gc
+
+    # Verify strict argument validation (fail fast on invalid port/size/tier).
+    for bad_kwargs in (
+        {"port": 0},
+        {"port": -1},
+        {"port": 70000},
+        {"max_frame_bytes": 0},
+        {"max_frame_bytes": -16},
+        {"tier": "bogus_tier"},
+    ):
+        try:
+            HmlDLPackReceiver(**bad_kwargs)
+            raise AssertionError(f"expected ValueError for {bad_kwargs!r}")
+        except ValueError:
+            pass
 
     port = 55211
     frame_bytes = 4096

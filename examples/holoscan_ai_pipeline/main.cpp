@@ -7,7 +7,9 @@
  *   - Task C.3: DLPack TensorMap generation and downstream processing
  */
 
+#include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -111,6 +113,23 @@ static void print_usage(const char *prog) {
             << "  --help                        Show this message\n";
 }
 
+static bool parse_u64(const char *s, uint64_t *out, int base = 10) {
+  if (!s || !*s || s[0] == '-') return false;
+  errno = 0;
+  char *end = nullptr;
+  unsigned long long v = std::strtoull(s, &end, base);
+  if (errno != 0 || end == s || *end != '\0') return false;
+  *out = static_cast<uint64_t>(v);
+  return true;
+}
+
+static bool parse_nonneg_int(const char *s, int *out) {
+  uint64_t v = 0;
+  if (!parse_u64(s, &v, 10) || v > static_cast<uint64_t>(INT_MAX)) return false;
+  *out = static_cast<int>(v);
+  return true;
+}
+
 int main(int argc, char **argv) {
   ReceiverConfig cfg;
   cfg.transport = TransportKind::kUdp;
@@ -130,42 +149,104 @@ int main(int argc, char **argv) {
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
+    auto need_val = [&](const std::string &flag) -> const char * {
+      if (i + 1 >= argc) {
+        std::cerr << "Error: " << flag << " requires a value\n";
+        return nullptr;
+      }
+      return argv[++i];
+    };
+
     if (arg == "--help" || arg == "-h") {
       print_usage(argv[0]);
       return 0;
-    } else if (arg == "--transport" && i + 1 < argc) {
-      std::string t = argv[++i];
+    } else if (arg == "--transport") {
+      const char *val = need_val(arg);
+      if (!val) return 2;
+      std::string t = val;
       if (t == "verbs") cfg.transport = TransportKind::kVerbs;
-      else cfg.transport = TransportKind::kUdp;
-    } else if (arg == "--tier" && i + 1 < argc) {
-      std::string m = argv[++i];
+      else if (t == "udp") cfg.transport = TransportKind::kUdp;
+      else {
+        std::cerr << "Error: invalid --transport '" << t << "' (expected udp or verbs)\n";
+        return 2;
+      }
+    } else if (arg == "--tier") {
+      const char *val = need_val(arg);
+      if (!val) return 2;
+      std::string m = val;
       if (m == "auto") cfg.tier = MemoryTier::kAuto;
       else if (m == "gpu_direct") cfg.tier = MemoryTier::kGpuDirect;
       else if (m == "gpu_indirect") cfg.tier = MemoryTier::kGpuIndirect;
       else if (m == "cpu") cfg.tier = MemoryTier::kCpu;
-      else cfg.tier = MemoryTier::kAuto;
-    } else if (arg == "--qp-type" && i + 1 < argc) {
-      std::string q = argv[++i];
+      else {
+        std::cerr << "Error: invalid --tier '" << m
+                  << "' (expected auto, cpu, gpu_indirect, or gpu_direct)\n";
+        return 2;
+      }
+    } else if (arg == "--qp-type") {
+      const char *val = need_val(arg);
+      if (!val) return 2;
+      std::string q = val;
       if (q == "uc" || q == "UC") cfg.qp_type = HML_VERBS_QP_UC;
-      else cfg.qp_type = HML_VERBS_QP_RC;
-    } else if (arg == "--port" && i + 1 < argc) {
-      cfg.udp_port = static_cast<uint16_t>(std::atoi(argv[++i]));
-    } else if (arg == "--frames" && i + 1 < argc) {
-      num_frames = std::atoi(argv[++i]);
+      else if (q == "rc" || q == "RC") cfg.qp_type = HML_VERBS_QP_RC;
+      else {
+        std::cerr << "Error: invalid --qp-type '" << q << "' (expected rc or uc)\n";
+        return 2;
+      }
+    } else if (arg == "--port") {
+      const char *val = need_val(arg);
+      uint64_t port = 0;
+      if (!val || !parse_u64(val, &port) || port < 1 || port > 65535) {
+        std::cerr << "Error: --port must be an integer in 1..65535\n";
+        return 2;
+      }
+      cfg.udp_port = static_cast<uint16_t>(port);
+    } else if (arg == "--frames") {
+      const char *val = need_val(arg);
+      if (!val || !parse_nonneg_int(val, &num_frames)) {
+        std::cerr << "Error: --frames must be a non-negative integer\n";
+        return 2;
+      }
       frames_explicit = true;
-    } else if (arg == "--size" && i + 1 < argc) {
-      frame_size = static_cast<size_t>(std::atoi(argv[++i]));
-    } else if (arg == "--timeout-ms" && i + 1 < argc) {
-      timeout_ms = std::atoi(argv[++i]);
-    } else if (arg == "--expected-bytes" && i + 1 < argc) {
-      expected_bytes = static_cast<size_t>(std::strtoull(argv[++i], nullptr, 0));
-    } else if (arg == "--expect-sample" && i + 1 < argc) {
-      expected_sample = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+    } else if (arg == "--size") {
+      const char *val = need_val(arg);
+      uint64_t sz = 0;
+      if (!val || !parse_u64(val, &sz) || sz < 1 || sz > cfg.max_frame_bytes) {
+        std::cerr << "Error: --size must be in 1.." << cfg.max_frame_bytes << "\n";
+        return 2;
+      }
+      frame_size = static_cast<size_t>(sz);
+    } else if (arg == "--timeout-ms") {
+      const char *val = need_val(arg);
+      if (!val || !parse_nonneg_int(val, &timeout_ms)) {
+        std::cerr << "Error: --timeout-ms must be a non-negative integer\n";
+        return 2;
+      }
+    } else if (arg == "--expected-bytes") {
+      const char *val = need_val(arg);
+      uint64_t eb = 0;
+      if (!val || !parse_u64(val, &eb, 0)) {
+        std::cerr << "Error: --expected-bytes must be a non-negative integer\n";
+        return 2;
+      }
+      expected_bytes = static_cast<size_t>(eb);
+    } else if (arg == "--expect-sample") {
+      const char *val = need_val(arg);
+      uint64_t es = 0;
+      if (!val || !parse_u64(val, &es, 0) || es > 0xFFFFFFFFull) {
+        std::cerr << "Error: --expect-sample must be a 32-bit unsigned integer\n";
+        return 2;
+      }
+      expected_sample = static_cast<uint32_t>(es);
       check_sample = true;
     } else if (arg == "--test") {
       run_test = true;
     } else if (arg == "--live") {
       run_test = false;
+    } else {
+      std::cerr << "Error: unknown argument '" << arg << "'\n";
+      print_usage(argv[0]);
+      return 2;
     }
   }
 
@@ -225,7 +306,7 @@ int main(int argc, char **argv) {
 
     auto end_time = std::chrono::steady_clock::now();
     double elapsed_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
-    double total_mb = static_cast<double>(num_frames * frame_size) / (1024.0 * 1024.0);
+    double total_mb = static_cast<double>(receiver.stats().bytes_received) / (1024.0 * 1024.0);
     double throughput_mbps = (elapsed_ms > 0) ? (total_mb / (elapsed_ms / 1000.0)) : 0.0;
 
     bool passed = (receiver.stats().frames_received == static_cast<uint64_t>(num_frames)) &&
@@ -290,7 +371,10 @@ int main(int argc, char **argv) {
     double total_mb = static_cast<double>(receiver.stats().bytes_received) / (1024.0 * 1024.0);
     double throughput_mbps = (elapsed_ms > 0) ? (total_mb / (elapsed_ms / 1000.0)) : 0.0;
 
-    bool passed = !timed_out &&
+    bool missed_target = timed_out &&
+                         (live_target_frames > 0 &&
+                          receiver.stats().frames_received < static_cast<uint64_t>(live_target_frames));
+    bool passed = !missed_target &&
                   (live_target_frames <= 0 ||
                    receiver.stats().frames_received >= static_cast<uint64_t>(live_target_frames)) &&
                   (receiver.stats().errors == 0) &&
@@ -309,7 +393,7 @@ int main(int argc, char **argv) {
               << " Throughput      : " << throughput_mbps << " MB/s\n"
               << " Errors          : " << (receiver.stats().errors + inference.mismatch_count()) << "\n"
               << " Status          : " << (passed ? "PASS (Live Network Verified)" :
-                                           (timed_out ? "FAIL (Timeout)" : "FAIL")) << "\n"
+                                           (missed_target ? "FAIL (Timeout)" : "FAIL")) << "\n"
               << "========================================================\n"
               << std::flush;
 

@@ -121,6 +121,8 @@ static const hml_xport_ops g_xport_ops = {"m4-udp", xport_open, xport_send_frag,
 typedef struct {
   hml_control_t *ctl;
   hml_bridge_t *bridge;
+  pthread_mutex_t bridge_lock;
+  bool lock_init;
   hml_stream_t *st;
   hml_xport_t xport;
   uint16_t stream_id;
@@ -133,6 +135,41 @@ typedef struct {
   volatile sig_atomic_t run;
   pthread_t th;
 } dev_t;
+
+static hml_bridge_phase dev_bridge_phase(dev_t *d) {
+  pthread_mutex_lock(&d->bridge_lock);
+  hml_bridge_phase ph = hml_bridge_phase_of(d->bridge);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return ph;
+}
+
+static bool dev_bridge_is_streaming(dev_t *d) {
+  pthread_mutex_lock(&d->bridge_lock);
+  bool s = hml_bridge_is_streaming(d->bridge);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return s;
+}
+
+static hml_status dev_bridge_read32(dev_t *d, uint32_t addr, uint32_t *out) {
+  pthread_mutex_lock(&d->bridge_lock);
+  hml_status st = hml_bridge_read32(d->bridge, addr, out);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return st;
+}
+
+static hml_status dev_bridge_stub_get_dest(dev_t *d, hml_dest_cfg *out) {
+  pthread_mutex_lock(&d->bridge_lock);
+  hml_status st = hml_bridge_stub_get_dest(d->bridge, out);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return st;
+}
+
+static size_t dev_bridge_stub_dump(dev_t *d, char *buf, size_t cap) {
+  pthread_mutex_lock(&d->bridge_lock);
+  size_t n = hml_bridge_stub_dump(d->bridge, buf, cap);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return n;
+}
 
 static dev_t *g_dev_for_signal = NULL;
 static volatile sig_atomic_t g_stop = 0;
@@ -153,16 +190,26 @@ static void sleep_us(uint32_t us) {
 /* The bridge glue is wired with the bridge as context; the device needs its own
  * context for the data path, so the two are composed here. */
 static uint32_t dev_poke(void *ctx, uint32_t addr, uint32_t val, bool *ok) {
-  return hml_bridge_control_poke_cb()(((dev_t *)ctx)->bridge, addr, val, ok);
+  dev_t *d = (dev_t *)ctx;
+  pthread_mutex_lock(&d->bridge_lock);
+  uint32_t r = hml_bridge_control_poke_cb()(d->bridge, addr, val, ok);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return r;
 }
 
 static uint32_t dev_read(void *ctx, uint32_t addr, bool *ok) {
-  return hml_bridge_control_read_cb()(((dev_t *)ctx)->bridge, addr, ok);
+  dev_t *d = (dev_t *)ctx;
+  pthread_mutex_lock(&d->bridge_lock);
+  uint32_t r = hml_bridge_control_read_cb()(d->bridge, addr, ok);
+  pthread_mutex_unlock(&d->bridge_lock);
+  return r;
 }
 
 static void dev_set_dest(void *ctx, const hml_dest_cfg *cfg) {
   dev_t *d = (dev_t *)ctx;
+  pthread_mutex_lock(&d->bridge_lock);
   hml_bridge_control_set_dest_cb(d->bridge, cfg); /* phase + packetizer words */
+  pthread_mutex_unlock(&d->bridge_lock);
   d->dest = *cfg;
   d->have_dest = true;
   printf("device: dest kind=%u ipv4=%u.%u.%u.%u port=%u frame_size=%u\n", (unsigned)cfg->kind,
@@ -174,28 +221,34 @@ static void dev_set_dest(void *ctx, const hml_dest_cfg *cfg) {
 
 static void dev_start(void *ctx) {
   dev_t *d = (dev_t *)ctx;
+  pthread_mutex_lock(&d->bridge_lock);
   hml_bridge_control_start_cb(d->bridge);
-  if (!hml_bridge_is_streaming(d->bridge)) {
-    fprintf(stderr, "device: start refused (phase %s)\n",
-            hml_bridge_phase_str(hml_bridge_phase_of(d->bridge)));
+  bool active = hml_bridge_is_streaming(d->bridge);
+  hml_bridge_phase ph = hml_bridge_phase_of(d->bridge);
+  pthread_mutex_unlock(&d->bridge_lock);
+  if (!active) {
+    fprintf(stderr, "device: start refused (phase %s)\n", hml_bridge_phase_str(ph));
     fflush(stderr);
     return;
   }
   d->streaming = true;
-  printf("device: start phase=%s\n", hml_bridge_phase_str(hml_bridge_phase_of(d->bridge)));
+  printf("device: start phase=%s\n", hml_bridge_phase_str(ph));
   fflush(stdout);
 }
 
 static void dev_stop(void *ctx) {
   dev_t *d = (dev_t *)ctx;
+  pthread_mutex_lock(&d->bridge_lock);
   hml_bridge_control_stop_cb(d->bridge);
+  hml_bridge_phase ph = hml_bridge_phase_of(d->bridge);
+  pthread_mutex_unlock(&d->bridge_lock);
   d->streaming = false;
   if (d->st) {
     (void)hml_stream_close(d->st);
     d->st = NULL;
   }
   printf("device: stop frames_sent=%u phase=%s\n", (unsigned)d->frames_sent,
-         hml_bridge_phase_str(hml_bridge_phase_of(d->bridge)));
+         hml_bridge_phase_str(ph));
   fflush(stdout);
 }
 
@@ -272,6 +325,8 @@ static void build_dest(hml_dest_cfg *cfg, uint16_t data_port) {
 static hml_status open_device(dev_t *d, uint16_t ctrl_port, uint16_t disc_port, uint16_t reply_port,
                               bool beacon) {
   memset(d, 0, sizeof(*d));
+  if (pthread_mutex_init(&d->bridge_lock, NULL) != 0) return HML_ERR_UNKNOWN;
+  d->lock_init = true;
   d->xport.ops = &g_xport_ops;
   d->stream_id = 1u;
   d->pace_us = 500u;
@@ -289,11 +344,17 @@ static hml_status open_device(dev_t *d, uint16_t ctrl_port, uint16_t disc_port, 
   cfg.reply_port = reply_port;
 
   hml_status st = hml_bridge_stub_hml_device(&d->bridge);
-  if (st != HML_OK) return st;
+  if (st != HML_OK) {
+    pthread_mutex_destroy(&d->bridge_lock);
+    d->lock_init = false;
+    return st;
+  }
   st = hml_control_open(&d->ctl, &cfg);
   if (st != HML_OK) {
     hml_bridge_close(d->bridge);
     d->bridge = NULL;
+    pthread_mutex_destroy(&d->bridge_lock);
+    d->lock_init = false;
     return st;
   }
   st = hml_control_set_cbs(d->ctl, dev_set_dest, dev_start, dev_stop, dev_poke, d);
@@ -303,6 +364,8 @@ static hml_status open_device(dev_t *d, uint16_t ctrl_port, uint16_t disc_port, 
     hml_bridge_close(d->bridge);
     d->ctl = NULL;
     d->bridge = NULL;
+    pthread_mutex_destroy(&d->bridge_lock);
+    d->lock_init = false;
     return st;
   }
   printf("device: up ctrl=%u disc=%u reply=127.0.0.1:%u beacon=%s caps=0x%02x windows=%u\n",
@@ -316,6 +379,10 @@ static void close_device(dev_t *d) {
   if (d->st) (void)hml_stream_close(d->st);
   if (d->ctl) hml_control_close(d->ctl);
   if (d->bridge) hml_bridge_close(d->bridge);
+  if (d->lock_init) {
+    pthread_mutex_destroy(&d->bridge_lock);
+    d->lock_init = false;
+  }
   d->st = NULL;
   d->ctl = NULL;
   d->bridge = NULL;
@@ -404,7 +471,7 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
     hml_status st = hml_client_get_caps(cl, &uuid, &caps, &fw);
     step("init (caps)", st == HML_OK && uuid == DEMO_UUID && (caps & HML_CAP_BRIDGE) != 0u,
          "uuid=0x%08x caps=0x%02x fw=0x%08x phase=%s", (unsigned)uuid, (unsigned)caps,
-         (unsigned)fw, hml_bridge_phase_str(hml_bridge_phase_of(d.bridge)));
+         (unsigned)fw, hml_bridge_phase_str(dev_bridge_phase(&d)));
   }
 
   /* 2. GPIO reset poke */
@@ -413,8 +480,7 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
     hml_status st =
         hml_client_poke(cl, hml_bridge_stub_gpio_addr(HML_STUB_GPIO_REG_RESET), 1u, &rb);
     uint32_t flag = 0;
-    (void)hml_bridge_read32(d.bridge, hml_bridge_stub_gpio_addr(HML_STUB_GPIO_REG_RESET_FLAG),
-                            &flag);
+    (void)dev_bridge_read32(&d, hml_bridge_stub_gpio_addr(HML_STUB_GPIO_REG_RESET_FLAG), &flag);
     step("gpio reset poke", st == HML_OK && rb == 1u && flag == 1u,
          "reset rback=0x%08x flag=0x%08x", (unsigned)rb, (unsigned)flag);
   }
@@ -441,14 +507,14 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
     hml_status gt = hml_client_get_dest(cl, &got);
     hml_dest_cfg rb;
     memset(&rb, 0, sizeof(rb));
-    hml_status pt = hml_bridge_stub_get_dest(d.bridge, &rb);
+    hml_status pt = dev_bridge_stub_get_dest(&d, &rb);
     bool same = pt == HML_OK && memcmp(&want, &rb, sizeof(want)) == 0 &&
                 gt == HML_OK && memcmp(&want, &got, sizeof(want)) == 0;
     uint32_t ip = 0, port = 0;
-    (void)hml_bridge_read32(d.bridge, hml_bridge_stub_pktz_addr(HML_STUB_PKTZ_REG_IP), &ip);
-    (void)hml_bridge_read32(d.bridge, hml_bridge_stub_pktz_addr(HML_STUB_PKTZ_REG_PORT), &port);
+    (void)dev_bridge_read32(&d, hml_bridge_stub_pktz_addr(HML_STUB_PKTZ_REG_IP), &ip);
+    (void)dev_bridge_read32(&d, hml_bridge_stub_pktz_addr(HML_STUB_PKTZ_REG_PORT), &port);
     step("program packetizer dest", st == HML_OK && same, "phase=%s pktz ip=0x%08x port=%u rt=%s",
-         hml_bridge_phase_str(hml_bridge_phase_of(d.bridge)), (unsigned)ip, (unsigned)port,
+         hml_bridge_phase_str(dev_bridge_phase(&d)), (unsigned)ip, (unsigned)port,
          same ? "exact" : "DIFF");
   }
 
@@ -457,8 +523,8 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
     hml_status st = hml_client_start(cl);
     bool streaming = false;
     (void)hml_client_status(cl, &streaming);
-    step("start", st == HML_OK && streaming && hml_bridge_is_streaming(d.bridge),
-         "status=streaming phase=%s", hml_bridge_phase_str(hml_bridge_phase_of(d.bridge)));
+    step("start", st == HML_OK && streaming && dev_bridge_is_streaming(&d),
+         "status=streaming phase=%s", hml_bridge_phase_str(dev_bridge_phase(&d)));
   }
 
   /* 6. stream N frames, then a mid-stream exposure poke (must not tear) */
@@ -496,11 +562,12 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
     uint32_t after = 0;
     hml_status rs = hml_client_readback(cl, hml_bridge_stub_i2c_addr(DEMO_I2C_REG_EXPOSURE), &after);
     char dump[192];
-    (void)hml_bridge_stub_dump(d.bridge, dump, sizeof(dump));
+    (void)dev_bridge_stub_dump(&d, dump, sizeof(dump));
+    hml_bridge_phase ph = dev_bridge_phase(&d);
     step("stop + verify",
-         st == HML_OK && !streaming && !hml_bridge_is_streaming(d.bridge) && rs == HML_OK &&
-             after == 0xa5a5a5a5u && hml_bridge_phase_of(d.bridge) == HML_BRIDGE_PHASE_CONFIG,
-         "phase=%s poke survived=%s | %s", hml_bridge_phase_str(hml_bridge_phase_of(d.bridge)),
+         st == HML_OK && !streaming && !dev_bridge_is_streaming(&d) && rs == HML_OK &&
+             after == 0xa5a5a5a5u && ph == HML_BRIDGE_PHASE_CONFIG,
+         "phase=%s poke survived=%s | %s", hml_bridge_phase_str(ph),
          after == 0xa5a5a5a5u ? "yes" : "NO", dump);
   }
 

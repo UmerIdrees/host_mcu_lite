@@ -93,8 +93,23 @@ static void test_verbs_rx_lifecycle(void) {
   CHECK(buf != NULL, "buffer pointer valid");
   CHECK(hml_verbs_rx_get_buffer_size(rx) == 131072, "buffer size accessor valid");
 
-  /* Poll empty CQ */
+  /* Poll empty CQ and invalid arguments (must return negative hml_status) */
   hml_verbs_wc wc;
+  CHECK(hml_verbs_poll_cq(NULL, 1, &wc) == -(int)HML_ERR_ARG,
+        "poll_cq(NULL) returns negative HML_ERR_ARG");
+  CHECK(hml_verbs_poll_cq(rx, 0, &wc) == -(int)HML_ERR_ARG,
+        "poll_cq(max_entries=0) returns negative HML_ERR_ARG");
+  CHECK(hml_verbs_poll_cq(rx, 1, NULL) == -(int)HML_ERR_ARG,
+        "poll_cq(wc_list=NULL) returns negative HML_ERR_ARG");
+
+  /* Bounds & uint64_t wraparound guards on simulate_write_imm */
+  CHECK(hml_verbs_simulate_write_imm(rx, UINT64_MAX, "X", 1, 0x99) == HML_ERR_TOOLARGE,
+        "simulate_write_imm rejects uint64_t offset+len wraparound");
+  CHECK(hml_verbs_simulate_write_imm(rx, 131072, "X", 1, 0x99) == HML_ERR_TOOLARGE,
+        "simulate_write_imm rejects offset at end of buffer");
+  CHECK(hml_verbs_simulate_write_imm(rx, 131070, "XXXX", 4, 0x99) == HML_ERR_TOOLARGE,
+        "simulate_write_imm rejects straddling write");
+
   hml_status st = hml_verbs_poll_one(rx, &wc);
   CHECK(st == HML_ERR_AGAIN, "polling empty CQ returns HML_ERR_AGAIN");
 

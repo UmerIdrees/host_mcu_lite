@@ -470,7 +470,7 @@ hml_status hml_verbs_post_recv(hml_verbs_rx_t *rx, uint64_t wr_id) {
 }
 
 int hml_verbs_poll_cq(hml_verbs_rx_t *rx, int max_entries, hml_verbs_wc *wc_list) {
-  if (!rx || max_entries <= 0 || !wc_list) return (int)HML_ERR_ARG;
+  if (!rx || max_entries <= 0 || !wc_list) return -(int)HML_ERR_ARG;
 
   /* Check simulated CQ queue first (e.g. injected frames during self-test) */
   if (rx->cqe_count > 0) {
@@ -493,7 +493,7 @@ int hml_verbs_poll_cq(hml_verbs_rx_t *rx, int max_entries, hml_verbs_wc *wc_list
     struct ibv_wc ibv_wcs[32];
     int to_poll = max_entries < 32 ? max_entries : 32;
     int n = ibv_poll_cq(rx->cq, to_poll, ibv_wcs);
-    if (n < 0) return (int)HML_ERR_IO;
+    if (n < 0) return -(int)HML_ERR_IO;
 
     for (int i = 0; i < n; i++) {
       wc_list[i].wr_id    = ibv_wcs[i].wr_id;
@@ -519,7 +519,7 @@ int hml_verbs_poll_cq(hml_verbs_rx_t *rx, int max_entries, hml_verbs_wc *wc_list
 hml_status hml_verbs_poll_one(hml_verbs_rx_t *rx, hml_verbs_wc *wc_out) {
   if (!rx || !wc_out) return HML_ERR_ARG;
   int n = hml_verbs_poll_cq(rx, 1, wc_out);
-  if (n < 0) return (hml_status)n;
+  if (n < 0) return (hml_status)(-n);
   if (n == 0) return HML_ERR_AGAIN;
   return HML_OK;
 }
@@ -570,7 +570,8 @@ hml_status hml_verbs_simulate_write_imm(hml_verbs_rx_t *rx, uint64_t offset,
                                         const void *src, size_t len,
                                         uint32_t imm_data) {
   if (!rx) return HML_ERR_ARG;
-  if (offset + len > rx->buffer_size) return HML_ERR_TOOLARGE;
+  if (offset > (uint64_t)rx->buffer_size || len > (size_t)((uint64_t)rx->buffer_size - offset))
+    return HML_ERR_TOOLARGE;
 
   if (src && len > 0) {
     memcpy(rx->buffer + offset, src, len);

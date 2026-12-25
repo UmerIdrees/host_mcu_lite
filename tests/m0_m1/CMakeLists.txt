@@ -12,6 +12,7 @@ set(_HML_M0M1_EXTRA_libs_test_frame_codec "")
 set(_HML_M0M1_EXTRA_libs_test_reasm "hml_port_posix")  # reasm now taps hml_clock_us()
 set(_HML_M0M1_EXTRA_libs_test_stream "")
 set(_HML_M0M1_EXTRA_libs_test_latency "hml_port_posix")
+set(_HML_M0M1_EXTRA_libs_test_filestream "hml_filestream")
 set(_HML_M0M1_EXTRA_libs_test_loopback "hml_udp;hml_synth;hml_host;hml_port_posix;Threads::Threads")
 
 foreach(_src ${HML_M0M1_TEST_SRCS})

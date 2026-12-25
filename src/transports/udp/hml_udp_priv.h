@@ -15,14 +15,12 @@ const hml_xport_ops *hml_udp_ops(void);
 hml_status hml_udp_register(void);
 
 /*
- * hml_dest_cfg.ipv4 is network byte order while hml_sock_* takes a host-order
- * address (it applies htonl() itself). This is the portable conversion.
+ * hml_dest_cfg.ipv4 holds an IPv4 address as a host-order uint32_t with the
+ * first octet in the MSB (e.g. 0x7F000001u for 127.0.0.1, serialized on the
+ * wire via hml_put_be32), which is the exact format hml_sock_set_dest() takes
+ * before applying htonl(). Return it unchanged on all host endiannesses.
  */
-static inline uint32_t hml_ipv4_ne_to_host(uint32_t ip_ne) {
-  const uint16_t probe = 1;
-  if (*(const uint8_t *)&probe == 1u) return ip_ne; /* little endian */
-  return hml_bswap32(ip_ne);
-}
+static inline uint32_t hml_ipv4_ne_to_host(uint32_t ip_ne) { return ip_ne; }
 
 #ifdef __cplusplus
 }

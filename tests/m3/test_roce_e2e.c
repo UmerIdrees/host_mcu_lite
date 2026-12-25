@@ -23,6 +23,7 @@
 #include "hml/hml_crc.h"
 #include "hml/hml_port.h"
 #include "hml/hml_protocol.h"
+#include "hml/hml_sock.h"
 #include "hml/hml_transport.h"
 #include "hml_roce_demux.h"
 #include "hml_roce_priv.h"
@@ -55,6 +56,8 @@ typedef struct fault_state {
   unsigned emitted;    /* datagrams offered to the socket layer */
   unsigned dropped;    /* datagrams withheld from the socket layer */
   unsigned t1, t2;     /* FAULT_BAD_HEADER: absolute indices to corrupt */
+  uint8_t last_dg[HML_ROCE_DG_MAX];
+  size_t last_dg_len;
 } fault_state;
 
 static fault_state g_fault;
@@ -68,6 +71,10 @@ static bool fault_hook(void *ctx, unsigned idx, uint8_t *dg, size_t *len) {
   fault_state *f = (fault_state *)ctx;
   f->last_idx = idx;
   f->emitted++;
+  if (*len <= sizeof(f->last_dg)) {
+    memcpy(f->last_dg, dg, *len);
+    f->last_dg_len = *len;
+  }
   if (f->mode == FAULT_OFF) return false;
   f->seen++;
   if (f->mode == FAULT_DROP) {
@@ -379,7 +386,61 @@ int main(void) {
   T_CHECK(atomic_load(&s.delivered) == base + 1,
           "phase C: clean frame after misconfiguration was not delivered");
 
-  rx_stop(&s);
+  /* ---- phase D: exact-duplicate PSN must be ignored (no psn_gap, no re-write) ---- */
+  {
+    /* Send one 256-byte data-only write (no EOF) so its PSN is last_psn. */
+    uint8_t dup_pay[256];
+    memset(dup_pay, 0x5Au, sizeof(dup_pay));
+    hml_frame_hdr dh;
+    memset(&dh, 0, sizeof(dh));
+    dh.stream_id = 1;
+    dh.seq = 7000;
+    dh.frag_idx = 0;
+    dh.frag_cnt = 2;
+    dh.ts_us = hml_clock_us();
+    dh.payload_len = sizeof(dup_pay);
+    dh.flags = HML_FLAG_START; /* intentionally no END */
+    T_CHECK(tx_one(ops, &x, &dh, dup_pay, sizeof(dup_pay)) == HML_OK, "phase D data tx failed");
+
+    /* Wait until the demux consumes that datagram, then pause rx_thread to snapshot stats. */
+    uint64_t want_drained = (uint64_t)on_wire();
+    uint64_t dl = hml_clock_us() + 2000000ull;
+    while (atomic_load(&s.drained) < want_drained && hml_clock_us() < dl) sleep_us(1000);
+    rx_stop(&s);
+
+    hml_roce_stats before_dup;
+    hml_roce_rx_stats(s.rx, &before_dup);
+    T_CHECK(g_fault.last_dg_len > 0u, "phase D captured datagram");
+
+    /* Replay the exact same datagram (identical PSN -> fwd == 0). */
+    hml_sock_t *dup_sock = NULL;
+    T_CHECK(hml_sock_udp_create(&dup_sock, 0, 0, false) == HML_OK, "phase D dup sock create");
+    T_CHECK(hml_sock_set_dest(dup_sock, LOOPBACK, PORT) == HML_OK, "phase D dup sock dest");
+    T_CHECK(hml_sock_send(dup_sock, g_fault.last_dg, g_fault.last_dg_len) == HML_OK,
+            "phase D dup replay send");
+    hml_sock_close(dup_sock);
+
+    rx_start(&s);
+    dl = hml_clock_us() + 2000000ull;
+    while (atomic_load(&s.drained) < before_dup.pkts + 1u && hml_clock_us() < dl) sleep_us(1000);
+    rx_stop(&s);
+
+    hml_roce_stats after_dup;
+    hml_roce_rx_stats(s.rx, &after_dup);
+    T_CHECK(after_dup.pkts == before_dup.pkts + 1u, "phase D duplicate pkt reached demux");
+    T_CHECK(after_dup.psn_gaps == before_dup.psn_gaps,
+            "phase D exact duplicate PSN must not increment psn_gaps (%llu -> %llu)",
+            (unsigned long long)before_dup.psn_gaps, (unsigned long long)after_dup.psn_gaps);
+    T_CHECK(after_dup.writes == before_dup.writes,
+            "phase D exact duplicate PSN must not re-execute RDMA write (%llu -> %llu)",
+            (unsigned long long)before_dup.writes, (unsigned long long)after_dup.writes);
+    T_CHECK(after_dup.bytes == before_dup.bytes,
+            "phase D exact duplicate PSN must not double-count bytes (%llu -> %llu)",
+            (unsigned long long)before_dup.bytes, (unsigned long long)after_dup.bytes);
+    T_CHECK(after_dup.eof_frames == before_dup.eof_frames,
+            "phase D exact duplicate PSN must not emit EOF");
+  }
+
   hml_roce_rx_stats(s.rx, &st);
   printf(
       "  phase C: proto_err=%llu psn_gaps=%llu meta_drops=%llu\n",

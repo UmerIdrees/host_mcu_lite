@@ -93,8 +93,18 @@ static uint32_t dev_on_poke(void *ctx, uint32_t addr, uint32_t val, bool *ok) {
   return v;
 }
 
+typedef struct {
+  uint32_t magic;
+  dev_ctx_t *dev;
+} read_ctx_t;
+
 static uint32_t dev_on_read(void *ctx, uint32_t addr, bool *ok) {
-  dev_ctx_t *d = (dev_ctx_t *)ctx;
+  read_ctx_t *rc = (read_ctx_t *)ctx;
+  if (!rc || rc->magic != 0x52454144u || !rc->dev) {
+    *ok = false;
+    return 0;
+  }
+  dev_ctx_t *d = rc->dev;
   pthread_mutex_lock(&d->lock);
   if (addr >= DEV_REGS) {
     *ok = false;
@@ -424,8 +434,12 @@ int main(int argc, char **argv) {
     printf("FAIL hml_control_open: %d (port %u busy?)\n", (int)st, (unsigned)ctrl_port);
     return 1;
   }
+  /* Distinct read_ctx verifies hml_control_set_read_cb never clobbers cb_ctx. */
+  read_ctx_t rctx;
+  rctx.magic = 0x52454144u;
+  rctx.dev = &dev;
   CHECK_OK(hml_control_set_cbs(g_ctl, dev_on_set_dest, dev_on_start, dev_on_stop, dev_on_poke, &dev));
-  CHECK_OK(hml_control_set_read_cb(g_ctl, dev_on_read, &dev));
+  CHECK_OK(hml_control_set_read_cb(g_ctl, dev_on_read, &rctx));
 
   g_dev_run = 1;
   pthread_t th;

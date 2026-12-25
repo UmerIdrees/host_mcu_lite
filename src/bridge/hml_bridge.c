@@ -98,9 +98,11 @@ hml_status hml_bridge_add_periph(hml_bridge_t *b, const hml_bridge_periph *p) {
   if (nlen >= HML_BRIDGE_NAME_MAX) return HML_ERR_ARG;
   if (b->n_slot >= HML_BRIDGE_MAX_PERIPH) return HML_ERR_NOMEM;
 
+  const uint64_t p_end = (uint64_t)p->base + (uint64_t)p->size;
   for (unsigned i = 0; i < b->n_slot; i++) {
     if (strcmp(b->slot[i].name, p->name) == 0) return HML_ERR_STATE; /* duplicate */
-    if (p->base < b->slot[i].base + b->slot[i].size && b->slot[i].base < p->base + p->size)
+    const uint64_t s_end = (uint64_t)b->slot[i].base + (uint64_t)b->slot[i].size;
+    if ((uint64_t)p->base < s_end && (uint64_t)b->slot[i].base < p_end)
       return HML_ERR_STATE; /* overlapping windows */
   }
 

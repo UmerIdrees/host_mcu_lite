@@ -164,6 +164,32 @@ static void test_overlap_and_removal(hml_bridge_t *b) {
   T_ST(hml_bridge_remove_periph(b, "abuts"), HML_ERR_STATE, "remove twice");
   T_ST(hml_bridge_remove_periph(b, "nope"), HML_ERR_STATE, "remove unknown");
 
+  /* Top-of-32-bit-space window (base + size == 0x100000000ull): overlap check
+   * must not wrap in uint32_t arithmetic. */
+  p.name = "top_win";
+  p.base = 0xFFFF0000u;
+  p.size = 0x10000u;
+  T_ST(hml_bridge_add_periph(b, &p), HML_OK, "window ending at 2^32");
+
+  p.name = "top_overlap_hi";
+  p.base = 0xFFFF8000u;
+  p.size = 0x1000u;
+  T_ST(hml_bridge_add_periph(b, &p), HML_ERR_STATE, "overlap inside top window rejected");
+
+  p.name = "top_overlap_lo";
+  p.base = 0xFFFE8000u;
+  p.size = 0x10000u;
+  T_ST(hml_bridge_add_periph(b, &p), HML_ERR_STATE, "straddling overlap at top window rejected");
+
+  p.name = "below_top";
+  p.base = 0xFFFE0000u;
+  p.size = 0x10000u;
+  T_ST(hml_bridge_add_periph(b, &p), HML_OK, "abutting window below top_win allowed");
+
+  T_ST(hml_bridge_remove_periph(b, "below_top"), HML_OK, "remove below_top");
+  T_ST(hml_bridge_remove_periph(b, "top_win"), HML_OK, "remove top_win");
+  T_EQ_U(hml_bridge_periph_count(b), 4u, "count restored after top_win test");
+
   /* Bad arguments. */
   p.name = "";
   T_ST(hml_bridge_add_periph(b, &p), HML_ERR_ARG, "empty name");

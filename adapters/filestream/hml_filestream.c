@@ -22,7 +22,8 @@ typedef struct hml_fs_impl {
   hml_fs_cfg cfg;
   FILE *f;
   uint8_t *buf;      /* payload of the record in flight */
-  size_t buf_len;    /* its length, 0 when none is loaded */
+  size_t buf_cap;    /* allocated capacity of buf */
+  size_t buf_len;    /* payload length of the loaded record, 0 when none is loaded */
   size_t buf_off;    /* cursor into it */
   bool loaded;       /* buf holds a record */
   bool eof;          /* clean end of file reached */
@@ -118,14 +119,14 @@ static hml_status fs_load(hml_fs_impl *im) {
     return HML_ERR_TOOLARGE;
   }
 
-  if (im->buf_len < (size_t)len) {
+  if (im->buf_cap < (size_t)len) {
     uint8_t *grown = (uint8_t *)realloc(im->buf, (size_t)len);
     if (!grown) {
       snprintf(im->err, sizeof(im->err), "out of memory for a %lu byte frame", (unsigned long)len);
       return HML_ERR_NOMEM;
     }
     im->buf = grown;
-    im->buf_len = (size_t)len;
+    im->buf_cap = (size_t)len;
   }
 
   size_t got = fread(im->buf, 1, (size_t)len, im->f);
@@ -138,6 +139,7 @@ static hml_status fs_load(hml_fs_impl *im) {
     return HML_ERR_CRC;
   }
 
+  im->buf_len = (size_t)len;
   im->st.frame_crc = hml_crc16(im->buf, (size_t)len);
   im->st.file_crc = fs_chain(im->st.file_crc, im->st.frame_crc, len);
   im->st.frame_bytes = (size_t)len;

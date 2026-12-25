@@ -343,7 +343,7 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
   if (r->have_psn) {
     uint32_t fwd = (psn - r->last_psn) & HML_RX_PSN_MASK;
     if (fwd != 1u) {
-      if (fwd >= 0x800000u) return; /* stale / duplicated PSN: ignore it */
+      if (fwd == 0u || fwd >= 0x800000u) return; /* exact dup or stale PSN: ignore */
       r->st.psn_gaps++;
     }
   }

@@ -43,6 +43,7 @@ struct hml_control {
   hml_ctrl_poke_cb on_poke;
   hml_ctrl_read_cb on_read;
   void *cb_ctx;
+  void *read_ctx;
 
   hml_dest_cfg dest;
   bool have_dest;
@@ -121,7 +122,7 @@ hml_status hml_control_set_cbs(hml_control_t *c, hml_ctrl_set_dest_cb on_set_des
 hml_status hml_control_set_read_cb(hml_control_t *c, hml_ctrl_read_cb on_read, void *ctx) {
   if (!c) return HML_ERR_ARG;
   c->on_read = on_read;
-  if (on_read) c->cb_ctx = ctx;
+  c->read_ctx = ctx;
   return HML_OK;
 }
 
@@ -334,7 +335,7 @@ static void handle_req(hml_control_t *c, const hml_ctrl_msg *m, const uint8_t *p
         break;
       }
       bool ok = false;
-      uint32_t val = c->on_read(c->cb_ctx, addr, &ok);
+      uint32_t val = c->on_read(c->read_ctx, addr, &ok);
       if (!ok) {
         send_status(c, HML_OP_READBACK, HML_ERR_STATE);
         break;

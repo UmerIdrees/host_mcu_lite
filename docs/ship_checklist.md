@@ -14,10 +14,10 @@ Version: `0.2.0` (from `include/hml/hml_types.h`). Protocol version: `1`
 | Tier | What it is | Status |
 | --- | --- | --- |
 | **T0** | Framed UDP data plane, `hml_gen` -> `hml_host`, all platforms | **DONE** (host & Renode emulated MCU) |
-| **T1a** | IBTA Volume 1 + Annex A17 RoCEv2 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`, `--imm`), `hml_gen_roce` -> `hml_host_roce` / `hml_rxe_interop` | **DONE & VERIFIED LIVE** (Annex A17 spec + PCAP + ASan/UBSan + ARM M4 3,283 B Flash + live Linux 6.18 `rdma_rxe` `--wire udp` & `--wire raw`: `7,503/7,503 B`, `0` errors) |
+| **T1a** | IBTA Volume 1 + Annex A17 RoCEv2 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`, `--imm`), `hml_gen_roce` -> `hml_host_roce` / `hml_rxe_interop` | **DONE & VERIFIED LIVE** (Annex A17 spec + PCAP + ASan/UBSan + ARM M4 3,291 B Flash + live Linux 6.18 `rdma_rxe` `--wire udp` & `--wire raw`: `7,503/7,503 B`, `0` errors) |
 | **T1b** | Soft-RoCE (`rdma_rxe` / `hml_rxe_interop`) live kernel UC QP wire-interop lab | **DONE & VERIFIED LIVE** (`sudo ./host/soft_roce/run_lab.sh` on Linux 6.18: `rxe_host` UC QP, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs, `0` byte errors in both `--wire udp` and `--wire raw`) |
-| **Holoscan AI** | NVIDIA Holoscan Custom Operator (`HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` + `hml_dlpack_receiver.py --selftest`) |
-| **Renode E2E** | STM32F767ZI Cortex-M7 DMA -> lwIP ARP -> Wire -> Holoscan Graph | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, skips with 77 when Renode absent) |
+| **Holoscan AI** | Multi-tier receiver (`HmlReceiverEngine` / `HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` [5 in-process + 1 loopback control] + `hml_dlpack_receiver.py --selftest`) |
+| **Renode E2E** | 4-stage harness: STM32F767ZI MAC/ARP wire check + sequential UDP/Verbs pipeline self-tests | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, skips with 77 when Renode absent) |
 | **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 48/48 tests passed, zero defects) |
 | **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 10,418 B full [3,291 B RoCEv2] / 1,790 B sender-only Flash; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |

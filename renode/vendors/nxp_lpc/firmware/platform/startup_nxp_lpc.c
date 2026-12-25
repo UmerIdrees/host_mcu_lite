@@ -160,24 +160,27 @@ static void uart_init(void) {
 /* documented for a tick-based MCU port in ports/freertos_lwip.               */
 /* ------------------------------------------------------------------------- */
 uint64_t hml_clock_us(void) {
-  return ((uint64_t)xTaskGetTickCount() * 1000000ull) / ((uint64_t)portTICK_PERIOD_MS * 1000ull);
+  return (uint64_t)xTaskGetTickCount() * (uint64_t)portTICK_PERIOD_MS * 1000ull;
 }
 
 /* ------------------------------------------------------------------------- */
 /* newlib heap: a monotonic bump allocator over the linker-defined region.     */
 /* ------------------------------------------------------------------------- */
 void *_sbrk(int incr) {
-  static uint32_t *brk = NULL;
-  uint32_t *prev;
+  static uint8_t *brk = NULL;
+  uint8_t *const heap_start = (uint8_t *)(uintptr_t)&__heap_start__;
+  uint8_t *const heap_end = (uint8_t *)(uintptr_t)&__heap_end__;
 
-  if (brk == NULL) brk = &__heap_start__;
-  prev = brk;
+  if (brk == NULL) brk = heap_start;
+  uint8_t *prev = brk;
   if (incr < 0) {
-    if (brk + incr < &__heap_start__) return (void *)-1; /* never shrink below the start */
-    brk += incr;
+    size_t dec = (size_t)(-(int64_t)incr);
+    if (dec > (size_t)(brk - heap_start)) return (void *)-1; /* never shrink below the start */
+    brk -= dec;
   } else {
-    if (brk + (incr / (int)sizeof(uint32_t)) >= &__heap_end__) return (void *)-1;
-    brk += incr / (int)sizeof(uint32_t);
+    size_t inc = ((size_t)incr + 7u) & ~(size_t)7u;
+    if (inc > (size_t)(heap_end - brk)) return (void *)-1;
+    brk += inc;
   }
   return (void *)prev;
 }

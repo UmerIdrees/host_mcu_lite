@@ -696,7 +696,9 @@ int hml_mcu_demo_run(const hml_mcu_demo_cfg *cfg, const hml_mcu_demo_io *io,
   l = put_str(l, " reasm-buffers-bytes=");
   l = put_u32(l, cap * 2u);
   l = put_str(l, " (the two hml_reasm_open buffers; the heap must also hold "
-                 "sizeof(hml_reasm_ctx)=9488, see board_config.h)");
+                 "sizeof(hml_reasm_ctx)=");
+  l = put_u32(l, (uint32_t)hml_reasm_ctx_size());
+  l = put_str(l, ", see board_config.h)");
   emit_line(HML_MCU_DEMO_MARK_NOTE, l);
 
   l = ln(buf, sizeof(buf));

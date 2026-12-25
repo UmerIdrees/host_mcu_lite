@@ -279,9 +279,13 @@ int hml_mcu_net_demo_run(void) {
       /* Keep bytes 0..3 = 0xA0..0xA3 across all frames; vary tail byte per frame. */
       payload[sizeof(payload) - 1u] = (uint8_t)((0xAFu + f) & 0xFFu);
       vTaskDelay(pdMS_TO_TICKS(10u));
-      st = udp->send_frag(&xport, &hdr, payload, sizeof(payload));
-      for (unsigned i = 0u; i < DEMO_POLL_SPINS; i++) {
-        hml_netif_poll();
+      for (unsigned attempt = 0u; attempt < 4u; attempt++) {
+        st = udp->send_frag(&xport, &hdr, payload, sizeof(payload));
+        for (unsigned i = 0u; i < DEMO_POLL_SPINS; i++) {
+          hml_netif_poll();
+        }
+        if (st != HML_ERR_AGAIN) break;
+        vTaskDelay(pdMS_TO_TICKS(10u));
       }
       if (st != HML_OK) {
         break;
@@ -320,7 +324,8 @@ int hml_mcu_net_demo_run(void) {
    * A send that returned HML_OK with an unmoved transmit counter is treated as a
    * FAILURE, because "the stack accepted it" is not "it went out" and conflating
    * the two is the exact bug this example exists to avoid. */
-  const bool sent_ok = (st == HML_OK) && (eth_tx > frames_after_open);
+  const bool sent_ok =
+      (st == HML_OK) && (eth_tx > frames_after_open) && (frames_sent == (uint32_t)HML_NET_DEMO_FRAMES);
   /* At least one non-ARP frame left, counted from the driver's own ARP tally
    * rather than assumed to be "two frames". "Two frames" was a proxy for "one
    * request plus one datagram" and it is wrong twice over: it cannot tell a

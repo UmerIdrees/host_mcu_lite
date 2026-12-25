@@ -477,7 +477,7 @@ hml_eth_status_t hml_eth_recv(void *out, size_t cap, size_t *out_len, int timeou
       if (len != 0u) {
         hml_eth_status_t result = HML_ETH_OK;
 
-        if (len > cap) {
+        if (len > cap || len > HML_ETH_FRAME_STRIDE) {
           result = HML_ETH_ERR_TOO_LONG;
         } else {
           const uint8_t *const src = hml_eth_rx_owner[hml_eth_rx_next];

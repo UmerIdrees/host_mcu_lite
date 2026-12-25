@@ -70,6 +70,7 @@ static void wait_ticks(TickType_t want) {
     while ((HML_STUB_SYST_CSR & HML_STUB_SYST_COUNTFLAG) == 0u) {
       if (++spins > HML_STUB_SPIN_BUDGET) {
         g_systick_stalled = 1;
+        g_ticks++;
         return; /* count the tick anyway: never hang, always make progress */
       }
     }

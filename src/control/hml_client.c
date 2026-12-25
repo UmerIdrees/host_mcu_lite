@@ -104,15 +104,26 @@ static hml_status xchg(hml_client_t *c, uint8_t op, const uint8_t *payload, uint
 
   uint64_t t0 = hml_clock_us();
   uint64_t budget = (uint64_t)c->timeout_ms * 1000ull;
+  bool tried_once = false;
   for (;;) {
-    uint64_t elapsed = hml_clock_us() - t0;
-    if (elapsed >= budget) return HML_ERR_TIMEOUT;
-    int wait = (int)((budget - elapsed) / 1000ull);
-    if (wait <= 0) wait = 1;
+    int wait = 0;
+    if (budget > 0ull) {
+      uint64_t elapsed = hml_clock_us() - t0;
+      if (elapsed >= budget) return HML_ERR_TIMEOUT;
+      uint64_t rem_ms = (budget - elapsed) / 1000ull;
+      if (rem_ms == 0ull) rem_ms = 1ull;
+      wait = (rem_ms > 0x7fffffffu) ? 0x7fffffff : (int)rem_ms;
+    } else if (tried_once) {
+      return HML_ERR_TIMEOUT;
+    }
+    tried_once = true;
 
     size_t got = 0;
     st = hml_sock_recv(c->ctrl, c->rx, sizeof(c->rx), &got, wait);
-    if (st == HML_ERR_TIMEOUT || st == HML_ERR_AGAIN) continue;
+    if (st == HML_ERR_TIMEOUT || st == HML_ERR_AGAIN) {
+      if (budget == 0ull) return HML_ERR_TIMEOUT;
+      continue;
+    }
     if (st != HML_OK) return st;
 
     hml_ctrl_msg m;
@@ -149,19 +160,31 @@ hml_status hml_client_discover(hml_client_t *c, int timeout_ms, uint32_t *uuid_o
                                uint32_t *caps_out, uint32_t *fw_out, uint64_t *ts_out) {
   if (!c || !c->peer_set) return HML_ERR_ARG;
   if (!c->disc) return HML_ERR_NOTSUP;
-  if (timeout_ms < 0) timeout_ms = (int)c->timeout_ms;
+  if (timeout_ms < 0)
+    timeout_ms = (int)(c->timeout_ms > 0x7fffffffu ? 0x7fffffffu : c->timeout_ms);
 
   uint64_t t0 = hml_clock_us();
   uint64_t budget = (uint64_t)timeout_ms * 1000ull;
+  bool tried_once = false;
   for (;;) {
-    uint64_t elapsed = hml_clock_us() - t0;
-    if (elapsed >= budget) return HML_ERR_TIMEOUT;
-    int wait = (int)((budget - elapsed) / 1000ull);
-    if (wait <= 0) wait = 1;
+    int wait = 0;
+    if (budget > 0ull) {
+      uint64_t elapsed = hml_clock_us() - t0;
+      if (elapsed >= budget) return HML_ERR_TIMEOUT;
+      uint64_t rem_ms = (budget - elapsed) / 1000ull;
+      if (rem_ms == 0ull) rem_ms = 1ull;
+      wait = (rem_ms > 0x7fffffffu) ? 0x7fffffff : (int)rem_ms;
+    } else if (tried_once) {
+      return HML_ERR_TIMEOUT;
+    }
+    tried_once = true;
 
     size_t got = 0;
     hml_status st = hml_sock_recv(c->disc, c->rx, sizeof(c->rx), &got, wait);
-    if (st == HML_ERR_TIMEOUT || st == HML_ERR_AGAIN) continue;
+    if (st == HML_ERR_TIMEOUT || st == HML_ERR_AGAIN) {
+      if (budget == 0ull) return HML_ERR_TIMEOUT;
+      continue;
+    }
     if (st != HML_OK) return st;
 
     hml_beacon b;

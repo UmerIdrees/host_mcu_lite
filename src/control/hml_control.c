@@ -382,6 +382,8 @@ hml_status hml_control_poll(hml_control_t *c, int timeout_ms) {
     int wait;
     if (timeout_ms < 0) {
       wait = -1;
+    } else if (timeout_ms == 0) {
+      wait = 0;
     } else {
       uint32_t spent = now_ms_since(t0);
       if (spent >= (uint32_t)timeout_ms) return HML_ERR_AGAIN;

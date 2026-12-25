@@ -398,6 +398,71 @@ static void test_unknown_op(hml_client_t *cli, dev_ctx_t *dev, uint16_t ctrl_por
   hml_sock_close(probe);
 }
 
+/* Regression: hml_control_poll(c, 0) must actually poll the socket once rather
+ * than immediately returning HML_ERR_AGAIN before recv(). */
+static void test_nonblocking_poll(uint16_t nb_ctrl_port, uint16_t nb_probe_port) {
+  hml_control_cfg cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.ctrl_port = nb_ctrl_port;
+  cfg.disc_port = 0;
+  cfg.beacon_enable = false;
+  cfg.reply_ip = HML_IP_LOOPBACK;
+  cfg.reply_port = nb_probe_port;
+
+  hml_control_t *nb = NULL;
+  CHECK_OK(hml_control_open(&nb, &cfg));
+  if (!nb) return;
+
+  /* Empty socket -> immediate HML_ERR_AGAIN */
+  CHECK(hml_control_poll(nb, 0) == HML_ERR_AGAIN, "empty non-blocking poll must return AGAIN");
+
+  hml_sock_t *probe = NULL;
+  CHECK_OK(hml_sock_udp_create(&probe, HML_IP_ANY, nb_probe_port, false));
+  if (probe) {
+    uint8_t tok[4];
+    hml_put_be32(tok, 0x13572468u);
+    uint8_t req[HML_CTRL_HDR_SIZE + 4u + 2u];
+    hml_ctrl_msg m;
+    memset(&m, 0, sizeof(m));
+    m.op = HML_OP_PING;
+    m.flags = HML_CTRL_FLAG_REQ;
+    m.payload = tok;
+    m.payload_len = 4;
+    uint16_t n = 0;
+    hml_ctrl_fill(&m, req, (uint16_t)sizeof(req), &n);
+    CHECK_OK(probe_send(probe, req, n, nb_ctrl_port));
+    sleep_ms(10);
+
+    /* Queued packet MUST be received and answered by hml_control_poll(nb, 0) */
+    CHECK(hml_control_poll(nb, 0) == HML_OK,
+          "non-blocking poll(0) must receive queued PING request");
+
+    uint8_t resp[64];
+    size_t got = 0;
+    CHECK_OK(hml_sock_recv(probe, resp, sizeof(resp), &got, 500));
+    hml_ctrl_msg r;
+    const uint8_t *pl = NULL;
+    CHECK(hml_ctrl_parse(resp, got, &r, &pl) == HML_OK, "non-blocking PING response valid");
+    CHECK(r.op == HML_OP_PING && r.payload_len == 4 && hml_get_be32(pl) == 0x13572468u,
+          "non-blocking PING echoed token");
+    hml_sock_close(probe);
+  }
+
+  /* Client timeout_ms == 0 against silent port must return TIMEOUT cleanly without hanging. */
+  hml_client_t *cli0 = NULL;
+  CHECK_OK(hml_client_open(&cli0, (uint16_t)(nb_probe_port + 1u)));
+  if (cli0) {
+    CHECK_OK(hml_client_set_peer(cli0, HML_IP_LOOPBACK, nb_ctrl_port, 0));
+    CHECK_OK(hml_client_set_timeout(cli0, 0u));
+    uint32_t out_tok = 0;
+    CHECK(hml_client_ping(cli0, 0x42u, &out_tok) == HML_ERR_TIMEOUT,
+          "client timeout=0 against unpolled server returns HML_ERR_TIMEOUT");
+    hml_client_close(cli0);
+  }
+
+  hml_control_close(nb);
+}
+
 int main(int argc, char **argv) {
   uint16_t base = 45502;
   if (argc > 1) {
@@ -465,6 +530,7 @@ int main(int argc, char **argv) {
   test_lifecycle(cli, &dev, ctrl_port, disc_port);
   test_faults(cli, &dev, ctrl_port, probe_port + 100u);
   test_unknown_op(cli, &dev, ctrl_port, probe_port + 200u, client_port);
+  test_nonblocking_poll((uint16_t)(probe_port + 300u), (uint16_t)(probe_port + 301u));
 
   g_dev_run = 0;
   pthread_join(th, NULL);

@@ -30,20 +30,47 @@ using hml::dlpack::kDLCUDA;
 // Downstream AI inference simulation operator
 class MockInferenceOp {
  public:
-  explicit MockInferenceOp(const std::string &model_name = "sensor_resnet18")
-      : model_name_(model_name), processed_count_(0) {}
+  explicit MockInferenceOp(const std::string &model_name = "sensor_resnet18",
+                           size_t expected_bytes = 0,
+                           bool check_sample = false,
+                           uint32_t expected_sample = 0)
+      : model_name_(model_name),
+        expected_bytes_(expected_bytes),
+        check_sample_(check_sample),
+        expected_sample_(expected_sample),
+        processed_count_(0),
+        mismatch_count_(0) {}
 
   bool process_tensor(DLManagedTensor *tensor, uint64_t frame_seq) {
     if (!tensor) return false;
 
     auto &dl = tensor->dl_tensor;
     const char *dev_name = (dl.device.device_type == kDLCUDA) ? "CUDA (GPU VRAM)" : "CPU (Host RAM)";
-    size_t num_bytes = dl.shape[0];
+    size_t num_bytes = (dl.ndim > 0 && dl.shape && dl.shape[0] > 0)
+                           ? static_cast<size_t>(dl.shape[0])
+                           : 0u;
 
-    // Compute simple checksum or verify first bytes if accessible on CPU
+    // Safely inspect first 4 bytes if accessible on CPU
     uint32_t sample = 0;
-    if (dl.device.device_type == kDLCPU && dl.data) {
-      sample = *reinterpret_cast<const uint32_t *>(dl.data);
+    bool have_sample = false;
+    if (dl.device.device_type == kDLCPU && dl.data && num_bytes >= sizeof(uint32_t)) {
+      std::memcpy(&sample, dl.data, sizeof(sample));
+      have_sample = true;
+    }
+
+    bool ok = true;
+    if (expected_bytes_ > 0 && num_bytes != expected_bytes_) {
+      std::cerr << "  [InferenceOp] ERROR frame #" << frame_seq
+                << ": expected " << expected_bytes_ << " B, got " << num_bytes << " B\n";
+      mismatch_count_++;
+      ok = false;
+    }
+    if (check_sample_ && have_sample && sample != expected_sample_) {
+      std::cerr << "  [InferenceOp] ERROR frame #" << frame_seq
+                << ": expected sample 0x" << std::hex << expected_sample_
+                << ", got 0x" << sample << std::dec << "\n";
+      mismatch_count_++;
+      ok = false;
     }
 
     std::cout << "  [InferenceOp] Processed frame #" << frame_seq
@@ -53,14 +80,19 @@ class MockInferenceOp {
               << " | Sample: 0x" << std::hex << sample << std::dec << "\n";
 
     processed_count_++;
-    return true;
+    return ok;
   }
 
   uint64_t processed_count() const { return processed_count_; }
+  uint64_t mismatch_count() const { return mismatch_count_; }
 
  private:
   std::string model_name_;
+  size_t expected_bytes_;
+  bool check_sample_;
+  uint32_t expected_sample_;
   uint64_t processed_count_;
+  uint64_t mismatch_count_;
 };
 
 static void print_usage(const char *prog) {
@@ -69,8 +101,11 @@ static void print_usage(const char *prog) {
             << "  --tier <auto|cpu|gpu_indirect|gpu_direct>  Target memory tier (default: auto)\n"
             << "  --qp-type <rc|uc>             Verbs Queue Pair type (default: rc)\n"
             << "  --port <port>                 Data port (default: 55101)\n"
-            << "  --frames <N>                  Frames to process in self-test (default: 10)\n"
-            << "  --size <bytes>                Frame size in bytes (default: 4096)\n"
+            << "  --frames <N>                  Frames to process (default: 10 in --test; 0 = unlimited in --live)\n"
+            << "  --size <bytes>                Frame size in bytes for --test (default: 4096)\n"
+            << "  --timeout-ms <ms>             Overall deadline in ms for --live (default: 0 = unlimited)\n"
+            << "  --expected-bytes <bytes>      Assert each received tensor size matches <bytes> (0 = disabled)\n"
+            << "  --expect-sample <hex>         Assert first 4 CPU bytes match little-endian u32 <hex>\n"
             << "  --test                        Run self-contained pipeline test (default)\n"
             << "  --live                        Listen for live incoming network frames\n"
             << "  --help                        Show this message\n";
@@ -85,7 +120,12 @@ int main(int argc, char **argv) {
   cfg.max_frame_bytes = 65536;
 
   int num_frames = 10;
+  bool frames_explicit = false;
   size_t frame_size = 4096;
+  int timeout_ms = 0;
+  size_t expected_bytes = 0;
+  bool check_sample = false;
+  uint32_t expected_sample = 0;
   bool run_test = true;
 
   for (int i = 1; i < argc; ++i) {
@@ -112,14 +152,24 @@ int main(int argc, char **argv) {
       cfg.udp_port = static_cast<uint16_t>(std::atoi(argv[++i]));
     } else if (arg == "--frames" && i + 1 < argc) {
       num_frames = std::atoi(argv[++i]);
+      frames_explicit = true;
     } else if (arg == "--size" && i + 1 < argc) {
       frame_size = static_cast<size_t>(std::atoi(argv[++i]));
+    } else if (arg == "--timeout-ms" && i + 1 < argc) {
+      timeout_ms = std::atoi(argv[++i]);
+    } else if (arg == "--expected-bytes" && i + 1 < argc) {
+      expected_bytes = static_cast<size_t>(std::strtoull(argv[++i], nullptr, 0));
+    } else if (arg == "--expect-sample" && i + 1 < argc) {
+      expected_sample = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+      check_sample = true;
     } else if (arg == "--test") {
       run_test = true;
     } else if (arg == "--live") {
       run_test = false;
     }
   }
+
+  const int live_target_frames = frames_explicit ? num_frames : 0;
 
   std::cout << "========================================================\n"
             << "  NVIDIA Holoscan Multi-Tier Ingestion Bridge\n"
@@ -143,7 +193,7 @@ int main(int argc, char **argv) {
             << (receiver.config().tier == MemoryTier::kGpuDirect ? "Tier 3 (GPU-Direct RDMA)" :
                (receiver.config().tier == MemoryTier::kGpuIndirect ? "Tier 2 (GPU-Indirect DMA)" : "Tier 1 (CPU-Only)")) << "\n\n";
 
-  MockInferenceOp inference("holoscan_ai_pipeline");
+  MockInferenceOp inference("holoscan_ai_pipeline", expected_bytes, check_sample, expected_sample);
 
   if (run_test) {
     std::cout << "Running end-to-end pipeline ingestion test with "
@@ -178,6 +228,10 @@ int main(int argc, char **argv) {
     double total_mb = static_cast<double>(num_frames * frame_size) / (1024.0 * 1024.0);
     double throughput_mbps = (elapsed_ms > 0) ? (total_mb / (elapsed_ms / 1000.0)) : 0.0;
 
+    bool passed = (receiver.stats().frames_received == static_cast<uint64_t>(num_frames)) &&
+                  (receiver.stats().errors == 0) &&
+                  (inference.mismatch_count() == 0);
+
     std::cout << "\n========================================================\n"
               << " Pipeline Execution Summary\n"
               << "========================================================\n"
@@ -185,16 +239,44 @@ int main(int argc, char **argv) {
               << " Total Bytes     : " << receiver.stats().bytes_received << " B\n"
               << " Duration        : " << elapsed_ms << " ms\n"
               << " Throughput      : " << throughput_mbps << " MB/s\n"
-              << " Errors          : " << receiver.stats().errors << "\n"
-              << " Status          : " << ((receiver.stats().frames_received == static_cast<uint64_t>(num_frames)) ? "PASS (100% Zero-Drop)" : "FAIL") << "\n"
+              << " Errors          : " << (receiver.stats().errors + inference.mismatch_count()) << "\n"
+              << " Status          : " << (passed ? "PASS (100% Zero-Drop)" : "FAIL") << "\n"
               << "========================================================\n";
 
-    return (receiver.stats().frames_received == static_cast<uint64_t>(num_frames)) ? 0 : 1;
+    return passed ? 0 : 1;
   } else {
-    std::cout << "Listening for incoming sensor frames on port " << cfg.udp_port << "... (Ctrl+C to stop)\n";
+    std::cout << "Listening for incoming sensor frames on port " << cfg.udp_port;
+    if (live_target_frames > 0) {
+      std::cout << " (target: " << live_target_frames << " frames";
+      if (timeout_ms > 0) std::cout << ", timeout: " << timeout_ms << " ms";
+      std::cout << ")";
+    } else if (timeout_ms > 0) {
+      std::cout << " (timeout: " << timeout_ms << " ms)";
+    } else {
+      std::cout << "... (Ctrl+C to stop)";
+    }
+    std::cout << "\n" << std::flush;
+
+    auto start_time = std::chrono::steady_clock::now();
+    auto deadline = (timeout_ms > 0)
+                        ? (start_time + std::chrono::milliseconds(timeout_ms))
+                        : std::chrono::steady_clock::time_point::max();
     uint64_t frame_seq = 0;
-    while (true) {
-      DLManagedTensor *tensor = receiver.poll_frame(100);
+    bool timed_out = false;
+
+    while (live_target_frames <= 0 || frame_seq < static_cast<uint64_t>(live_target_frames)) {
+      int poll_ms = 100;
+      if (timeout_ms > 0) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+          timed_out = true;
+          break;
+        }
+        auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        if (rem < poll_ms) poll_ms = static_cast<int>(rem > 0 ? rem : 1);
+      }
+
+      DLManagedTensor *tensor = receiver.poll_frame(poll_ms);
       if (tensor) {
         inference.process_tensor(tensor, frame_seq++);
         if (tensor->deleter) {
@@ -202,6 +284,36 @@ int main(int argc, char **argv) {
         }
       }
     }
+
+    auto end_time = std::chrono::steady_clock::now();
+    double elapsed_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
+    double total_mb = static_cast<double>(receiver.stats().bytes_received) / (1024.0 * 1024.0);
+    double throughput_mbps = (elapsed_ms > 0) ? (total_mb / (elapsed_ms / 1000.0)) : 0.0;
+
+    bool passed = !timed_out &&
+                  (live_target_frames <= 0 ||
+                   receiver.stats().frames_received >= static_cast<uint64_t>(live_target_frames)) &&
+                  (receiver.stats().errors == 0) &&
+                  (inference.mismatch_count() == 0);
+
+    std::cout << "\n========================================================\n"
+              << " Pipeline Execution Summary (Live Network)\n"
+              << "========================================================\n"
+              << " Frames Ingested : " << receiver.stats().frames_received;
+    if (live_target_frames > 0) {
+      std::cout << " / " << live_target_frames;
+    }
+    std::cout << "\n"
+              << " Total Bytes     : " << receiver.stats().bytes_received << " B\n"
+              << " Duration        : " << elapsed_ms << " ms\n"
+              << " Throughput      : " << throughput_mbps << " MB/s\n"
+              << " Errors          : " << (receiver.stats().errors + inference.mismatch_count()) << "\n"
+              << " Status          : " << (passed ? "PASS (Live Network Verified)" :
+                                           (timed_out ? "FAIL (Timeout)" : "FAIL")) << "\n"
+              << "========================================================\n"
+              << std::flush;
+
+    return passed ? 0 : 1;
   }
 
   return 0;

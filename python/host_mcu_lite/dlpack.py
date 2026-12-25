@@ -302,6 +302,50 @@ class HmlDLPackReceiver:
         arr = np.from_dlpack(dl_obj)
         return arr.copy() if copy else arr
 
+    def poll_bytes_and_device(self, timeout_ms: int = 500) -> Optional[Tuple[bytes, Tuple[int, int]]]:
+        """Poll one DLPack frame using PyTorch, NumPy, or raw DLPack capsule inspection.
+
+        Works on CUDA (kDLCUDA via PyTorch) or CPU (kDLCPU with zero third-party deps).
+        """
+        try:
+            import torch  # type: ignore
+
+            dl_obj = self.poll_dlpack(timeout_ms)
+            if dl_obj is None:
+                return None
+            dev = dl_obj.__dlpack_device__()
+            t = torch.from_dlpack(dl_obj)
+            return t.cpu().numpy().tobytes(), dev
+        except ImportError:
+            pass
+
+        try:
+            import numpy as np  # type: ignore
+
+            dl_obj = self.poll_dlpack(timeout_ms)
+            if dl_obj is None:
+                return None
+            dev = dl_obj.__dlpack_device__()
+            arr = np.from_dlpack(dl_obj)
+            return arr.tobytes(), dev
+        except ImportError:
+            pass
+
+        ptr = self._lib.hml_py_poll_dlpack(self._handle, timeout_ms)
+        if not ptr:
+            return None
+        try:
+            dlt = _DLTensor.from_address(ptr)
+            dev = (int(dlt.device.device_type), int(dlt.device.device_id))
+            nbytes = int(dlt.shape[0]) if dlt.ndim > 0 and dlt.shape else 0
+            if dev[0] == 1 and dlt.data and nbytes > 0:
+                raw = ctypes.string_at(dlt.data, nbytes)
+            else:
+                raw = b""
+            return raw, dev
+        finally:
+            self._lib.hml_py_release_dlpack(ptr)
+
     def close(self) -> None:
         if getattr(self, "_handle", None):
             self._lib.hml_py_close(self._handle)

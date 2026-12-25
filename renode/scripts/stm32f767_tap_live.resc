@@ -1,0 +1,26 @@
+# stm32f767_tap_live.resc -- Bridge emulated STM32F767ZI Ethernet MAC to Linux TAP.
+#
+# Connects Renode's Network.SynopsysEthernetMAC (10.0.0.1/24, 02:00:00:00:00:01)
+# through a virtual Ethernet switch to a Linux host TAP interface (default tap0,
+# 10.0.0.2/24), allowing real HML v1 UDP frames from emulated Cortex-M7 + lwIP
+# to flow directly into host receivers (holoscan_ai_pipeline --live or
+# python3 -m host_mcu_lite --live) without synthetic ARP injection.
+#
+# Run from the repository root (or override $elf / $tap via `renode -e`):
+#   renode --disable-xwt --port -2 \
+#     -e '$elf=@renode/build/stm32f767zi_tap/stm32f767zi_net_demo.elf; $tap="tap0"; i @renode/scripts/stm32f767_tap_live.resc'
+
+$elf?=@renode/build/stm32f767zi/stm32f767zi_net_demo.elf
+$tap?="tap0"
+
+# Load the STM32F767ZI Cortex-M7 platform (Synopsys Ethernet MAC @ 0x40028000)
+i @renode/vendors/stm32f767zi/stm32f767zi.resc
+
+# Create a virtual switch and bridge the emulated MAC to the Linux TAP device
+emulation CreateSwitch "net_switch"
+emulation CreateTap $tap "host_tap"
+connector Connect sysbus.ethernet net_switch
+connector Connect host.host_tap net_switch
+
+echo "HML Renode TAP bridge ready: STM32F767ZI (10.0.0.1) <-> Linux TAP ($tap, 10.0.0.2)"
+start

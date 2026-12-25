@@ -18,8 +18,8 @@ Version: `0.2.0` (from `include/hml/hml_types.h`). Protocol version: `1`
 | **T1b** | Soft-RoCE (`rdma_rxe` / `hml_rxe_interop`) live kernel UC QP wire-interop lab | **DONE & VERIFIED LIVE** (`sudo ./host/soft_roce/run_lab.sh` on Linux 6.18: `rxe_host` UC QP, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs, `0` byte errors in both `--wire udp` and `--wire raw`) |
 | **Holoscan AI** | Multi-tier receiver (`HmlReceiverEngine` / `HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` [5 in-process + 1 loopback control], `test_live_udp_pipeline` [live UDP -> C++ & Python DLPack], `hml_dlpack_receiver.py --selftest`) |
 | **Renode E2E** | Live STM32F767ZI -> `tap0` -> Host DLPack bridge + 4-stage E2E harness | **DONE & VERIFIED LIVE** (Renode 1.17.0 + lwIP 2.2.1 over `tap0`: `4/4` C++ frames `0xa3a2a1a0` + `4/4` Python DLPack tensors `a0a1a2a3`; `test_renode_tap_e2e_selfcheck` passes in CI; `test_renode_tap_live_e2e` & `test_renode_holoscan_e2e` skip with 77 when Renode/`liblwip.a`/`tap0` absent) |
-| **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 49/49 non-Renode tests passed, zero defects) |
-| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 10,418 B full [3,291 B RoCEv2] / 1,790 B sender-only Flash; not yet run on physical silicon) |
+| **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) + LeakSanitizer | **DONE & VERIFIED** (51 non-Renode CTest entries; ASan/UBSan/LSan zero defects) |
+| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 11,130 B full [3,291 B RoCEv2] / 1,790 B sender-only Flash [excludes RTOS/lwIP]; 628 B ESP-IDF / 628 B FreeRTOS; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |
 | **M6b** | hololink / Emulator control interop (BOOTP + ECB + DataChannel) | **NOT IMPLEMENTED** — out of scope by user decision |
 
@@ -30,7 +30,7 @@ bridge (`HmlReceiverEngine` + `libhml_py_bridge.so`). Full memory safety has bee
 verified under GCC 15 AddressSanitizer and UndefinedBehaviorSanitizer.
 
 Build health: **clean** with `-DHML_WARNINGS_AS_ERRORS=ON` (exit 0, zero warnings).
-Test suite: **70 registered tests** in CTest suite (62 passed, 8 Renode smoke/E2E cleanly skipped when Renode is not installed).
+Test suite: **72 registered tests** in CTest suite (64 passed, 8 Renode smoke/E2E cleanly skipped when Renode is not installed).
 
 ---
 
@@ -112,15 +112,15 @@ correctness**, not physical ConnectX throughput or GPUDirect latency.
 
 ## 4. Test suite status
 
-**70 registered CTest entries** (62 passed, 8 Renode smoke/E2E cleanly skipped
-with code 77 when Renode is absent) and **49/49 passed under ASan + UBSan**
+**72 registered CTest entries** (64 passed, 8 Renode smoke/E2E cleanly skipped
+with code 77 when Renode is absent) and **51 non-Renode tests** for ASan + UBSan
 (`ctest --test-dir build_asan -E renode`).
 
 | Suite group | Count | What it covers |
 | --- | --- | --- |
-| Core & M0–M2 unit/codec/control tests | 9 | `test_crc`, `test_frame_codec`, `test_latency`, `test_loopback`, `test_reasm`, `test_stream`, `test_ctrl_codec`, `test_discovery`, `test_lifecycle` |
+| Core & M0–M2 unit/codec/filestream/control tests | 10 | `test_crc`, `test_filestream`, `test_frame_codec`, `test_latency`, `test_loopback`, `test_reasm`, `test_stream`, `test_ctrl_codec`, `test_discovery`, `test_lifecycle` |
 | M3 RoCEv2 & M3b Soft-RoCE skip/mock paths | 8 | `test_icrc`, `test_roce_hdr`, `test_roce_e2e`, `test_roce_cli`, `test_roce_fallback`, `test_roce_cli_fallback`, `roce_lab_skip_path`, `roce_lab_mock` |
-| M4 bridge, M5 portability/accel, verbs & hello example | 8 | `test_bridge_lifecycle`, `test_bridge_periph`, `test_bridge_phase`, `test_accel_probe`, `test_core_no_ifdef`, `test_ports_api`, `test_verbs_rx`, `example_hello_hml` |
+| M4 bridge, M5 portability/accel, verbs, DLPack safety & hello | 9 | `test_bridge_lifecycle`, `test_bridge_periph`, `test_bridge_phase`, `test_accel_probe`, `test_core_no_ifdef`, `test_ports_api`, `test_verbs_rx`, `test_dlpack_safety`, `example_hello_hml` |
 | Fuzzing (6 targets × self-mutate + corpus + driver) | 13 | Frame, reasm, config, control, control-device, RoCE RX parsers |
 | Bounded soak tests | 4 | `test_soak_reasm`, `test_soak_reasm_long`, `test_soak_ctrl`, `test_soak_roce` |
 | E2E CPU, 6-Way Matrix & Live UDP Pipeline | 7 | `e2e_cpu_matrix`, `e2e_cpu_udp-loopback`, `e2e_cpu_roce-e2e`, `e2e_cpu_reasm-edge`, `e2e_cpu_control-beacon`, `test_6way_matrix`, `test_live_udp_pipeline` |
@@ -222,8 +222,8 @@ diverge sharply, and it is a real blocker, not a caveat.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| 8.1 | FreeRTOS/lwIP real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (616 B Flash, 0 B RAM, run in CI); not yet run on physical silicon |
-| 8.2 | ESP-IDF real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (640 B Flash, 0 B RAM, run in CI) + `examples/esp32_sender/`; not yet run on physical silicon |
+| 8.1 | FreeRTOS/lwIP real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (628 B Flash, 0 B RAM, run in CI); not yet run on physical silicon |
+| 8.2 | ESP-IDF real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (628 B Flash, 0 B RAM, run in CI) + `examples/esp32_sender/`; not yet run on physical silicon |
 | 8.3 | Reassembly memory footprint fits a small MCU | **DONE (static API)** | `hml_reasm_open_buffers()` + `hml_reasm_ctx_size()` (`examples/hello/hello_hml.c`) and 1,790 B Flash sender-only profile; note `hml_reasm_open(r, 0)` still defaults to 2 MiB heap |
 | 8.4 | Stack depth / task sizing documented | **PARTIAL** | ports & `examples/esp32_sender/sdkconfig.defaults` document FreeRTOS/lwIP knobs; no measured physical silicon stack figures yet |
 | 8.5 | Real-link T0 on physical MCU silicon | **NOT RUN** | no physical MCU hardware attached in CI |
@@ -246,7 +246,7 @@ constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
 | 9.1 | Clean build with warnings-as-errors | **VERIFIED** | `-DHML_WARNINGS_AS_ERRORS=ON` (Release CI) |
-| 9.2 | `ctest` green | **VERIFIED** | `100% tests passed, 0 failed out of 70` (62 passed, 8 Renode smoke/E2E cleanly skipped with code 77 when Renode is absent); **49/49** non-Renode under ASan+UBSan |
+| 9.2 | `ctest` green | **VERIFIED** | `100% tests passed, 0 failed out of 72` (64 passed, 8 Renode smoke/E2E cleanly skipped with code 77 when Renode is absent); **51** non-Renode tests under ASan+UBSan |
 | 9.3 | `make install` produces headers, libs, CMake package, pkg-config | **VERIFIED** | 4 archives + 4 shared, 15 headers, 6 cmake files, 3 `.pc` |
 | 9.4 | Downstream `find_package(hml)` + pkg-config consumers build, link, run | **VERIFIED** | both linkages, relocated install, wrong-version rejection, and a wrong-version *acceptance* (`0.2.x`) |
 | 9.18 | Components buildable and installable independently | **VERIFIED** | all six option combinations configure, build and install: default, `HML_NO_POSIX`, `HML_BUILD_SHARED=OFF`, `HML_BUILD_STATIC=OFF`, `HML_NO_POSIX`+static-off, `HML_INSTALL_TRANSPORTS` |

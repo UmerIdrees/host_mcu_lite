@@ -591,13 +591,13 @@ its own flash and RAM budget.
 ```mermaid
 flowchart TD
     subgraph HOSTSIDE["Host side — real tests"]
-        A1["ctest (70 registered)"] --> A2["Core, protocol, control codec"]
+        A1["ctest (72 registered)"] --> A2["Core, protocol, control codec"]
         A1 --> A3["Reassembly, gaps, CRC, fuzz, soak"]
         A1 --> A4["RoCEv2 header + e2e_cpu_roce"]
         A1 --> A5["test_accel_probe (capability probe)"]
         A1 --> A6["test_core_no_ifdef (no #ifdef in src/core)"]
-        A1 --> A7["test_ports_api + test_live_udp_pipeline"]
-        A1 --> A8["AddressSanitizer + UBSan (49/49 PASS)"]
+        A1 --> A7["test_ports_api + test_dlpack_safety + test_live_udp_pipeline"]
+        A1 --> A8["AddressSanitizer + UBSan (51/51 PASS)"]
     end
 
     subgraph LOOP["Loopback"]
@@ -635,12 +635,12 @@ flowchart TD
 **Skip is never pass.** A real failure or hang fails the run. A configuration that
 cannot be tested on this host is reported as not run, not as passing.
 
-The test suite contains **70 registered tests** in `build/` (62 pass, 8 Renode
+The test suite contains **72 registered tests** in `build/` (64 pass, 8 Renode
 smoke/E2E tests cleanly skip with code 77 when Renode is absent). This includes
-`test_live_udp_pipeline` (live Linux UDP socket `hml_gen -> holoscan_ai_pipeline --live`
+`test_dlpack_safety`, `test_filestream`, `test_live_udp_pipeline` (live Linux UDP socket `hml_gen -> holoscan_ai_pipeline --live`
 and `python3 -m host_mcu_lite --live`), `test_renode_tap_e2e_selfcheck` (fail-closed
 integrity check for the TAP bridge), `test_renode_tap_live_e2e` (live STM32F767ZI
--> `tap0` -> C++ & Python DLPack E2E), and `test_renode_holoscan_e2e`. All 49
+-> `tap0` -> C++ & Python DLPack E2E), and `test_renode_holoscan_e2e`. All 51
 non-Renode tests pass under AddressSanitizer and UndefinedBehaviorSanitizer
 (`build_asan/` with `-E "renode"`).
 
@@ -849,7 +849,7 @@ hardware-deferred).*
 - Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers()`) and `hml_host_set_data_cb()` raw frame delivery.
 - Renode multi-vendor selfcheck (6 boards in `renode/boards/index`, 5 registered in CTest) and STM32F767ZI network wire assertions.
 - Multi-tier C++/Python DLPack receiver (`HmlReceiverEngine` / `libhml_py_bridge.so`, verified on Colab T4 GPU).
-- Capability probing with clean fallback and ASan/UBSan clean test suite (49/49 non-Renode tests).
+- Capability probing with clean fallback and ASan/UBSan clean test suite (51 non-Renode tests).
 
 ### Implemented and Verified
 

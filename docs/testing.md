@@ -2,14 +2,14 @@
 
 > [!NOTE]
 > **Current Suite Status:** The CTest suite has expanded from the
-> original M0–M5 baseline (18–22 tests documented in detail below) to **70
-> registered CTest entries** (62 pass, 8 Renode smoke/E2E cleanly skip with
-> code 77 when Renode is absent), **49/49 non-Renode pass under ASan + UBSan** in CI, plus:
+> original M0–M5 baseline (18–22 tests documented in detail below) to **72
+> registered CTest entries** (64 pass, 8 Renode smoke/E2E cleanly skip with
+> code 77 when Renode is absent), **51 non-Renode tests under ASan + UBSan** in CI, plus:
 > - **Latency instrumentation:** `hml_latency` histogram + `hml_host --latency` + `test_latency` (`docs/latency.md`).
 > - **IBTA Annex A17 RoCEv2 & live Linux 6.18 `rdma_rxe` interop:** `hml_gen_roce --wire encap|udp|raw --pcap`, CI Annex A17 PCAP byte verifier, and `sudo ./host/soft_roce/run_lab.sh` (`hml_rxe_interop`).
 > - **Fuzzing & bounded soak:** 6 parser/device fuzz targets (`tests/fuzz/`) and 4 bounded soak tests (`tests/soak/`).
-> - **Multi-tier Holoscan, Live UDP & Python DLPack bridge:** `test_6way_matrix`, `test_live_udp_pipeline`, `test_renode_tap_e2e_selfcheck`, `hml_verbs_rx_demo`, and `python3 -m host_mcu_lite --selftest` / `--live`.
-> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,790 B sender-only / 3,291 B RoCEv2 / 10,418 B full embedded library / 640 B ESP-IDF / 616 B FreeRTOS Flash).
+> - **Multi-tier Holoscan, Live UDP & Python DLPack bridge:** `test_dlpack_safety`, `test_filestream`, `test_6way_matrix`, `test_live_udp_pipeline`, `test_renode_tap_e2e_selfcheck`, `hml_verbs_rx_demo`, and `python3 -m host_mcu_lite --selftest` / `--live`.
+> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,790 B sender-only / 3,291 B RoCEv2 / 11,130 B full embedded library / 628 B ESP-IDF / 628 B FreeRTOS Flash).
 >
 > Sections §1–§9 below preserve the detailed M0–M5 walkthrough and CLI
 > reference; see [ship_checklist.md](ship_checklist.md) and
@@ -29,8 +29,8 @@
 
 Strict C11 core + CMake (default repository build also uses C++17 for
 `examples/holoscan_operator` and `examples/holoscan_ai_pipeline`), with no
-required third-party dependencies. The core library and all **70 registered
-CTest entries** (62 pass, 8 Renode smoke/E2E cleanly skip with code 77 when
+required third-party dependencies. The core library and all **72 registered
+CTest entries** (64 pass, 8 Renode smoke/E2E cleanly skip with code 77 when
 Renode is absent) build and run with **no RoCE NIC, no GPU, no RDMA, no root
 and no network**.
 
@@ -93,8 +93,8 @@ ctest --test-dir build --output-on-failure
 Result on this tree, unmodified (without Renode installed):
 
 ```
-100% tests passed, 0 tests failed out of 70
-(62 passed, 8 Renode smoke/E2E skipped with code 77)
+100% tests passed, 0 tests failed out of 72
+(64 passed, 8 Renode smoke/E2E skipped with code 77)
 ```
 
 List the tests without running them with `ctest --test-dir build -N`. Run one
@@ -103,8 +103,8 @@ with `-R`, e.g. `ctest --test-dir build -R test_roce_e2e -V`.
 ### 2.1 Core M0–M5 baseline test inventory
 
 The table below details the original 18 M0–M5 core tests; see
-[ship_checklist.md](ship_checklist.md) §4 for the full 70-test breakdown
-(including `test_latency`, `test_roce_cli`, `test_roce_fallback`, `test_verbs_rx`,
+[ship_checklist.md](ship_checklist.md) §4 for the full 72-test breakdown
+(including `test_filestream`, `test_dlpack_safety`, `test_latency`, `test_roce_cli`, `test_roce_fallback`, `test_verbs_rx`,
 `roce_lab_mock`, `example_hello_hml`, 13 fuzz tests, 4 bounded soak tests,
 5 `e2e_cpu` tests, `test_6way_matrix`, `test_live_udp_pipeline`, and 21 Renode tests).
 

@@ -175,7 +175,7 @@ Validates 5 in-process pipeline configurations (`holoscan_ai_pipeline --test`, w
 ```bash
 ctest --test-dir build --output-on-failure
 ```
-*Expected: 100% tests passed across 70 entries (62 pass, 8 Renode smoke/E2E tests skip cleanly with code 77 when Renode is absent).*
+*Expected: 100% tests passed across 72 entries (64 pass, 8 Renode smoke/E2E tests skip cleanly with code 77 when Renode is absent).*
 
 ---
 

@@ -160,8 +160,7 @@ library.
 
 ## 7. Protocol and reassembly limits
 
-* **2 reassembly slots** (`HML_REASM_SLOTS`). A third concurrent stream drops
-  the oldest in-flight frame. There is no way to configure this.
+* **Configurable reassembly slots** (default `8`, up to `64` via `hml_reasm_open_ex()`, or `1` inline slot for zero-heap `hml_reasm_open_buffers()`). Each active stream owns a private staging buffer (lazily allocated on demand) and eviction uses a monotonic LRU tick preferring idle slots; exceeding `max_slots` concurrent streams still evicts the least-recently-used slot.
 * **No non-uniform fragmentation.** All fragments but the last must share a
   payload length. v1 has no segment reassembly beyond that uniform case.
 * **No pending-frame timeout.** A frame awaiting stragglers is held until the
@@ -181,11 +180,12 @@ library.
 The reference figures (`p50=150us p95=2750us p99=18224us`) are **loopback on
 one machine.** Do not quote them for a two-machine or MCU deployment.
 
-* No PTP, no NTP, no time sync. `hml_clock_us()` is per-device and the sender's
-  `ts_us` is subtracted from the receiver's clock, so across two unsynchronised
-  boards the number is dominated by clock offset. The code detects this and
-  reports `skew_samples` / `verdict=TBD` rather than a fake green, but the
-  honest answer for a two-board deployment is **"unmeasured."**
+* No PTP, no NTP, no time sync. `hml_clock_us()` is per-device, so `hml_reasm`
+  now defaults `clock_synced = false` and counts cross-machine timestamps into
+  `skew_samples` (`verdict=TBD`) rather than recording bogus multi-second
+  latencies. Same-host benchmarks explicitly opt in via
+  `hml_reasm_set_clock_synced(r, true)` / `hml_host --clock-synced`. The honest
+  answer for an unsynchronised two-board deployment is **"unmeasured."**
 * **`p99` equals `max` in every observed run.** The 64-bucket, 50 µs histogram
   resolves only up to ~3150 µs; the tail is not resolved, so the reported p99 is
   a worst-case sample, not a percentile.
@@ -216,7 +216,7 @@ Not started, not planned, and not to be inferred as oversights:
 
 * **Multi-hour soaks not yet run.** Bounded soak tests (`tests/soak`) and 6
   parser/device fuzz targets (`tests/fuzz`) run in CTest and under ASan+UBSan
-  in CI (**49/49 non-Renode tests pass** with `-fsanitize=address,undefined`). However, the
+  in CI (**51/51 non-Renode tests** under `-fsanitize=address,undefined`). However, the
   plan's 72 h T0 soak, 24 h T1a soak, and a standalone 1M+ malformed-packet
   fuzz record have not been executed.
 * **No ABI symbol freeze check** (pre-1.0 `0.2.0` ABI).

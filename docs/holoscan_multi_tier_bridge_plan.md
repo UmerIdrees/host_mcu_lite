@@ -221,7 +221,7 @@ CMake integration with Holoscan SDK and CUDA.
 cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON -DHML_BUILD_EXAMPLES=ON
 cmake --build build -j$(nproc)
 
-# 2. Run full 70-test regression suite (62 pass, 8 Renode skip when absent)
+# 2. Run full 72-test regression suite (64 pass, 8 Renode skip when absent)
 ctest --test-dir build --output-on-failure
 ```
 

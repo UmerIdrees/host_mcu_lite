@@ -90,7 +90,7 @@ the in-tree host tools, adapters and tests are POSIX programs and keep linking
 ctest --test-dir build --output-on-failure
 ```
 
-Verified: **`100% tests passed, 0 tests failed out of 70`**. 62 run and pass;
+Verified: **`100% tests passed, 0 tests failed out of 72`**. 64 run and pass;
 the 8 Renode smoke/E2E tests report *Skipped* (exit 77) when no Renode binary is
 present, which is a skip rather than a pass and is counted here as such.
 
@@ -395,7 +395,7 @@ Every command, and what it actually did:
 | --- | --- |
 | `cmake -S . -B build` | configured, `-- hml_accel: libibverbs backend = 0` |
 | `cmake --build build -j` | built clean with `-Werror` |
-| `ctest --test-dir build --output-on-failure` | **100% tests passed, 0 failed out of 70** (62 passed, 8 Renode smoke/E2E skipped when Renode is absent) |
+| `ctest --test-dir build --output-on-failure` | **100% tests passed, 0 failed out of 72** (64 passed, 8 Renode smoke/E2E skipped when Renode is absent) |
 | `cmake -S . -B build -DHML_BUILD_TESTS=OFF -DHML_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release -DHML_WARNINGS_AS_ERRORS=ON` | configured and built clean |
 | `cmake --install build --prefix /tmp/hml` | 4 archives + 4 shared, 15 headers, 6 cmake files, 3 `.pc` |
 | `DESTDIR=/tmp/stage cmake --install build --prefix /usr/local` | staged under `/tmp/stage/usr/local`, `.pc` still relocatable |
@@ -413,7 +413,7 @@ Every command, and what it actually did:
 | `HML_NO_POSIX=ON` | builds and installs protocol+core only; a `find_package` consumer reports `HML_HAS_POSIX_PORT=0`, links no socket symbol, and supplies the six contract symbols |
 | `HML_NO_POSIX=ON HML_BUILD_STATIC=OFF` | shared-only portless install, consumable |
 | `HML_INSTALL_TRANSPORTS=ON` | 6 archives + 6 shared |
-| `ctest --test-dir build --timeout 120 --output-on-failure` | **100% tests passed, 0 failed out of 70**; 8 Renode smoke/E2E tests skipped (no Renode binary) |
+| `ctest --test-dir build --timeout 120 --output-on-failure` | **100% tests passed, 0 failed out of 72**; 8 Renode smoke/E2E tests skipped (no Renode binary) |
 | `cmake -S examples/firmware_dropin/non_rtos -B /tmp/x && cmake --build /tmp/x` | `PASS: non-RTOS drop-in demo 4/4`; `nm -u` shows no socket symbol, `ldd` shows libc only |
 | the same with `-DHML_FIRMWARE_SHARED=ON` | `PASS`, reports `linkage=shared` |
 | `cmake -S examples/firmware_dropin/linux -B /tmp/y -DCMAKE_PREFIX_PATH=/tmp/hml` | `PASS: linux drop-in demo over real loopback UDP`, static linkage |

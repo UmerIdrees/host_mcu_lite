@@ -25,12 +25,12 @@ flowchart LR
 
 | Metric | Verified Value | How to Reproduce |
 | :--- | :--- | :--- |
-| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,790 B Flash** / **32 B `.bss`** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Full Embedded Library + Ports (`-Os`)** | **10,418 B core+RoCEv2** (3,291 B RoCEv2) + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,790 B Flash** / **32 B `.bss`** (HML sender core only; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Full Embedded Library + Ports (`-Os`)** | **11,130 B core+RoCEv2** (3,291 B RoCEv2) + **628 B ESP-IDF** / **628 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
 | **Live Renode MCU -> `tap0` -> DLPack E2E** | **VERIFIED LIVE** (STM32F767ZI + lwIP -> `tap0` -> `4/4` C++ & `4/4` Py DLPack) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
-| **Test & Memory Safety Suite** | **70 CTest** (`62 pass, 8 Renode skip`) · **ASan+UBSan 100% pass** | `ctest --test-dir build --output-on-failure` |
+| **Test & Memory Safety Suite** | **72 CTest** (`64 pass, 8 Renode skip`) · **ASan+UBSan+LSan 100% pass** | `ctest --test-dir build --output-on-failure` |
 | **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
 
 > **Scope & Transparency (v0.2.0, pre-1.0 ABI):** `hml` provides sensor-agnostic
@@ -64,7 +64,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Expect `100% tests passed, 0 tests failed out of 70` (62 passed, 8 Renode smoke/E2E tests skipped with code 77 when Renode is not installed). The suite is timing
+Expect `100% tests passed, 0 tests failed out of 72` (64 passed, 8 Renode smoke/E2E tests skipped with code 77 when Renode is not installed). The suite is timing
 sensitive on a loaded machine; see [Test flakiness](#test-flakiness) before you
 conclude the build is broken from one red run.
 
@@ -195,7 +195,7 @@ cmake --build build_asan -j$(nproc)
 ctest --test-dir build_asan --output-on-failure -E "renode"
 ```
 
-Expect 100% pass across all 49 non-Renode unit, example, fuzz, soak, live-UDP, and matrix tests (`-E "renode"` excludes all 21 Renode-named tests: the 8 skipped smoke/E2E tests plus 13 `selfcheck`/`native_selftest` tests) with zero leaks, zero buffer overruns, and zero undefined behavior.
+Expect 100% pass across all 51 non-Renode unit, example, fuzz, soak, live-UDP, DLPack-safety, and matrix tests (`-E "renode"` excludes all 21 Renode-named tests: the 8 skipped smoke/E2E tests plus 13 `selfcheck`/`native_selftest` tests) with zero leaks, zero buffer overruns, and zero undefined behavior.
 
 ### 9. Python DLPack Bridge (`pip install` / `PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
 

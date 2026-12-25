@@ -11,9 +11,33 @@ The project uses semantic versioning; `0.x` releases have a pre-1.0 ABI.
   - Updated `tests/matrix/test_renode_holoscan_e2e.sh` to run the live Renode `tap0` stage automatically when `tap0` (`10.0.0.2/24`) is provisioned (falling back explicitly to live UDP loopback `hml_gen -> holoscan_ai_pipeline --live` when `tap0` is absent).
   - Added `--udp-only` mode to `examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh` for provisioning `tap0` without requiring `rdma_rxe`.
   - Added bounded `--live` verification flags (`--frames`, `--timeout-ms`, `--expected-bytes`, `--expect-sample`) to `holoscan_ai_pipeline` and `--live` CLI mode to `python3 -m host_mcu_lite`.
-  - Added 3 CTest entries (`test_live_udp_pipeline`, `test_renode_tap_e2e_selfcheck`, `test_renode_tap_live_e2e`), bringing the suite to 70 CTest entries (62 pass, 8 Renode smoke/E2E cleanly skip; 49/49 non-Renode under ASan + UBSan).
+  - Added 5 CTest entries (`test_live_udp_pipeline`, `test_renode_tap_e2e_selfcheck`, `test_renode_tap_live_e2e`, `test_dlpack_safety`, `test_filestream`), bringing the suite to 72 CTest entries (64 pass, 8 Renode smoke/E2E cleanly skip; 51 non-Renode tests).
+- **Reassembly & Host API Enhancements:**
+  - Added `hml_reasm_open_ex(out, max_frame_bytes, max_slots)` (default 8 slots, max 64) and `hml_reasm_set_clock_synced(r, synced)` / `hml_host_set_clock_synced()` / `hml_host --clock-synced`.
+  - Added `connect_verbs_qp()` / `get_verbs_info()` and `ReceiverConfig` peer QP parameters (`remote_qp`, `remote_psn`, `remote_gid`) on `HmlReceiverEngine`.
 
 ### Fixed
+- **Reassembly correctness & clock-skew safety (`src/core/hml_reasm.c`):**
+  - Eliminated silent cross-stream data corruption by giving each stream slot its own private staging buffer (`inline_slot` + lazy heap growth; zero-heap `hml_reasm_open_buffers()` remains 1-slot with no aliasing).
+  - Added per-stream completed-frame deduplication (`last_done_base`) so duplicate single-fragment and completed frames are never delivered twice.
+  - Added signed 32-bit modular stale-fragment guard so late duplicates from prior frames never destroy an in-flight frame.
+  - Replaced cross-stream sequence-number eviction with true monotonic `lru_tick` eviction preferring idle slots, and raised default slots from 2 to 8 (configurable up to 64).
+  - Fixed mid-frame `hml_stream_flush_eof()` (`HML_FLAG_END` zero-payload flush) so staged fragments are delivered instead of dropped.
+  - Defaulted `clock_synced = false` so unsynchronized cross-machine timestamps increment `skew_samples` rather than recording bogus multi-second latency values; added fast path avoiding extra gather copy on in-order multi-fragment frames.
+- **DLPack tensor ownership safety (`examples/holoscan_operator/`, `python/host_mcu_lite/`):**
+  - Replaced shared single-buffer `DLManagedTensor` emission with a thread-safe reference-counted `TensorBufferPool` (Host RAM & CUDA VRAM) so multiple live tensors never alias and remain readable after `HmlReceiverEngine::shutdown()` / `rx.close()` until their DLPack deleter runs.
+  - Added closed-handle guards in `HmlDLPackReceiver`, fixed partial-init resource leaks in `init_udp_transport()` / `shutdown()`, and added `test_dlpack_safety` verified under ASan + LSan + UBSan.
+- **Core, Adapter, Control, Bridge, RoCE Demux & Verbs fixes:**
+  - Fixed silent stale-tail corruption in `adapters/filestream/hml_filestream.c` by separating `buf_cap` from `buf_len` so shorter records following longer records report and deliver exact lengths (`test_filestream`).
+  - Fixed `host/verbs_rx/hml_verbs_rx.c` returning positive `HML_ERR_*` values instead of negative error codes from `hml_verbs_poll_cq()`, and guarded `uint64_t` `offset + len` wraparound in `hml_verbs_simulate_write_imm()`.
+  - Fixed `src/control/hml_control.c` overwriting `cb_ctx` when `hml_control_set_read_cb()` was called (now uses dedicated `read_ctx`).
+  - Fixed `uint32_t` wraparound in `src/bridge/hml_bridge.c` peripheral window overlap checks for windows ending at `0x100000000`.
+  - Fixed `host/roce_demux/hml_roce_demux.c` failing to ignore exact duplicate PSNs (`fwd == 0`), which previously incremented `psn_gaps` and re-executed the RDMA write.
+  - Fixed big-endian byte-order swap bug in `hml_ipv4_ne_to_host()` (`src/transports/udp/hml_udp_priv.h`).
+- **MCU Port & ESP32 Sender hardening:**
+  - Mapped lwIP `ERR_MEM` / `ERR_RTE` in `ports/freertos_lwip/hml_port_freertos.c` to retryable `HML_ERR_AGAIN`.
+  - Guarded `s->fd >= FD_SETSIZE` before `FD_SET()` in `ports/esp_idf/hml_port_esp.c`.
+  - Added invalid IPv4 validation and `HML_ERR_AGAIN` TX backoff retries in `examples/esp32_sender/main/esp32_hml_sender.c`.
 - **STM32F767ZI lwIP UDP wire compatibility (`renode/vendors/stm32f767zi/firmware/`):**
   - Removed double byte-swap (`lwip_htons(s->dest_port)`) in `hml_sock_lwip.c` when calling lwIP's host-order `udp_sendto()`, which previously emitted UDP port `34835` (`0x8813`) on the wire instead of `5000` (`0x1388`).
   - Set `HML_FLAG_START | HML_FLAG_END` on emitted single-fragment frames in `hml_mcu_net_demo.c` so `hml_reasm` fires its EOF callback on live host reception; added optional `--frames` and `--port` flags to `renode/scripts/build_vendor_net.sh`.

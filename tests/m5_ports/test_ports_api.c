@@ -44,6 +44,8 @@ extern hml_status hml_port_freertos_sock_send(hml_sock_t *s, const void *buf, si
 extern hml_status hml_port_freertos_sock_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n,
                                               int timeout_ms);
 extern void hml_port_freertos_sock_close(hml_sock_t *s);
+extern uint32_t hml_port_freertos_sock_rx_drops(const hml_sock_t *s);
+extern uint32_t hml_port_freertos_total_rx_drops(void);
 
 extern uint64_t hml_port_esp_clock_us(void);
 extern hml_status hml_port_esp_sock_udp_create(hml_sock_t **out, uint32_t bind_ip,
@@ -310,6 +312,10 @@ static void test_small_cap_no_overflow(void) {
 
   hml_sock_close(tx);
   hml_sock_close(rx);
+  T_CHECK(hml_port_freertos_sock_rx_drops(NULL) == 0u,
+          "freertos: rx_drops(NULL) must be 0");
+  T_CHECK(hml_port_freertos_total_rx_drops() == 0u,
+          "freertos: stub total_rx_drops must be 0");
 }
 
 int main(void) {

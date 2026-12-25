@@ -82,6 +82,11 @@ _Static_assert(HML_MAX_FRAG_SIZE + 20u + 8u <= 1500u,
 #error "hml_port_freertos raw UDP API requires LWIP_TCPIP_CORE_LOCKING=1 (set in lwipopts.h)"
 #endif
 
+/* Configurable RX queue depth (default 8 in-flight datagrams). */
+#ifndef HML_PORT_FREERTOS_RXQ_LEN
+#define HML_PORT_FREERTOS_RXQ_LEN 8u
+#endif
+
 /* Queued receive item: the lwIP pbuf chain plus its total length. pbuf pointers
  * are stable across the chain, so the owning queue item may hold a raw pointer. */
 typedef struct frt_rx_item {
@@ -95,7 +100,10 @@ struct hml_sock {
   ip4_addr_t dest_ip;
   u16_t dest_port;
   uint8_t bound;
+  volatile uint32_t rx_drops; /* datagrams dropped on full rxq (written by tcpip thread) */
 };
+
+static volatile uint32_t g_frt_rx_drops = 0u;
 
 static void frt_rx_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                       const ip_addr_t *addr, u16_t port) {
@@ -103,15 +111,20 @@ static void frt_rx_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
   (void)pcb; (void)addr; (void)port;
   if (p == NULL) return;
   if (s == NULL || s->rxq == NULL) {
+    g_frt_rx_drops++;
     pbuf_free(p);
     return;
   }
   frt_rx_item item;
   item.p = p;
   item.len = (u16_t)p->tot_len;
-  /* No wait: the tcpip thread must not block. A full queue means "drop now" and
-   * is accounted by the caller's gap/frame_gap counters. */
-  if (xQueueSend(s->rxq, &item, 0) != pdTRUE) pbuf_free(p);
+  /* No wait: the tcpip thread must not block. Count queue overflows explicitly
+   * so callers can distinguish local MCU queue pressure from wire loss. */
+  if (xQueueSend(s->rxq, &item, 0) != pdTRUE) {
+    s->rx_drops++;
+    g_frt_rx_drops++;
+    pbuf_free(p);
+  }
 }
 
 static TickType_t frt_ticks(int timeout_ms) {
@@ -128,7 +141,7 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
 
   hml_sock_t *s = (hml_sock_t *)calloc(1, sizeof(*s));
   if (s == NULL) return HML_ERR_NOMEM;
-  s->rxq = xQueueCreate(8, sizeof(frt_rx_item)); /* 8 in-flight datagrams max */
+  s->rxq = xQueueCreate(HML_PORT_FREERTOS_RXQ_LEN, sizeof(frt_rx_item));
   if (s->rxq == NULL) {
     free(s);
     return HML_ERR_NOMEM;
@@ -344,6 +357,23 @@ uint64_t hml_port_freertos_clock_us(void) {
   return frt_clock_us();
 #else
   return frt_stub_clock_us();
+#endif
+}
+
+uint32_t hml_port_freertos_sock_rx_drops(const hml_sock_t *s) {
+#if defined(HML_PORT_HAVE_FREERTOS)
+  return (s != NULL) ? s->rx_drops : 0u;
+#else
+  (void)s;
+  return 0u;
+#endif
+}
+
+uint32_t hml_port_freertos_total_rx_drops(void) {
+#if defined(HML_PORT_HAVE_FREERTOS)
+  return g_frt_rx_drops;
+#else
+  return 0u;
 #endif
 }
 

@@ -45,9 +45,10 @@ static bool slot_contains(const hml_bridge_slot *s, uint32_t addr) {
   return addr >= s->base && (addr - s->base) < s->size;
 }
 
-static bool window_is_pktz(uint32_t base) {
-  return base >= HML_BRIDGE_PKTZ_BASE &&
-         (base - HML_BRIDGE_PKTZ_BASE) < HML_BRIDGE_PKTZ_SIZE;
+static bool window_is_pktz(uint32_t base, uint32_t size) {
+  uint64_t end = (uint64_t)base + (uint64_t)size;
+  uint64_t pktz_end = (uint64_t)HML_BRIDGE_PKTZ_BASE + (uint64_t)HML_BRIDGE_PKTZ_SIZE;
+  return (uint64_t)base < pktz_end && (uint64_t)HML_BRIDGE_PKTZ_BASE < end;
 }
 
 /*
@@ -168,7 +169,7 @@ hml_status hml_bridge_write(hml_bridge_t *b, uint32_t addr, const uint8_t *in, s
     return st;
   }
   /* Program the destination only from CONFIG on. */
-  if (window_is_pktz(s->base) && b->phase < HML_BRIDGE_PHASE_CONFIG) {
+  if (window_is_pktz(s->base, s->size) && b->phase < HML_BRIDGE_PHASE_CONFIG) {
     note_error(b);
     return HML_ERR_STATE;
   }

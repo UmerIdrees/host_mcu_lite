@@ -48,21 +48,33 @@ hml_status hml_client_open(hml_client_t **out, uint16_t local_port) {
 hml_status hml_client_set_peer(hml_client_t *c, uint32_t ip, uint16_t ctrl_port,
                                uint16_t disc_port) {
   if (!c) return HML_ERR_ARG;
+
+  /* Prepare the new discovery socket before mutating existing peer state. */
+  hml_sock_t *new_disc = NULL;
+  if (disc_port != 0) {
+    /* If reusing the same discovery port, keep the already-bound socket. */
+    if (c->disc && c->peer_disc_port == disc_port) {
+      new_disc = c->disc;
+    } else {
+      hml_status dst = hml_sock_udp_create(&new_disc, HML_IP_ANY, disc_port, true);
+      if (dst != HML_OK) return dst;
+    }
+  }
+
   hml_status st = hml_sock_set_dest(c->ctrl, ip, ctrl_port);
-  if (st != HML_OK) return st;
+  if (st != HML_OK) {
+    if (new_disc && new_disc != c->disc) hml_sock_close(new_disc);
+    return st;
+  }
+
+  if (c->disc && c->disc != new_disc) {
+    hml_sock_close(c->disc);
+  }
+  c->disc = new_disc;
   c->peer_ip = ip;
   c->peer_ctrl_port = ctrl_port;
   c->peer_disc_port = disc_port;
   c->peer_set = true;
-
-  if (c->disc) {
-    hml_sock_close(c->disc);
-    c->disc = NULL;
-  }
-  if (disc_port != 0) {
-    st = hml_sock_udp_create(&c->disc, HML_IP_ANY, disc_port, true);
-    if (st != HML_OK) return st;
-  }
   return HML_OK;
 }
 

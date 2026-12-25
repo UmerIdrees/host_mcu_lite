@@ -372,7 +372,7 @@ int main(int argc, char **argv) {
     }
     if (d.streaming && (d.frames_total == 0 || d.frames_sent < d.frames_total)) {
       stream_one(&d);
-      if (d.frames_sent == d.frames_total) {
+      if (d.frames_total != 0 && d.frames_sent == d.frames_total) {
         printf("device frames done sent=%u\n", d.frames_sent);
         fflush(stdout);
       }

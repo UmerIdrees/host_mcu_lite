@@ -54,16 +54,19 @@ static int nvidia_driver_node(void) {
   return found;
 }
 
-/* nvidia-peermem is the kernel module that exposes GPU BAR to RDMA hardware.
- * Its presence is the cheapest honest GPU-Direct signal available without
- * linking CUDA -- and it is still only a necessary condition. */
-static int nvidia_peermem(void) { return path_exists("/sys/bus/pci/drivers/nvidia-peermem"); }
+/* nvidia-peermem is the kernel module that exposes GPU BAR to RDMA hardware
+ * (registered as an IB peer-memory client, not a PCI driver). Its presence is
+ * the cheapest honest GPU-Direct signal available without linking CUDA -- and
+ * it is still only a necessary condition alongside accessible GPU nodes. */
+static int nvidia_peermem(void) {
+  return path_exists("/sys/module/nvidia_peermem") || path_exists("/sys/module/nv_peer_mem");
+}
 
 static void probe_fill(hml_accel_caps *c) {
   memset(c, 0, sizeof(*c));
   c->have_ibverbs = hml_accel_backend_have_ibverbs() > 0;
-  c->have_peermem = nvidia_peermem() ? 1 : 0;
   c->have_gpu = nvidia_driver_node() ? 1 : 0;
+  c->have_peermem = (c->have_gpu && nvidia_peermem()) ? 1 : 0;
 
   /* `best` is the best backend hml_accel_open() can really hand over, so the
    * report-only GPU backend never wins; have_gpu/have_peermem still report it. */

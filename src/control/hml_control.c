@@ -100,7 +100,15 @@ hml_status hml_control_open(hml_control_t **out, const hml_control_cfg *cfg) {
   }
 
   c->has_reply = c->cfg.reply_port != 0;
-  if (c->has_reply) (void)hml_sock_set_dest(c->ctrl_sock, c->cfg.reply_ip, c->cfg.reply_port);
+  if (c->has_reply) {
+    st = hml_sock_set_dest(c->ctrl_sock, c->cfg.reply_ip, c->cfg.reply_port);
+    if (st != HML_OK) {
+      if (c->beacon_sock) hml_sock_close(c->beacon_sock);
+      hml_sock_close(c->ctrl_sock);
+      free(c);
+      return st;
+    }
+  }
   c->next_beacon_us = 0; /* beacon is due immediately */
 
   *out = c;
@@ -358,8 +366,9 @@ static void serve_datagram(hml_control_t *c, size_t n) {
   hml_ctrl_msg m;
   const uint8_t *pl = NULL;
   hml_status st = hml_ctrl_parse(c->rx, n, &m, &pl);
-  if (st != HML_OK) {
-    /* malformed / short / bad CRC: silent drop, no state change */
+  if (st != HML_OK || (m.flags & HML_CTRL_FLAG_RESP) != 0u ||
+      (m.flags & HML_CTRL_FLAG_REQ) == 0u) {
+    /* malformed / short / bad CRC / non-request: silent drop, no state change */
     c->bad_count++;
     c->last_bad = true;
     return;

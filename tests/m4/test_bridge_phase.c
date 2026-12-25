@@ -201,12 +201,49 @@ static void test_counters(hml_bridge_t *b) {
   T_EQ_U(hml_bridge_stat_writes(b), w0 + 1u, "a refused access is not counted as a write");
 }
 
+static hml_status dummy_rd(void *ctx, uint32_t off, size_t n, uint8_t *out) {
+  (void)ctx;
+  (void)off;
+  memset(out, 0, n);
+  return HML_OK;
+}
+
+static hml_status dummy_wr(void *ctx, uint32_t off, const uint8_t *in, size_t n) {
+  (void)ctx;
+  (void)off;
+  (void)in;
+  (void)n;
+  return HML_OK;
+}
+
+static void test_pktz_overlap_guard_in_init(void) {
+  hml_bridge_t *b = NULL;
+  T_ST(hml_bridge_open(&b), HML_OK, "fresh bridge for overlap guard");
+  hml_bridge_periph p;
+  memset(&p, 0, sizeof(p));
+  p.name = "wide_pktz";
+  p.base = HML_BRIDGE_PKTZ_BASE - 0x100u; /* starts before PKTZ_BASE */
+  p.size = 0x200u;                        /* overlaps [PKTZ_BASE, +PKTZ_SIZE) */
+  p.rd = dummy_rd;
+  p.wr = dummy_wr;
+  T_ST(hml_bridge_add_periph(b, &p), HML_OK, "add window overlapping pktz");
+
+  uint8_t w[4] = {1, 2, 3, 4};
+  T_ST(hml_bridge_write(b, HML_BRIDGE_PKTZ_BASE, w, sizeof(w)), HML_ERR_STATE,
+       "write to overlapping pktz window refused in INIT");
+  T_ST(hml_bridge_set_phase(b, HML_BRIDGE_PHASE_CONFIG), HML_OK, "enter CONFIG");
+  T_ST(hml_bridge_write(b, HML_BRIDGE_PKTZ_BASE, w, sizeof(w)), HML_OK,
+       "write to overlapping pktz window allowed in CONFIG");
+  hml_bridge_close(b);
+}
+
 int main(void) {
   hml_bridge_t *b = NULL;
   T_ST(hml_bridge_stub_hml_device(&b), HML_OK, "stub device");
 
   test_init(b);
   test_pktz_guard_in_init(b);
+  test_pktz_overlap_guard_in_init();
   test_start_before_config(b);
   test_config(b);
   test_stream(b);

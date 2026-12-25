@@ -38,6 +38,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,7 +133,7 @@ typedef struct {
   hml_dest_cfg dest;
   bool have_dest;
   bool streaming;
-  volatile sig_atomic_t run;
+  atomic_int run;
   pthread_t th;
 } dev_t;
 
@@ -164,20 +165,18 @@ static hml_status dev_bridge_stub_get_dest(dev_t *d, hml_dest_cfg *out) {
   return st;
 }
 
-static size_t dev_bridge_stub_dump(dev_t *d, char *buf, size_t cap) {
+static hml_status dev_bridge_stub_dump(dev_t *d, char *buf, size_t cap) {
   pthread_mutex_lock(&d->bridge_lock);
-  size_t n = hml_bridge_stub_dump(d->bridge, buf, cap);
+  hml_status st = hml_bridge_stub_dump(d->bridge, buf, cap);
   pthread_mutex_unlock(&d->bridge_lock);
-  return n;
+  return st;
 }
 
-static dev_t *g_dev_for_signal = NULL;
 static volatile sig_atomic_t g_stop = 0;
 
 static void on_sigint(int sig) {
   (void)sig;
   g_stop = 1;
-  if (g_dev_for_signal) g_dev_for_signal->run = 0;
 }
 
 static void sleep_us(uint32_t us) {
@@ -390,11 +389,11 @@ static void close_device(dev_t *d) {
 
 static void *dev_thread(void *arg) {
   dev_t *d = (dev_t *)arg;
-  while (d->run) {
+  while (atomic_load(&d->run) && g_stop == 0) {
     hml_status st = hml_control_poll(d->ctl, d->streaming ? 1 : 20);
     if (st == HML_ERR_IO) {
       fprintf(stderr, "device: control poll io error\n");
-      d->run = 0;
+      atomic_store(&d->run, 0);
       break;
     }
     if (d->streaming && d->have_dest &&
@@ -411,13 +410,16 @@ static void *dev_thread(void *arg) {
 }
 
 static hml_status dev_start_thread(dev_t *d) {
-  d->run = 1;
-  if (pthread_create(&d->th, NULL, dev_thread, d) != 0) return HML_ERR_UNKNOWN;
+  atomic_store(&d->run, 1);
+  if (pthread_create(&d->th, NULL, dev_thread, d) != 0) {
+    atomic_store(&d->run, 0);
+    return HML_ERR_UNKNOWN;
+  }
   return HML_OK;
 }
 
 static void dev_stop_thread(dev_t *d) {
-  d->run = 0;
+  atomic_store(&d->run, 0);
   (void)pthread_join(d->th, NULL);
 }
 
@@ -440,7 +442,6 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
   }
   d.frames_total = frames;
   d.pace_us = pace_us;
-  g_dev_for_signal = &d;
 
   if (hml_sock_udp_create(&rx, HML_IP_LOOPBACK, data_port, false) != HML_OK) {
     fprintf(stderr, "FAIL: cannot bind the data receiver on port %u\n", (unsigned)data_port);
@@ -578,7 +579,6 @@ static int run_lifecycle(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_p
   hml_client_close(cl);
   hml_sock_close(rx);
   close_device(&d);
-  g_dev_for_signal = NULL;
   return rc;
 }
 
@@ -593,8 +593,7 @@ static int run_serve(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_port,
   }
   d.frames_total = frames;
   d.pace_us = pace_us;
-  d.run = 1;
-  g_dev_for_signal = &d;
+  atomic_store(&d.run, 1);
 
   printf("serve: ctrl=%u data=%u beacon=%u reply=127.0.0.1:%u - drive with hml_ctrl_host, "
          "SIGINT to stop\n",
@@ -621,7 +620,6 @@ static int run_serve(uint16_t ctrl_port, uint16_t data_port, uint16_t disc_port,
          hml_bridge_phase_str(hml_bridge_phase_of(d.bridge)));
   fflush(stdout);
   close_device(&d);
-  g_dev_for_signal = NULL;
   return rc;
 }
 

@@ -277,8 +277,8 @@ static hml_status step_rx(host_t *h) {
   for (;;) {
     uint64_t elapsed = hml_clock_us() - t0;
     if (elapsed >= budget) break;
-    int wait = (int)((budget - elapsed) / 1000ull);
-    if (wait <= 0) wait = 1;
+    uint64_t rem_ms = (budget - elapsed) / 1000ull;
+    int wait = (rem_ms == 0ull) ? 1 : (rem_ms > 0x7fffffffu ? 0x7fffffff : (int)rem_ms);
     size_t n = 0;
     hml_status st = hml_sock_recv(h->rx_sock, buf, sizeof(buf), &n, wait);
     if (st == HML_OK) {
@@ -363,6 +363,7 @@ int main(int argc, char **argv) {
   uint32_t timeout_ms = HML_CTRL_DEFAULT_TIMEOUT_MS;
   const char *script = NULL;
   bool interactive = false;
+  bool data_port_set = false;
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
@@ -409,12 +410,13 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "--data-port") == 0) {
       NEED_VAL();
       h.dest_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      data_port_set = true;
     } else if (strcmp(a, "--transport") == 0) {
       NEED_VAL();
       const char *t = argv[++i];
       if (strcmp(t, "rocev2") == 0 || strcmp(t, "roce") == 0) {
         h.kind = HML_XPORT_ROCEV2;
-        if (h.dest_port == (uint16_t)HML_DATA_PORT) h.dest_port = (uint16_t)HML_ROCE_PORT;
+        if (!data_port_set) h.dest_port = (uint16_t)HML_ROCE_PORT;
       } else if (strcmp(t, "udp") == 0) {
         h.kind = HML_XPORT_UDP;
       } else {
@@ -423,7 +425,7 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(a, "--roce") == 0 || strcmp(a, "--rocev2") == 0) {
       h.kind = HML_XPORT_ROCEV2;
-      if (h.dest_port == (uint16_t)HML_DATA_PORT) h.dest_port = (uint16_t)HML_ROCE_PORT;
+      if (!data_port_set) h.dest_port = (uint16_t)HML_ROCE_PORT;
     } else if (strcmp(a, "--qp") == 0) {
       NEED_VAL();
       if (!parse_u32(argv[++i], &h.qp)) return 2;
@@ -483,11 +485,15 @@ int main(int argc, char **argv) {
   }
 
   /* Bind the data sink before START so no early datagram is missed. */
-  if (script_has(script, "rx")) {
+  if (script_has(script, "rx") || interactive) {
     if (hml_sock_udp_create(&h.rx_sock, HML_IP_ANY, h.dest_port, false) != HML_OK) {
-      fprintf(stderr, "cannot bind data port %u for rx step\n", (unsigned)h.dest_port);
-      hml_client_close(h.cli);
-      return 1;
+      if (script_has(script, "rx")) {
+        fprintf(stderr, "cannot bind data port %u for rx step\n", (unsigned)h.dest_port);
+        hml_client_close(h.cli);
+        return 1;
+      }
+      fprintf(stderr, "warning: data port %u busy; interactive 'rx' will be unavailable\n",
+              (unsigned)h.dest_port);
     }
   }
 

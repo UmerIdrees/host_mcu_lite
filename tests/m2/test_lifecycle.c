@@ -445,6 +445,25 @@ static void test_nonblocking_poll(uint16_t nb_ctrl_port, uint16_t nb_probe_port)
     CHECK(hml_ctrl_parse(resp, got, &r, &pl) == HML_OK, "non-blocking PING response valid");
     CHECK(r.op == HML_OP_PING && r.payload_len == 4 && hml_get_be32(pl) == 0x13572468u,
           "non-blocking PING echoed token");
+
+    /* A valid-CRC response packet (HML_CTRL_FLAG_RESP) sent to the server MUST be
+     * dropped silently (counted in bad_count, no reply) to prevent reflection loops. */
+    uint32_t bad_before = hml_control_bad_count(nb);
+    m.op = HML_OP_PING;
+    m.flags = (uint16_t)(HML_CTRL_FLAG_RESP | HML_CTRL_FLAG_ACK);
+    m.payload = tok;
+    m.payload_len = 4;
+    n = 0;
+    hml_ctrl_fill(&m, req, (uint16_t)sizeof(req), &n);
+    CHECK_OK(probe_send(probe, req, n, nb_ctrl_port));
+    sleep_ms(10);
+    CHECK(hml_control_poll(nb, 0) == HML_OK, "poll(0) reads spoofed RESP datagram");
+    CHECK(hml_control_bad_count(nb) == bad_before + 1u,
+          "server must reject HML_CTRL_FLAG_RESP as bad_count++");
+    size_t sp_got = 0;
+    CHECK(hml_sock_recv(probe, resp, sizeof(resp), &sp_got, 50) == HML_ERR_TIMEOUT,
+          "server must not emit a reply to HML_CTRL_FLAG_RESP");
+
     hml_sock_close(probe);
   }
 

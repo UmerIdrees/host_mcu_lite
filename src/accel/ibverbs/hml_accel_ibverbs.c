@@ -42,13 +42,21 @@ const char *hml_accel_backend_family(void) { return "ibverbs"; }
 int hml_accel_backend_have_ibverbs(void) {
   int n = 0;
   struct ibv_device **list = ibv_get_device_list(&n);
-  if (list == NULL) return 0;
-  if (n <= 0) {
-    ibv_free_device_list(list);
+  if (list == NULL || n <= 0) {
+    if (list != NULL) ibv_free_device_list(list);
     return 0;
   }
+  int usable = 0;
+  for (int i = 0; i < n; i++) {
+    struct ibv_context *ctx = ibv_open_device(list[i]);
+    if (ctx != NULL) {
+      (void)ibv_close_device(ctx);
+      usable = 1;
+      break;
+    }
+  }
   ibv_free_device_list(list);
-  return 1;
+  return usable;
 }
 
 hml_status hml_accel_backend_open(hml_accel_kind want, void **out) {
@@ -70,14 +78,40 @@ hml_status hml_accel_backend_open(hml_accel_kind want, void **out) {
     return HML_ERR_NOMEM;
   }
   st->len = IBV_MR_BYTES;
+  /* aligned_alloc is C11; the size is a multiple of the alignment by
+   * construction, which is what the C11 contract requires. */
+  st->buf = aligned_alloc(IBV_MR_ALIGN, st->len);
+  if (st->buf == NULL) {
+    ibv_free_device_list(list);
+    free(st);
+    return HML_ERR_NOMEM;
+  }
+  memset(st->buf, 0, st->len);
 
-  int opened = 0;
-  int i;
-  for (i = 0; i < n && !opened; i++) {
+  hml_status last_err = HML_ERR_NOTSUP;
+  for (int i = 0; i < n; i++) {
     struct ibv_context *ctx = ibv_open_device(list[i]);
     if (ctx == NULL) continue; /* busy, no driver, wrong permissions */
+
+    struct ibv_pd *pd = ibv_alloc_pd(ctx);
+    if (pd == NULL) {
+      (void)ibv_close_device(ctx);
+      last_err = HML_ERR_IO;
+      continue;
+    }
+
+    struct ibv_mr *mr =
+        ibv_reg_mr(pd, st->buf, st->len, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+    if (mr == NULL) {
+      (void)ibv_dealloc_pd(pd);
+      (void)ibv_close_device(ctx);
+      last_err = HML_ERR_IO;
+      continue;
+    }
+
     st->ctx = ctx;
-    opened = 1;
+    st->pd = pd;
+    st->mr = mr;
     const char *nm = ibv_get_device_name(list[i]);
     size_t k = 0;
     if (nm != NULL) {
@@ -87,40 +121,15 @@ hml_status hml_accel_backend_open(hml_accel_kind want, void **out) {
       }
     }
     st->dev[k] = '\0';
+    ibv_free_device_list(list);
+    *out = st;
+    return HML_OK;
   }
+
   ibv_free_device_list(list);
-  if (!opened) {
-    free(st);
-    return HML_ERR_NOTSUP;
-  }
-
-  st->pd = ibv_alloc_pd(st->ctx);
-  if (st->pd == NULL) {
-    ibv_close_device(st->ctx);
-    free(st);
-    return HML_ERR_IO;
-  }
-  /* aligned_alloc is C11; the size is a multiple of the alignment by
-   * construction, which is what the C11 contract requires. */
-  st->buf = aligned_alloc(IBV_MR_ALIGN, st->len);
-  if (st->buf == NULL) {
-    ibv_dealloc_pd(st->pd);
-    ibv_close_device(st->ctx);
-    free(st);
-    return HML_ERR_NOMEM;
-  }
-  memset(st->buf, 0, st->len);
-
-  st->mr = ibv_reg_mr(st->pd, st->buf, st->len, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
-  if (st->mr == NULL) {
-    free(st->buf);
-    ibv_dealloc_pd(st->pd);
-    ibv_close_device(st->ctx);
-    free(st);
-    return HML_ERR_IO;
-  }
-  *out = st;
-  return HML_OK;
+  free(st->buf);
+  free(st);
+  return last_err;
 }
 
 void hml_accel_backend_close(void *impl) {

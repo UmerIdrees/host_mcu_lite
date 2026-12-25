@@ -237,21 +237,27 @@ class HmlDLPackReceiver:
         if not self._handle:
             raise RuntimeError(f"hml_py_open failed on UDP port {port}")
 
+    def _require_open(self) -> int:
+        if not getattr(self, "_handle", None):
+            raise RuntimeError("HmlDLPackReceiver is closed")
+        return self._handle
+
     @property
     def active_tier(self) -> str:
-        return _TIER_NAMES.get(self._lib.hml_py_active_tier(self._handle), "unknown")
+        return _TIER_NAMES.get(self._lib.hml_py_active_tier(self._require_open()), "unknown")
 
     @property
     def is_cuda(self) -> bool:
-        return bool(self._lib.hml_py_is_cuda(self._handle))
+        return bool(self._lib.hml_py_is_cuda(self._require_open()))
 
     def stats(self) -> dict:
+        h = self._require_open()
         frames = ctypes.c_uint64(0)
         nbytes = ctypes.c_uint64(0)
         errors = ctypes.c_uint64(0)
         lat = ctypes.c_double(0.0)
         self._lib.hml_py_get_stats(
-            self._handle,
+            h,
             ctypes.byref(frames),
             ctypes.byref(nbytes),
             ctypes.byref(errors),
@@ -266,14 +272,14 @@ class HmlDLPackReceiver:
 
     def poll_capsule(self, timeout_ms: int = 500) -> Optional[object]:
         """Poll for one assembled HML frame and return a raw DLPack PyCapsule('dltensor')."""
-        ptr = self._lib.hml_py_poll_dlpack(self._handle, timeout_ms)
+        ptr = self._lib.hml_py_poll_dlpack(self._require_open(), timeout_ms)
         if not ptr:
             return None
         return _PyCapsule_New(ptr, b"dltensor", self._destructor)
 
     def poll_dlpack(self, timeout_ms: int = 500) -> Optional[_DLPackTensor]:
         """Poll for one assembled HML frame and return a DLPack protocol object (__dlpack__)."""
-        ptr = self._lib.hml_py_poll_dlpack(self._handle, timeout_ms)
+        ptr = self._lib.hml_py_poll_dlpack(self._require_open(), timeout_ms)
         if not ptr:
             return None
         dlt = _DLTensor.from_address(ptr)
@@ -331,7 +337,7 @@ class HmlDLPackReceiver:
         except ImportError:
             pass
 
-        ptr = self._lib.hml_py_poll_dlpack(self._handle, timeout_ms)
+        ptr = self._lib.hml_py_poll_dlpack(self._require_open(), timeout_ms)
         if not ptr:
             return None
         try:
@@ -399,6 +405,30 @@ def selftest() -> int:
                         rx._lib.hml_py_release_dlpack(ptr)
                 assert got == tx_payload, f"payload mismatch on frame {f}"
 
+            # Verify zero aliasing & post-close lifetime safety:
+            # hold 3 live zero-copy tensors simultaneously across rx.close().
+            p_a = bytes([0x11] * frame_bytes)
+            p_b = bytes([0x22] * frame_bytes)
+            p_c = bytes([0x33] * frame_bytes)
+            held = []
+            for p_item in (p_a, p_b, p_c):
+                seq = send_hml_udp_frame(s, ("127.0.0.1", port), p_item, stream_id=1, seq_start=seq)
+                if has_torch:
+                    t = rx.poll_torch(timeout_ms=1000, copy=False)
+                    assert t is not None, "timeout on multi-tensor check"
+                    held.append(t)
+                else:
+                    try:
+                        import numpy as np  # type: ignore  # noqa: F401
+
+                        arr = rx.poll_numpy(timeout_ms=1000, copy=False)
+                        assert arr is not None, "timeout on multi-tensor check"
+                        held.append(arr)
+                    except ImportError:
+                        cap = rx.poll_capsule(timeout_ms=1000)
+                        assert cap is not None, "timeout on multi-tensor check"
+                        held.append(cap)
+
             seq = send_hml_udp_frame(s, ("127.0.0.1", port), tx_payload, stream_id=1, seq_start=seq)
             unconsumed = rx.poll_capsule(timeout_ms=1000)
             assert unconsumed is not None, "timeout on unconsumed capsule check"
@@ -407,8 +437,23 @@ def selftest() -> int:
         finally:
             s.close()
         st = rx.stats()
-        print(
-            f"[host_mcu_lite] PASS: frames={st['frames']} bytes={st['bytes']} "
-            f"errors={st['errors']} last_lat={st['last_latency_us']:.1f} us"
-        )
+
+    # After `with` exits (rx.close() called): held tensors MUST still be valid & distinct!
+    for idx, (obj, want) in enumerate(zip(held, (p_a, p_b, p_c))):
+        if has_torch:
+            got = obj.cpu().numpy().tobytes()
+        elif hasattr(obj, "tobytes"):
+            got = obj.tobytes()
+        else:
+            ptr = _PyCapsule_GetPointer(obj, b"dltensor")
+            assert ptr, f"invalid capsule {idx}"
+            data_ptr = ctypes.c_void_p.from_address(ptr).value
+            got = ctypes.string_at(data_ptr, frame_bytes)
+        assert got == want, f"aliasing/UAF detected on held tensor {idx}"
+    del held
+    gc.collect()
+    print(
+        f"[host_mcu_lite] PASS: frames={st['frames']} bytes={st['bytes']} "
+        f"errors={st['errors']} last_lat={st['last_latency_us']:.1f} us (zero-alias + post-close safe)"
+    )
     return 0

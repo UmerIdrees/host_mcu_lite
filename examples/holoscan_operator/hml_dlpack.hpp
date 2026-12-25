@@ -63,8 +63,17 @@ struct DLManagedTensor {
   void (*deleter)(struct DLManagedTensor *self);
 };
 
-/* Helper to allocate and wrap a raw 1D byte buffer into a DLManagedTensor */
-inline DLManagedTensor *wrap_buffer(void *data, size_t size, DLDeviceType dev_type, int dev_id = 0) {
+struct OwnedBufferCtx {
+  void *owner_ctx;
+  void (*owner_release)(void *);
+};
+
+/* Allocate and wrap an owned 1D byte buffer into a DLManagedTensor.
+ * The deleter invokes owner_release(owner_ctx) before freeing metadata, keeping
+ * the backing memory valid across subsequent polls and receiver shutdown. */
+inline DLManagedTensor *wrap_owned_buffer(void *data, size_t size, DLDeviceType dev_type,
+                                          int dev_id, void *owner_ctx,
+                                          void (*owner_release)(void *)) {
   auto *ctx = new DLManagedTensor();
   ctx->dl_tensor.data = data;
   ctx->dl_tensor.device = DLDevice{dev_type, dev_id};
@@ -80,15 +89,27 @@ inline DLManagedTensor *wrap_buffer(void *data, size_t size, DLDeviceType dev_ty
   ctx->dl_tensor.strides = strides;
 
   ctx->dl_tensor.byte_offset = 0;
-  ctx->manager_ctx = nullptr;
+  ctx->manager_ctx = new OwnedBufferCtx{owner_ctx, owner_release};
   ctx->deleter = [](DLManagedTensor *self) {
     if (self) {
+      auto *own = static_cast<OwnedBufferCtx *>(self->manager_ctx);
+      if (own) {
+        if (own->owner_release && own->owner_ctx) {
+          own->owner_release(own->owner_ctx);
+        }
+        delete own;
+      }
       delete[] self->dl_tensor.shape;
       delete[] self->dl_tensor.strides;
       delete self;
     }
   };
   return ctx;
+}
+
+/* Helper to allocate and wrap a non-owning 1D byte buffer into a DLManagedTensor */
+inline DLManagedTensor *wrap_buffer(void *data, size_t size, DLDeviceType dev_type, int dev_id = 0) {
+  return wrap_owned_buffer(data, size, dev_type, dev_id, nullptr, nullptr);
 }
 
 }  // namespace hml::dlpack

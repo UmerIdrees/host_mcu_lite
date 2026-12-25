@@ -6,13 +6,16 @@
  * (CPU-Only, GPU-Indirect, GPU-Direct) NVIDIA Holoscan Custom Operator.
  *
  * Implements:
- *   - Task C.1: Configurable transport ("verbs" with libibverbs vs "udp" with hml_sock/hml_reasm)
- *   - Task C.2: Three-tier memory architecture:
+ *   - Configurable transport ("udp" with hml_sock/hml_reasm vs "verbs" with libibverbs)
+ *   - Three-tier memory architecture:
  *       Tier 1: CPU-only (Host RAM, DLDevice = kDLCPU)
  *       Tier 2: GPU-indirect (Pinned Host RAM -> cudaMemcpyAsync -> Device VRAM, DLDevice = kDLCUDA)
- *       Tier 3: GPU-direct (Zero-bounce VRAM verbs MR via nvidia-peermem, DLDevice = kDLCUDA)
+ *       Tier 3: GPU-direct (VRAM verbs MR via nvidia-peermem, DLDevice = kDLCUDA)
  *               with graceful probe fallback to GPU-indirect.
- *   - Task C.3: DLPack Tensor wrapping conforming to standard Holoscan Tensor specifications.
+ *   - Reference-counted TensorBufferPool so every emitted DLManagedTensor owns
+ *     an independent buffer that cannot be overwritten by subsequent polls and
+ *     remains valid even after HmlReceiverEngine::shutdown() until its DLPack
+ *     deleter executes.
  */
 
 #include "hml_dlpack.hpp"
@@ -26,9 +29,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -82,6 +87,115 @@ struct ReceiverStats {
   double last_latency_us = 0.0;
 };
 
+/*
+ * Reference-counted buffer pool for DLManagedTensor backing storage.
+ *
+ * Each emitted DLManagedTensor owns its own TensorBufferBlock (host RAM or CUDA
+ * VRAM). When the tensor's DLPack deleter runs:
+ *   - If the originating pool is still alive and below max_cached_, the block
+ *     is recycled for zero-allocation steady-state streaming.
+ *   - If HmlReceiverEngine has already shut down, the block frees its own
+ *     backing memory cleanly (zero use-after-free, zero leaks).
+ */
+class TensorBufferPool;
+
+struct TensorBufferBlock {
+  void *ptr = nullptr;
+  size_t capacity = 0;
+  hml::dlpack::DLDeviceType dev_type = hml::dlpack::kDLCPU;
+  int dev_id = 0;
+  bool cuda_pinned = false;
+  std::weak_ptr<TensorBufferPool> pool;
+
+  TensorBufferBlock() = default;
+  TensorBufferBlock(const TensorBufferBlock &) = delete;
+  TensorBufferBlock &operator=(const TensorBufferBlock &) = delete;
+
+  ~TensorBufferBlock() {
+    if (!ptr) return;
+#if HML_HAVE_CUDA
+    if (dev_type == hml::dlpack::kDLCUDA) {
+      cudaFree(ptr);
+    } else if (cuda_pinned) {
+      cudaFreeHost(ptr);
+    } else {
+      std::free(ptr);
+    }
+#else
+    std::free(ptr);
+#endif
+    ptr = nullptr;
+  }
+};
+
+class TensorBufferPool : public std::enable_shared_from_this<TensorBufferPool> {
+ public:
+  TensorBufferPool(size_t block_bytes, hml::dlpack::DLDeviceType dev_type, int dev_id = 0,
+                   size_t max_cached = 16)
+      : block_bytes_(block_bytes),
+        dev_type_(dev_type),
+        dev_id_(dev_id),
+        max_cached_(max_cached) {}
+
+  TensorBufferBlock *acquire() {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (!free_list_.empty()) {
+        TensorBufferBlock *blk = free_list_.back().release();
+        free_list_.pop_back();
+        return blk;
+      }
+    }
+
+    auto blk = std::make_unique<TensorBufferBlock>();
+    blk->capacity = block_bytes_;
+    blk->dev_type = dev_type_;
+    blk->dev_id = dev_id_;
+    blk->pool = weak_from_this();
+
+#if HML_HAVE_CUDA
+    if (dev_type_ == hml::dlpack::kDLCUDA) {
+      cudaSetDevice(dev_id_);
+      if (cudaMalloc(&blk->ptr, block_bytes_) != cudaSuccess || !blk->ptr) {
+        return nullptr;
+      }
+    } else {
+      blk->ptr = std::malloc(block_bytes_);
+      if (!blk->ptr) return nullptr;
+    }
+#else
+    if (dev_type_ == hml::dlpack::kDLCUDA) {
+      return nullptr;
+    }
+    blk->ptr = std::malloc(block_bytes_);
+    if (!blk->ptr) return nullptr;
+#endif
+    return blk.release();
+  }
+
+  static void release_block(void *raw) {
+    auto *blk = static_cast<TensorBufferBlock *>(raw);
+    if (!blk) return;
+    auto pool = blk->pool.lock();
+    if (pool) {
+      std::lock_guard<std::mutex> lk(pool->mu_);
+      if (pool->free_list_.size() < pool->max_cached_) {
+        pool->free_list_.emplace_back(blk);
+        return;
+      }
+    }
+    delete blk;
+  }
+
+ private:
+  size_t block_bytes_;
+  hml::dlpack::DLDeviceType dev_type_;
+  int dev_id_;
+  size_t max_cached_;
+  std::mutex mu_;
+  std::vector<std::unique_ptr<TensorBufferBlock>> free_list_;
+};
+
 class HmlReceiverEngine {
  public:
   explicit HmlReceiverEngine(const ReceiverConfig &cfg = ReceiverConfig())
@@ -92,6 +206,7 @@ class HmlReceiverEngine {
         host_buffer_(nullptr),
         host_buffer_pinned_(false),
         d_gpu_buffer_(nullptr),
+        pending_cpu_block_(nullptr),
         is_initialized_(false),
         frame_ready_(false),
         last_frame_bytes_(0),
@@ -111,10 +226,7 @@ class HmlReceiverEngine {
   bool initialize() {
     if (is_initialized_) return true;
 
-    // Generic Tier Priority Resolution:
-    // Priority 1: GPU-Direct (Verbs transport directly registered with GPU VRAM via nvidia-peermem)
-    // Priority 2: GPU-Indirect (Staged: Network -> Host RAM -> async cudaMemcpy to GPU VRAM)
-    // Priority 3: CPU-Only (Host RAM)
+    cpu_pool_ = std::make_shared<TensorBufferPool>(cfg_.max_frame_bytes, hml::dlpack::kDLCPU, 0);
 
     bool try_direct = (cfg_.tier == MemoryTier::kGpuDirect || cfg_.tier == MemoryTier::kAuto);
     bool try_indirect = (cfg_.tier == MemoryTier::kGpuIndirect || cfg_.tier == MemoryTier::kAuto || cfg_.tier == MemoryTier::kGpuDirect);
@@ -130,7 +242,6 @@ class HmlReceiverEngine {
         if (st == cudaSuccess) {
           cudaStreamCreate(&cu_stream_);
 
-          // Attempt verbs registration targeting d_gpu_buffer_ directly
           hml_verbs_cfg vcfg;
           hml_verbs_cfg_default(&vcfg);
           vcfg.dev_name = cfg_.dev_name.empty() ? nullptr : cfg_.dev_name.c_str();
@@ -145,6 +256,8 @@ class HmlReceiverEngine {
             hml_verbs_info info;
             hml_verbs_rx_get_info(verbs_rx_, &info);
             if (!info.is_emulated) {
+              gpu_pool_ = std::make_shared<TensorBufferPool>(
+                  cfg_.max_frame_bytes, hml::dlpack::kDLCUDA, cfg_.cuda_device_id);
               std::cout << "[HmlReceiver] Priority 1 (GPU-Direct RDMA) active on CUDA device "
                         << cfg_.cuda_device_id << " (BAR1 VRAM: " << d_gpu_buffer_ << ")\n";
               cfg_.tier = MemoryTier::kGpuDirect;
@@ -196,6 +309,8 @@ class HmlReceiverEngine {
             bool xport_ok = (cfg_.transport == TransportKind::kVerbs) ?
                             init_verbs_transport(host_buffer_) : init_udp_transport();
             if (xport_ok) {
+              gpu_pool_ = std::make_shared<TensorBufferPool>(
+                  cfg_.max_frame_bytes, hml::dlpack::kDLCUDA, cfg_.cuda_device_id);
               std::cout << "[HmlReceiver] Priority 2 (GPU-Indirect) active. Staged "
                         << (host_buffer_pinned_ ? "pinned " : "")
                         << "host RAM -> CUDA VRAM via async copy\n";
@@ -231,6 +346,11 @@ class HmlReceiverEngine {
 
   void shutdown() {
     if (!is_initialized_) return;
+
+    if (pending_cpu_block_) {
+      TensorBufferPool::release_block(pending_cpu_block_);
+      pending_cpu_block_ = nullptr;
+    }
 
     if (udp_sock_) {
       hml_sock_close(udp_sock_);
@@ -270,6 +390,11 @@ class HmlReceiverEngine {
       host_buffer_pinned_ = false;
     }
 
+    /* Drop our pool references; any live DLManagedTensor still holding a
+       TensorBufferBlock keeps its backing memory alive until its deleter runs. */
+    gpu_pool_.reset();
+    cpu_pool_.reset();
+
     is_initialized_ = false;
   }
 
@@ -284,6 +409,7 @@ class HmlReceiverEngine {
       int n = hml_verbs_poll_cq(verbs_rx_, 1, &wc);
       if (n > 0 && wc.status == HML_VERBS_WC_SUCCESS) {
         size_t frame_bytes = wc.byte_len ? wc.byte_len : (cfg_.max_frame_bytes / 2);
+        frame_bytes = std::min(frame_bytes, cfg_.max_frame_bytes);
         stats_.frames_received++;
         stats_.bytes_received += frame_bytes;
 
@@ -303,6 +429,10 @@ class HmlReceiverEngine {
     uint8_t rx_buf[HML_MAX_FRAG_SIZE];
     frame_ready_ = false;
     last_frame_bytes_ = 0;
+    if (pending_cpu_block_) {
+      TensorBufferPool::release_block(pending_cpu_block_);
+      pending_cpu_block_ = nullptr;
+    }
 
     auto deadline = (timeout_ms > 0)
                         ? (t0 + std::chrono::milliseconds(timeout_ms))
@@ -331,6 +461,13 @@ class HmlReceiverEngine {
           auto t1 = std::chrono::steady_clock::now();
           stats_.last_latency_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
 
+          if (cfg_.tier == MemoryTier::kCpu && pending_cpu_block_) {
+            TensorBufferBlock *blk = pending_cpu_block_;
+            pending_cpu_block_ = nullptr;
+            return hml::dlpack::wrap_owned_buffer(
+                blk->ptr, last_frame_bytes_, hml::dlpack::kDLCPU, 0,
+                blk, &TensorBufferPool::release_block);
+          }
           return package_tensor(host_buffer_, last_frame_bytes_);
         }
         if (timeout_ms == 0) continue; /* keep draining already-queued fragments */
@@ -364,10 +501,9 @@ class HmlReceiverEngine {
       (void)hml_verbs_simulate_write_imm(verbs_rx_, 0, data, size, 0x1234);
       return poll_frame(1);
     } else {
-      std::memcpy(host_buffer_, data, size);
       stats_.frames_received++;
       stats_.bytes_received += size;
-      return package_tensor(host_buffer_, size);
+      return package_tensor(data, size);
     }
   }
 
@@ -423,31 +559,58 @@ class HmlReceiverEngine {
     (void)seq;
     (void)hdr;
     if (frame && size > 0 && size <= cfg_.max_frame_bytes) {
+      if (cfg_.tier == MemoryTier::kCpu && cpu_pool_) {
+        /* Copy once directly into an owned pooled block (skipping intermediate host_buffer_). */
+        if (pending_cpu_block_) {
+          TensorBufferPool::release_block(pending_cpu_block_);
+          pending_cpu_block_ = nullptr;
+        }
+        TensorBufferBlock *blk = cpu_pool_->acquire();
+        if (blk && blk->ptr) {
+          std::memcpy(blk->ptr, frame, size);
+          pending_cpu_block_ = blk;
+          last_frame_bytes_ = size;
+          frame_ready_ = true;
+          return;
+        }
+      }
       std::memcpy(host_buffer_, frame, size);
       last_frame_bytes_ = size;
       frame_ready_ = true;
     }
   }
 
-  hml::dlpack::DLManagedTensor *package_tensor(void *src_data, size_t size) {
-    if (cfg_.tier == MemoryTier::kCpu) {
-      return hml::dlpack::wrap_buffer(src_data, size, hml::dlpack::kDLCPU, 0);
-    }
+  hml::dlpack::DLManagedTensor *package_tensor(const void *src_data, size_t size) {
+    if (!src_data || size == 0 || size > cfg_.max_frame_bytes) return nullptr;
 
 #if HML_HAVE_CUDA
-    if (cuda_available_ && d_gpu_buffer_) {
-      if (cfg_.tier == MemoryTier::kGpuIndirect) {
-        // Tier 2: Asynchronous copy from pinned host RAM to GPU VRAM
-        cudaMemcpyAsync(d_gpu_buffer_, src_data, size, cudaMemcpyHostToDevice, cu_stream_);
+    if (cuda_available_ && cfg_.tier != MemoryTier::kCpu && gpu_pool_) {
+      TensorBufferBlock *gblk = gpu_pool_->acquire();
+      if (gblk && gblk->ptr) {
+        if (cfg_.tier == MemoryTier::kGpuDirect) {
+          cudaMemcpyAsync(gblk->ptr, src_data, size, cudaMemcpyDeviceToDevice, cu_stream_);
+        } else {
+          if (src_data != host_buffer_ && host_buffer_) {
+            std::memcpy(host_buffer_, src_data, size);
+            src_data = host_buffer_;
+          }
+          cudaMemcpyAsync(gblk->ptr, src_data, size, cudaMemcpyHostToDevice, cu_stream_);
+        }
         cudaStreamSynchronize(cu_stream_);
+        return hml::dlpack::wrap_owned_buffer(
+            gblk->ptr, size, hml::dlpack::kDLCUDA, cfg_.cuda_device_id,
+            gblk, &TensorBufferPool::release_block);
       }
-      // Tier 2 or Tier 3: Emit tensor pointing to GPU VRAM
-      return hml::dlpack::wrap_buffer(d_gpu_buffer_, size, hml::dlpack::kDLCUDA, cfg_.cuda_device_id);
     }
 #endif
 
-    // Fallback if CUDA is disabled
-    return hml::dlpack::wrap_buffer(src_data, size, hml::dlpack::kDLCPU, 0);
+    if (!cpu_pool_) return nullptr;
+    TensorBufferBlock *blk = cpu_pool_->acquire();
+    if (!blk || !blk->ptr) return nullptr;
+    std::memcpy(blk->ptr, src_data, size);
+    return hml::dlpack::wrap_owned_buffer(
+        blk->ptr, size, hml::dlpack::kDLCPU, 0,
+        blk, &TensorBufferPool::release_block);
   }
 
   ReceiverConfig cfg_;
@@ -462,6 +625,9 @@ class HmlReceiverEngine {
 #else
   void *cu_stream_ = nullptr;
 #endif
+  std::shared_ptr<TensorBufferPool> cpu_pool_;
+  std::shared_ptr<TensorBufferPool> gpu_pool_;
+  TensorBufferBlock *pending_cpu_block_;
 
   bool is_initialized_;
   bool frame_ready_;

@@ -52,7 +52,8 @@ LWIP_BUILD_INC="${LWIP_BASE}/build/include"
 die() { printf 'build_vendor_net.sh: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat >&2 <<'EOF'
-usage: build_vendor_net.sh VENDOR [--out DIR] [--cc CC] [--prefix PREFIX] [--frame-bytes N]
+usage: build_vendor_net.sh VENDOR [--out DIR] [--cc CC] [--prefix PREFIX]
+                                  [--frame-bytes N] [--frames N] [--port PORT]
 
 Builds the NETWORK demo image for the vendor row whose .resc declares a modelled
 MAC: lwIP 2.2.1 + that row's MAC driver + the library's own UDP transport.
@@ -66,6 +67,8 @@ ARG_OUT=""
 ARG_CC=""
 ARG_PREFIX=""
 ARG_FRAME=""
+ARG_NET_FRAMES=""
+ARG_NET_PORT=""
 POS=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -73,6 +76,8 @@ while [ "$#" -gt 0 ]; do
     --cc) [ "$#" -ge 2 ] || die "--cc needs a value"; ARG_CC="$2"; shift 2 ;;
     --prefix) [ "$#" -ge 2 ] || die "--prefix needs a value"; ARG_PREFIX="$2"; shift 2 ;;
     --frame-bytes) [ "$#" -ge 2 ] || die "--frame-bytes needs a value"; ARG_FRAME="$2"; shift 2 ;;
+    --frames) [ "$#" -ge 2 ] || die "--frames needs a value"; ARG_NET_FRAMES="$2"; shift 2 ;;
+    --port) [ "$#" -ge 2 ] || die "--port needs a value"; ARG_NET_PORT="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) die "unknown argument: $1" ;;
     *)
@@ -165,6 +170,16 @@ if [ -n "$ARG_FRAME" ]; then HML_MCU_FRAME_BYTES="$ARG_FRAME"; fi
 case "$HML_MCU_FRAME_BYTES" in
   ''|*[!0-9]*) die "--frame-bytes must be a non-negative integer, got '$HML_MCU_FRAME_BYTES'" ;;
 esac
+if [ -n "$ARG_NET_FRAMES" ]; then HML_NET_DEMO_FRAMES="$ARG_NET_FRAMES"; fi
+: "${HML_NET_DEMO_FRAMES:=1}"
+case "$HML_NET_DEMO_FRAMES" in
+  ''|0|*[!0-9]*) die "--frames must be a positive integer, got '$HML_NET_DEMO_FRAMES'" ;;
+esac
+if [ -n "$ARG_NET_PORT" ]; then HML_NET_DEMO_PORT="$ARG_NET_PORT"; fi
+: "${HML_NET_DEMO_PORT:=5000}"
+case "$HML_NET_DEMO_PORT" in
+  ''|0|*[!0-9]*) die "--port must be a positive integer, got '$HML_NET_DEMO_PORT'" ;;
+esac
 [ "$HML_VENDOR_SHARED_STUB" = "0" ] || [ "$HML_VENDOR_SHARED_STUB" = "1" ] \
   || die "vendor.env has HML_VENDOR_SHARED_STUB=$HML_VENDOR_SHARED_STUB (want 0 or 1)"
 
@@ -229,6 +244,7 @@ CFLAGS="$HML_VENDOR_ISA_FLAGS -std=c11 -Os -g
  -I$VENDOR_DIR/firmware/platform -I$NET_DIR
  -I$LWIP_SRC/include -I$LWIP_BUILD_INC -I$LWIP_BASE
  -DHML_PORT_FREERTOS -DHML_MCU_FRAME_BYTES=$HML_MCU_FRAME_BYTES
+ -DHML_NET_DEMO_FRAMES=${HML_NET_DEMO_FRAMES}u -DHML_NET_DEMO_PORT=${HML_NET_DEMO_PORT}u
  -DHML_VENDOR_APP_NETWORK=1 -Dsys_now=hml_lwip_now_ms"
 
 LDFLAGS="$HML_VENDOR_ISA_FLAGS $HML_VENDOR_EXTRA_LDFLAGS -nostartfiles

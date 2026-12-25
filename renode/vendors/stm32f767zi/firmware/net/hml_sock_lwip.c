@@ -203,13 +203,15 @@ hml_status hml_sock_send(hml_sock_t *s, const void *buf, size_t n) {
   }
 
   const ip4_addr_t dest = hml_sock_addr_from_host(s->dest_ip);
-  /* Port is network byte order on the wire and hml_sock.h says the caller passes
-   * host order, so this conversion is the port's job.
+  /* lwIP's udp_sendto() takes dst_port in HOST byte order (matching udp_bind())
+   * and applies lwip_htons() internally in udp_sendto_if_src(). Passing
+   * lwip_htons(s->dest_port) here would double-swap the destination port on the
+   * wire (turning port 5000 / 0x1388 into 34835 / 0x8813).
    *
    * udp_sendto(), not udp_send(): udp_send() only works on a CONNECTED pcb, and
    * this socket is never connected -- hml_udp.c sets a default destination and
    * sends repeatedly, which is udp_sendto()'s contract. */
-  const err_t err = udp_sendto(s->pcb, p, &dest, lwip_htons(s->dest_port));
+  const err_t err = udp_sendto(s->pcb, p, &dest, s->dest_port);
   pbuf_free(p); /* udp_send does not take ownership; it copied what it needed */
 
   if (err == ERR_OK) {

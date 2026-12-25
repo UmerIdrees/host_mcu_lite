@@ -80,7 +80,13 @@
 #define DEMO_NETMASK_HOST 0xFFFFFF00u
 #define DEMO_GW_HOST 0x0A000001u
 #define DEMO_PEER_HOST 0x0A000002u /* 10.0.0.2: the address the test answers for */
-#define DEMO_PEER_PORT 5000u
+#ifndef HML_NET_DEMO_PORT
+#define HML_NET_DEMO_PORT 5000u
+#endif
+#ifndef HML_NET_DEMO_FRAMES
+#define HML_NET_DEMO_FRAMES 1u
+#endif
+#define DEMO_PEER_PORT ((uint16_t)HML_NET_DEMO_PORT)
 
 /* Bounded in three independent ways, because each one catches a different failure:
  *   DEMO_MAX_PASSES        a hard iteration cap, so a wedged stack cannot hang the
@@ -186,6 +192,7 @@ int hml_mcu_net_demo_run(void) {
 
   hml_frame_hdr hdr;
   memset(&hdr, 0, sizeof(hdr));
+  hdr.flags = (uint8_t)(HML_FLAG_START | HML_FLAG_END);
   hdr.stream_id = 1u;
   hdr.seq = 1u;
   hdr.frag_idx = 0u;
@@ -255,12 +262,43 @@ int hml_mcu_net_demo_run(void) {
     vTaskDelay(pdMS_TO_TICKS(DEMO_PASS_DELAY_MS));
   }
 
+  uint32_t frames_sent = 0u;
+  {
+    const uint32_t sent0 = hml_eth_tx_frames() - frames_after_open;
+    const uint32_t arp0 = hml_eth_tx_arp_frames() - arp_after_open;
+    if (st == HML_OK && sent0 > arp0) {
+      frames_sent = 1u;
+    }
+  }
+
+#if HML_NET_DEMO_FRAMES > 1u
+  if (frames_sent == 1u) {
+    for (uint32_t f = 1u; f < (uint32_t)HML_NET_DEMO_FRAMES; f++) {
+      hdr.seq = 1u + f;
+      hdr.ts_us = 1000u + (uint64_t)f * 1000u;
+      /* Keep bytes 0..3 = 0xA0..0xA3 across all frames; vary tail byte per frame. */
+      payload[sizeof(payload) - 1u] = (uint8_t)((0xAFu + f) & 0xFFu);
+      vTaskDelay(pdMS_TO_TICKS(10u));
+      st = udp->send_frag(&xport, &hdr, payload, sizeof(payload));
+      for (unsigned i = 0u; i < DEMO_POLL_SPINS; i++) {
+        hml_netif_poll();
+      }
+      if (st != HML_OK) {
+        break;
+      }
+      frames_sent++;
+    }
+  }
+#endif
+
   (void)udp->flush(&xport);
 
   const uint32_t eth_tx = hml_eth_tx_frames();
   const uint32_t eth_rx = hml_eth_rx_frames();
 
   hml_console_kv("passes", passes);
+  hml_console_kv("frames-target", (uint32_t)HML_NET_DEMO_FRAMES);
+  hml_console_kv("frames-sent", frames_sent);
   hml_console_kv("eth-tx", eth_tx);
   hml_console_kv("eth-rx", eth_rx);
   hml_console_kv("send-status", (uint32_t)st);

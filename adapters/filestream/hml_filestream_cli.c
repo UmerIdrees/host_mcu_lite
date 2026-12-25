@@ -27,11 +27,23 @@
 #include "hml_synth_priv.h" /* hml_fnv1a32 (hml_synth is linked into this target) */
 #include "hml_udp_priv.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+static int parse_u64_arg(const char *s, uint64_t *out) {
+  if (!s || *s == '\0' || strchr(s, '-') != NULL) return -1;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long v = strtoull(s, &end, 0);
+  if (errno != 0 || end == s || *end != '\0') return -1;
+  *out = (uint64_t)v;
+  return 0;
+}
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -202,6 +214,12 @@ static int cmd_send(const char *path, const char *host, uint16_t port, uint64_t 
       if (chunk > (size_t)HML_MAX_FRAG_PAYLOAD) chunk = (size_t)HML_MAX_FRAG_PAYLOAD;
       const bool last = (off + chunk == got);
       for (;;) {
+        if (g_stop) {
+          fprintf(stderr, "hml_filestream: interrupted during send after %llu frames\n",
+                  (unsigned long long)frames);
+          rc = 1;
+          goto done;
+        }
         st = hml_stream_send_frag(stream, frame + off, chunk, off == 0, last, hml_clock_us());
         if (st == HML_ERR_AGAIN) {
           sleep_us(200);
@@ -355,12 +373,14 @@ static int cmd_listen(const char *path, uint16_t port, uint64_t want_frames, int
     last_rx = hml_clock_us();
     (void)hml_reasm_feed_datagram(reasm, buf, n);
 
-    /* drain whatever else is already queued; this never blocks */
+    /* drain whatever else is already queued; respect stop/error/--frames cap */
     for (;;) {
+      if (g_stop || r.failed || (want_frames != 0 && r.frames >= want_frames && !repeat)) break;
       n = 0;
       st = hml_sock_recv(sock, buf, (size_t)HML_MAX_FRAG_SIZE, &n, 0);
       if (st != HML_OK) break;
       dgrams++;
+      last_rx = hml_clock_us();
       (void)hml_reasm_feed_datagram(reasm, buf, n);
     }
   }
@@ -419,31 +439,30 @@ int main(int argc, char **argv) {
 
   for (int i = 3; i < argc; i++) {
     const char *a = argv[i];
+    uint64_t v = 0;
     if (strcmp(a, "--host") == 0 && i + 1 < argc) {
       host = argv[++i];
     } else if (strcmp(a, "--port") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v <= 0 || v > 65535) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > 65535u) goto bad_arg;
       port = (uint16_t)v;
     } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) goto bad_arg;
-      nframes = (uint64_t)v;
+      if (parse_u64_arg(argv[++i], &v) != 0) goto bad_arg;
+      nframes = v;
     } else if (strcmp(a, "--rate") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       rate = (uint32_t)v;
     } else if (strcmp(a, "--stream-id") == 0 && i + 1 < argc) {
-      stream_id = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT16_MAX) goto bad_arg;
+      stream_id = (uint32_t)v;
     } else if (strcmp(a, "--seq-start") == 0 && i + 1 < argc) {
-      seq_start = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
+      seq_start = (uint32_t)v;
     } else if (strcmp(a, "--timeout-ms") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       timeout_ms = (uint32_t)v;
     } else if (strcmp(a, "--max-frame") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v <= 0 || (size_t)v > (size_t)HML_MAX_FRAME_SIZE) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > (uint64_t)HML_MAX_FRAME_SIZE)
+        goto bad_arg;
       max_frame = (size_t)v;
     } else if (strcmp(a, "--repeat") == 0) {
       repeat = 1;

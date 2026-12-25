@@ -10,11 +10,22 @@
 #include "hml_udp_priv.h"
 #include "hml_synth_priv.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+static int parse_u64_arg(const char *s, uint64_t *out) {
+  if (!s || *s == '\0' || strchr(s, '-') != NULL) return -1;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long v = strtoull(s, &end, 0);
+  if (errno != 0 || end == s || *end != '\0') return -1;
+  *out = (uint64_t)v;
+  return 0;
+}
 
 /*
  * T0 (udp) and T1a (rocev2) are both reachable from this one CLI. The datagram
@@ -93,45 +104,49 @@ int main(int argc, char **argv) {
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
+    uint64_t v = 0;
     if (strcmp(a, "--dest-ip") == 0 && i + 1 < argc) {
       dest_ip = argv[++i];
     } else if (strcmp(a, "--port") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v <= 0 || v > 65535) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > 65535u) goto bad_arg;
       port = (uint16_t)v;
       port_given = 1;
     } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) goto bad_arg;
-      nframes = (uint64_t)v;
+      if (parse_u64_arg(argv[++i], &v) != 0) goto bad_arg;
+      nframes = v;
     } else if (strcmp(a, "--size") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v <= 0 || (size_t)v > (size_t)HML_MAX_FRAME_SIZE) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > (uint64_t)HML_MAX_FRAME_SIZE)
+        goto bad_arg;
       size = (size_t)v;
     } else if (strcmp(a, "--rate") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) goto bad_arg;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       rate = (uint32_t)v;
     } else if (strcmp(a, "--seed") == 0 && i + 1 < argc) {
-      seed = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
+      seed = (uint32_t)v;
     } else if (strcmp(a, "--xport") == 0 && i + 1 < argc) {
       xport_name = argv[++i];
     } else if (strcmp(a, "--stream-id") == 0 && i + 1 < argc) {
-      stream_id = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT16_MAX) goto bad_arg;
+      stream_id = (uint32_t)v;
     } else if (strcmp(a, "--seq-start") == 0 && i + 1 < argc) {
-      seq_start = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
+      seq_start = (uint32_t)v;
     } else if (strcmp(a, "--rkey") == 0 && i + 1 < argc) {
-      rkey = strtoull(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
+      rkey = v;
     } else if (strcmp(a, "--window-base") == 0 && i + 1 < argc) {
-      window_base = strtoull(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0) goto bad_arg;
+      window_base = v;
     } else if (strcmp(a, "--qp") == 0 && i + 1 < argc) {
-      qp = strtoull(argv[++i], NULL, 0);
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > 0xFFFFFFu) goto bad_arg;
+      qp = v;
     } else if (strcmp(a, "--psn") == 0 && i + 1 < argc) {
-      psn = strtoull(argv[++i], NULL, 0) & 0xFFFFFFull;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > 0xFFFFFFu) goto bad_arg;
+      psn = v;
     } else if (strcmp(a, "--frame-size") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0 || (size_t)v > (size_t)HML_MAX_FRAME_SIZE) goto bad_arg;
-      frame_size_opt = (uint64_t)v;
+      if (parse_u64_arg(argv[++i], &v) != 0 || v > (uint64_t)HML_MAX_FRAME_SIZE) goto bad_arg;
+      frame_size_opt = v;
     } else if (strcmp(a, "--eof-only") == 0) {
       eof_only = 1;
     } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {

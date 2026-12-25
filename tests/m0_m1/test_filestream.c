@@ -126,6 +126,40 @@ int main(void) {
     s.ops->close(&s);
   }
 
+  /* 4. Failed open leaves NULL FILE*: peek/acquire/release must return HML_ERR_STATE (no SIGSEGV). */
+  {
+    hml_fs_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.path = "/tmp/hml_filestream_nonexistent_path_999999.hmlf";
+    cfg.max_frame = 4096u;
+
+    hml_sensor_t s;
+    memset(&s, 0, sizeof(s));
+    s.ops = hml_filestream_ops();
+    CHECK_STATUS(s.ops->open(&s, &cfg), HML_ERR_IO);
+    CHECK(hml_filestream_last_error(&s)[0] != '\0');
+
+    size_t peeked = 123u;
+    CHECK_STATUS(hml_filestream_peek(&s, &peeked), HML_ERR_STATE);
+    CHECK_EQ_U32(peeked, 0u);
+    CHECK_STATUS(s.ops->release(&s), HML_ERR_STATE);
+    uint8_t dummy[8];
+    size_t got = 123u;
+    CHECK_STATUS(s.ops->acquire(&s, dummy, sizeof(dummy), &got), HML_ERR_STATE);
+    CHECK_EQ_U32(got, 0u);
+    s.ops->close(&s);
+  }
+
+  /* 5. Writer close must still fclose() on fflush() failure (e.g. /dev/full, no FD/FILE* leak). */
+  {
+    hml_fs_writer_t *fw = NULL;
+    if (hml_fs_writer_open(&fw, "/dev/full") == HML_OK) {
+      uint8_t payload[16] = {1};
+      (void)hml_fs_writer_add(fw, payload, sizeof(payload), NULL);
+      CHECK_STATUS(hml_fs_writer_close(fw), HML_ERR_IO);
+    }
+  }
+
   (void)remove(path);
   TEST_DONE();
 }

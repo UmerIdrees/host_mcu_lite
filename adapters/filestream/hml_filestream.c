@@ -79,9 +79,12 @@ static hml_status fs_failf(hml_fs_impl *im, hml_status st, const char *fmt, uint
 /* Read one record into im->buf. Sets im->eof at a clean end of file. */
 static hml_status fs_load(hml_fs_impl *im) {
   uint8_t hdr[HML_FS_REC_HDR];
-  const uint64_t index = im->st.index;
+  uint64_t index = im->st.index;
 
   size_t n = fread(hdr, 1, sizeof(hdr), im->f);
+  if (n < sizeof(hdr) && ferror(im->f)) {
+    return fs_failf(im, HML_ERR_IO, "record %llu: read failed: %s", index, strerror(errno));
+  }
   if (n == 0 && feof(im->f)) {
     if (!im->cfg.repeat) {
       im->eof = true;
@@ -95,7 +98,12 @@ static hml_status fs_load(hml_fs_impl *im) {
     im->st.rewinds++;
     im->st.index = 0;
     im->st.file_crc = 0; /* one chain per pass, see fs_chain() */
+    index = 0;
     n = fread(hdr, 1, sizeof(hdr), im->f);
+    if (n < sizeof(hdr) && ferror(im->f)) {
+      return fs_failf(im, HML_ERR_IO, "record %llu: read failed after rewind: %s", 0ull,
+                      strerror(errno));
+    }
     if (n != sizeof(hdr))
       return fs_failf(im, HML_ERR_CRC, "record %llu: %s", 0ull, "file is shorter after a rewind");
   }
@@ -131,6 +139,10 @@ static hml_status fs_load(hml_fs_impl *im) {
 
   size_t got = fread(im->buf, 1, (size_t)len, im->f);
   if (got != (size_t)len) {
+    if (ferror(im->f)) {
+      return fs_failf(im, HML_ERR_IO, "record %llu: payload read failed: %s", index,
+                      strerror(errno));
+    }
     snprintf(im->err, sizeof(im->err),
              "record %llu: payload truncated, %zu of %lu bytes present, crc=0x%04x over the %zu "
              "bytes read",
@@ -206,7 +218,8 @@ static hml_status fs_acquire(hml_sensor_t *s, uint8_t *dst, size_t cap, size_t *
 
 static hml_status fs_release(hml_sensor_t *s) {
   if (!s) return HML_ERR_ARG;
-  return s->impl ? HML_OK : HML_ERR_STATE;
+  const hml_fs_impl *im = (const hml_fs_impl *)s->impl;
+  return (im && im->f) ? HML_OK : HML_ERR_STATE;
 }
 
 static void fs_close(hml_sensor_t *s) {
@@ -228,8 +241,8 @@ hml_status hml_filestream_register(void) { return HML_OK; }
 hml_status hml_filestream_peek(const hml_sensor_t *s, size_t *out) {
   if (!s || !out) return HML_ERR_ARG;
   *out = 0;
-  if (!s->impl) return HML_ERR_STATE;
   hml_fs_impl *im = (hml_fs_impl *)s->impl;
+  if (!im || !im->f) return HML_ERR_STATE;
   if (im->loaded) {
     *out = im->buf_len;
     return HML_OK;
@@ -305,8 +318,12 @@ hml_status hml_fs_writer_close(hml_fs_writer_t *w) {
   if (!w) return HML_ERR_ARG;
   hml_status st = HML_OK;
   if (w->f) {
-    if (fflush(w->f) != 0 || fclose(w->f) != 0) {
-      snprintf(w->err, sizeof(w->err), "close failed: %s", strerror(errno));
+    int fl = fflush(w->f);
+    int fl_err = (fl != 0) ? errno : 0;
+    int cl = fclose(w->f);
+    if (fl != 0 || cl != 0) {
+      int err = (fl != 0) ? fl_err : errno;
+      snprintf(w->err, sizeof(w->err), "close failed: %s", strerror(err));
       st = HML_ERR_IO;
     }
     w->f = NULL;

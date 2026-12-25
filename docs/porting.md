@@ -253,15 +253,14 @@ Before you start, confirm which profile your target needs:
 
 * **MCU sender-only profile** (typical sensor node, e.g. `examples/esp32_sender/`):
   does **not** link `hml_reasm.c` at all. Measured ARM Cortex-M4 (`-Os`) Flash
-  footprint is **1,790 B** (`crc` + `protocol` + `stream` + `transport` + `udp`)
-  plus **616–640 B** for the FreeRTOS/ESP-IDF port, with **32 B `.bss`** and a
+  footprint is **1,780 B** (`crc` + `protocol` + `stream` + `transport` + `udp`)
+  plus **628–648 B** for the ESP-IDF/FreeRTOS port, with **32 B `.bss`** and a
   single 1,458-byte datagram buffer.
 * **MCU receiver / reassembler**:
   * **`hml_reasm_open(r, 0)`** allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB of
-    heap** (staging plus gather) by default, plus ~9.8 KiB of fixed per-context
-    state (two slots, each with a 92-byte presence bitmap and 735-entry
-    offset/length tables for `HML_MAX_FRAGS` = 735). Do **not** pass `0` on a
-    small MCU.
+    heap** initially (gather plus 1 inline slot) and lazily allocates private
+    per-stream staging buffers up to `max_slots` (default 8, configurable via
+    `hml_reasm_open_ex()`). Do **not** pass `0` on a small MCU.
   * **`hml_reasm_open_buffers(out, ctx_mem, ctx_mem_size, staging_buf, gather_buf, capacity)`**
     provides a **zero-heap, caller-supplied static-buffer** reassembly API (use
     `hml_reasm_ctx_size()` to size `ctx_mem`). See `examples/hello/hello_hml.c`

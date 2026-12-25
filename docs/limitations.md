@@ -70,13 +70,15 @@ Remaining hardware gaps:
 
 ### 3.1 Reassembly memory and static-buffer profile
 
-* **`hml_reasm_open(r, 0)`** still allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB
-  of heap** (staging + gather) by default, plus ~9.8 KiB of fixed per-context
-  state — do **not** call it with `cap = 0` on a small MCU.
+* **`hml_reasm_open(r, 0)`** allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB
+  of heap** initially (gather + 1 inline slot) and lazily allocates private
+  per-stream staging buffers up to `max_slots` (default 8, configurable up to
+  64 via `hml_reasm_open_ex()`) — do **not** call it with `cap = 0` on a small
+  MCU.
 * **`hml_reasm_open_buffers()`** provides a zero-heap, caller-supplied
   static-buffer reassembly API (verified in `examples/hello/hello_hml.c`), and
-  an MCU **sender** does not need the reassembler at all (**1,790 B Flash**
-  sender-only core on ARM Cortex-M4 `-Os`).
+  an MCU **sender** does not need the reassembler at all (**1,780 B Flash**
+  sender-only core on ARM Cortex-M4 `-Os`, excluding RTOS/lwIP/Wi-Fi stack).
 * Note that `capacity` is a hard ceiling: a frame larger than `capacity` is
   **poisoned and dropped whole** (`frames_dropped++`), never delivered. Pair it
   with `hml_stream_cfg.max_frame_bytes` at the sender.
@@ -170,8 +172,10 @@ library.
   kernel datagram, real wire loss, late reordering, and MCU queue overflow
   alike. There are no per-cause counters.
 * **No IPv4 header options, no DSCP, no fragmentation reassembly at the IP layer.**
-* **Sequence space is 32-bit** and wraps. Correct with up to 2 in-flight frames,
-  so wraparound is handled, but there is no extended timestamp for ordering.
+* **Sequence space is 32-bit** and wraps. Signed 32-bit modular arithmetic
+  handles wraparound and stale-fragment rejection cleanly, and per-stream
+  `last_done_base` deduplication prevents duplicate frame delivery, though
+  there is no extended timestamp for cross-epoch ordering.
 
 ---
 
@@ -215,8 +219,9 @@ Not started, not planned, and not to be inferred as oversights:
 ## 10. Test and validation gaps
 
 * **Multi-hour soaks not yet run.** Bounded soak tests (`tests/soak`) and 6
-  parser/device fuzz targets (`tests/fuzz`) run in CTest and under ASan+UBSan
-  in CI (**51/51 non-Renode tests** under `-fsanitize=address,undefined`). However, the
+  parser/device fuzz targets (`tests/fuzz`) run in CTest (**72 CTest entries**:
+  64 pass, 8 Renode smoke/E2E cleanly skip) and under ASan+UBSan+LSan in CI
+  (**51/51 non-Renode tests** under `-fsanitize=address,undefined`). However, the
   plan's 72 h T0 soak, 24 h T1a soak, and a standalone 1M+ malformed-packet
   fuzz record have not been executed.
 * **No ABI symbol freeze check** (pre-1.0 `0.2.0` ABI).

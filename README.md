@@ -5,7 +5,7 @@
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/UmerIdrees/host_mcu_lite)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Stream microcontroller sensor frames (~1.8 KB Flash, zero dependencies, pure C11) straight into GPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via DLPack) over deterministic framed UDP.**
+**Stream microcontroller sensor frames (~1.8 KB Flash, zero dependencies, pure C11) straight into GPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via DLPack) over framed UDP with dual CRC-16 checks and exact loss/gap counters.**
 
 <p align="center">
   <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite (hml): Why MCU-to-GPU AI pipelines break, how the 28-byte HML v1 wire protocol solves it in 1.8 KB Flash, animated data flow, and live Renode TAP + Linux rdma_rxe proof" width="900" />
@@ -25,8 +25,8 @@ flowchart LR
 
 | Metric | Verified Value | How to Reproduce |
 | :--- | :--- | :--- |
-| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,790 B Flash** / **32 B `.bss`** (HML sender core only; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Full Embedded Library + Ports (`-Os`)** | **11,130 B core+RoCEv2** (3,291 B RoCEv2) + **628 B ESP-IDF** / **628 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,780 B Flash** / **32 B `.bss`** (HML sender core only; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Full Embedded Library + Ports (`-Os`)** | **11,744 B core+RoCEv2** (3,635 B RoCEv2) + **628 B ESP-IDF** / **648 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
 | **Live Renode MCU -> `tap0` -> DLPack E2E** | **VERIFIED LIVE** (STM32F767ZI + lwIP -> `tap0` -> `4/4` C++ & `4/4` Py DLPack) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
@@ -79,8 +79,10 @@ To try the minimal zero-heap static-buffer framing and reassembly example (`hml_
 Two terminals. The receiver goes first:
 
 ```sh
-./build/host/hml_host/hml_host --port 55101 --frames 3 --verbose --stats
+./build/host/hml_host/hml_host --port 55101 --frames 3 --verbose --stats --clock-synced
 ```
+
+(`--clock-synced` opts into same-host loopback latency reporting; cross-machine clocks default to unsynchronized `verdict=TBD` rather than emitting bogus skew latencies.)
 
 Then the sender:
 
@@ -133,7 +135,7 @@ sleep 0.2
   --frames 2 --size 2501 --pmtu 1024 --imm --no-meta --pcap /tmp/hml_roce.pcap
 ```
 
-`src/transports/rocev2/hml_rocev2.c` (3,291 B Flash on ARM Cortex-M4 `-Os`)
+`src/transports/rocev2/hml_rocev2.c` (3,635 B Flash on ARM Cortex-M4 `-Os`)
 emits standard IBTA Volume 1 + Annex A17 packets (12-byte BTH with
 `P_Key`/`DestQP`/`PadCnt`/`PSN`, 16-byte RETH, optional 4-byte `ImmDt`,
 4-byte alignment zero-padding, and spec-exact Annex A17 ICRC matching Linux
@@ -155,7 +157,7 @@ Run the C++ multi-tier receiver pipeline example (supporting `--transport udp|ve
 # Run live UDP socket -> hml_reasm -> C++ & Python DLPack verification (loopback):
 ctest --test-dir build --output-on-failure -R test_live_udp_pipeline
 
-# Or run the complete server verbs receiver validation engine (97 checks):
+# Or run the complete server verbs receiver validation engine (114 checks):
 ./build/host/verbs_rx/hml_verbs_rx_demo
 ```
 
@@ -199,7 +201,7 @@ Expect 100% pass across all 51 non-Renode unit, example, fuzz, soak, live-UDP, D
 
 ### 9. Python DLPack Bridge (`pip install` / `PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
 
-`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) with zero third-party Python runtime dependencies (builds with `setuptools`, `cmake`, and a C11/C++17 compiler; optional `torch` / `numpy` at runtime) — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU (`kDLCPU`) tensors otherwise:
+`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) backed by a thread-safe reference-counted buffer pool (zero aliasing across polls and safe after `close()`) with zero third-party Python runtime dependencies (builds with `setuptools`, `cmake`, and a C11/C++17 compiler; optional `torch` / `numpy` at runtime) — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU (`kDLCPU`) tensors otherwise:
 
 ```sh
 # Install directly from source (builds libhml_py_bridge.so via CMake):
@@ -229,11 +231,11 @@ bash tests/m5_ports/check_mcu_ports_compile.sh
 ```
 
 Measured ARM Cortex-M4 (`-Os`, `-Werror`) footprints:
-- **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,790 B Flash**, **32 B `.bss`** (0 B `.data`)
-- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,291 B Flash**, **12 B `.bss`** (0 B `.data`)
-- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **10,418 B Flash**, **44 B `.bss`** (0 B `.data`)
-- **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **640 B Flash**, **0 B RAM**
-- **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue): **616 B Flash**, **0 B RAM**
+- **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,780 B Flash**, **32 B `.bss`** (0 B `.data`)
+- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,635 B Flash**, **12 B `.bss`** (0 B `.data`)
+- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **11,744 B Flash**, **44 B `.bss`** (0 B `.data`)
+- **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **628 B Flash**, **0 B RAM**
+- **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue): **648 B Flash**, **0 B RAM**
 
 For an ESP-IDF v5 + Wokwi Wi-Fi UDP sensor sender project ready to configure and flash on ESP32 / ESP32-S3 / ESP32-C3, see [`examples/esp32_sender/`](examples/esp32_sender/README.md).
 
@@ -329,7 +331,9 @@ Do not claim any of the following for this project.
   port has been flashed or benchmarked on physical ESP32/STM32 silicon, so there
   are no hardware throughput, latency, stack-depth, or power figures yet.
 * **Default heap reassembly still assumes host RAM unless configured for MCUs.**
-  `hml_reasm_open(..., 0)` still allocates two 1 MiB heap buffers by default.
+  `hml_reasm_open(..., 0)` allocates two 1 MiB heap buffers initially (gather +
+  inline slot) and lazily allocates private per-stream staging buffers up to
+  `max_slots` (default 8, configurable via `hml_reasm_open_ex()`).
   Constrained MCUs should either use the ~1.8 KB Flash sender-only profile or
   call `hml_reasm_open_buffers()` with caller-supplied static buffers (as shown
   in `examples/hello/hello_hml.c`). See [docs/porting.md](docs/porting.md) and

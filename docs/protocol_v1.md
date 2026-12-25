@@ -174,11 +174,15 @@ Three cases, all implemented:
 1. **Data fragment with `HML_FLAG_END`.** The normal close. For a multi-fragment
    frame the final fragment carries both payload and the flag.
 2. **EOF-only flush.** A fragment with `payload_len == 0` and
-   `HML_FLAG_END` set, with no data of its own. It contributes no bytes; the
-   reassembler fires the EOF callback with `frame_bytes == 0` so a consumer can
-   be woken without a data frame. `frames_ok` is deliberately **not**
-   incremented for it, so "count EOF" and "count complete frames" stay
-   separable. Emitted by `hml_stream_flush_eof()` and by `hml_gen --eof-only`.
+   `HML_FLAG_END` set, with no data of its own. Emitted by
+   `hml_stream_flush_eof()` and by `hml_gen --eof-only`.
+   - When sent standalone (`frag_idx == 0` / no staged fragments), it fires the
+     EOF callback with `frame_bytes == 0` without incrementing `frames_ok`, so
+     "count EOF" and "count complete frames" stay separable.
+   - When sent mid-frame after fragments `0..k-1` (`frag_idx == k`), it closes
+     and delivers the staged `0..k-1` payload bytes (`frame_bytes > 0`,
+     `frames_ok++`) rather than dropping them; repeated trailing flushes for
+     the same frame are deduplicated.
 3. **Implicit frame boundary (T1a).** The RoCEv2 path has no flags on the wire,
    so a frame is closed by the dedicated EOF metadata write (or `ImmDt` on
    verbs-direct receivers) — see
@@ -211,13 +215,21 @@ Implemented in `src/core/hml_reasm.c` and pinned by
   reassembles. The loss is confirmed — `gaps++` and `frames_dropped++` — as
   soon as a datagram proves the stragglers will not arrive, i.e. a fragment of
   the next frame.
-* **Duplicates are idempotent.** A repeated `frag_idx` is ignored; a frame is
-  never delivered twice and no bytes are doubled.
-* **Concurrency.** Two in-flight frame windows (`HML_REASM_SLOTS` = 2), one per
-  `stream_id`; the oldest window is the victim if a third stream appears.
-* **Overflow.** A frame larger than the reassembly cap is *poisoned*: the
-  remaining fragments are swallowed and the frame is dropped, not delivered
-  truncated.
+* **Duplicates and late stragglers are idempotent.** A repeated `frag_idx` is
+  ignored; per-stream `last_done_base` / `last_done_end_seq` tracking ensures
+  completed frames (including single-fragment frames and trailing EOF flushes)
+  are never delivered twice; and a signed 32-bit modular stale-fragment check
+  ignores late packets from already-completed frames so they never evict or
+  corrupt an in-flight frame.
+* **Concurrency.** Configurable stream windows (default `8`, up to `64` via
+  `hml_reasm_open_ex()`, or `1` inline slot for zero-heap
+  `hml_reasm_open_buffers()`), each with its own private staging buffer so
+  interleaved streams never alias. Eviction uses a monotonic `lru_tick`
+  preferring idle slots.
+* **Overflow & consistency.** A frame larger than the reassembly cap, or one
+  carrying conflicting/shrinking `frag_cnt` or stray fragments past `END`, is
+  *poisoned*: remaining fragments are swallowed and the frame is dropped
+  (`frames_dropped++`), never delivered truncated or corrupted.
 
 ---
 
@@ -368,7 +380,7 @@ fw=0x00010000, ts_us=0x000001000002`.
 
 The T1a emitter is `src/transports/rocev2/hml_rocev2.c`. It crafts **IBTA
 Volume 1 + Annex A17 wire-compliant IPv4 RoCEv2** RDMA WRITE datagrams with zero
-`libibverbs` dependency on the sender (3,291 B Flash on ARM Cortex-M4 `-Os`).
+`libibverbs` dependency on the sender (3,635 B Flash on ARM Cortex-M4 `-Os`).
 Payload length is capped at `HML_ROCE_MAX_PAYLOAD` = 1440 bytes (or
 `HML_ROCE_MAX_PAYLOAD_IMM` = 1436 bytes when Immediate Data is present), and
 all payloads are zero-padded to a 4-byte boundary (`pad_len = (4 - (len & 3)) & 3`),
@@ -580,7 +592,8 @@ accept anywhere.
 | `payload` requested but `len < 28 + payload_len + 2` (truncated body) | `HML_ERR_PROTO` | `reasm.proto_fail` |
 | `len > 28 + payload_len + 2` (trailing bytes) | accepted, extras ignored | — |
 | `payload_crc16` mismatch | `HML_ERR_CRC` | `reasm.crc_fail` |
-| `frag_idx >= HML_MAX_FRAGS`, or `frag_cnt != 0 && frag_idx >= frag_cnt` | `HML_ERR_PROTO` | `reasm.proto_fail` |
+| `frag_idx >= HML_MAX_FRAGS`, `frag_cnt > HML_MAX_FRAGS`, or `frag_cnt != 0 && frag_idx >= frag_cnt` | `HML_ERR_PROTO` | `reasm.proto_fail` |
+| conflicting/shrinking `frag_cnt` or fragment index past `END` | — | `reasm.frames_dropped` (poisoned, never delivered) |
 | frame does not satisfy the uniform-chunk layout rule | — | `reasm.gaps` + `reasm.frames_dropped` |
 | frame larger than the reassembly cap | — | `reasm.frames_dropped` (poisoned, never delivered) |
 
@@ -609,6 +622,7 @@ version, length, header CRC — and the trailing CRC is then not verified.
 | `len != 12 + len_field + 2` (truncated **or** trailing junk) | `HML_ERR_PROTO` → dropped, `bad_count++` |
 | `rsvd` (bytes 10..11) non-zero | accepted (covered by CRC-16, not checked for 0 by `hml_ctrl_parse`) |
 | `crc16` mismatch | `HML_ERR_CRC` → dropped, `bad_count++` |
+| `HML_CTRL_FLAG_RESP` set or `HML_CTRL_FLAG_REQ` missing on server RX | dropped, `bad_count++` (prevents reflection loops) |
 | unknown `op` | **not dropped**: answered `op = HML_OP_ERROR`, `FLAG_ERR`, payload = `HML_ERR_NOTSUP` |
 | wrong payload length for `SET_DEST` / `POKE` / `READBACK` | answered `ERR` + `HML_ERR_PROTO`, no state change |
 | refused address / callback | answered `ERR` + `HML_ERR_STATE` or `HML_ERR_NOTSUP` |
@@ -631,27 +645,29 @@ protocol check.
 | Condition | Counter |
 | --- | --- |
 | `n < 20` | `proto_err` |
-| IP version ≠ 4, `IHL < 5`, `IHL > 60`, or `n < IHL + 8` (options are skipped, not refused) | `proto_err` |
+| IP version ≠ 4, `IHL < 5`, `IHL > 60`, `n < IHL + 8`, `ip_tot_len < IHL + 8`, `ip_tot_len > n`, or IPv4 fragmented (`(frag_off & 0x3FFF) != 0`) | `proto_err` |
 | IP protocol ≠ 17 | `proto_err` |
 | UDP destination port ≠ `cfg->udp_port` | `proto_err` |
-| UDP length field < 8 | `proto_err` |
+| UDP length field < 8 or `IHL + ulen > ip_tot_len` | `proto_err` |
 | BTH+RETH+ICRC does not fit (`paylen < 32`) | `proto_err` |
 | **Annex A17 ICRC mismatch** (invariant IP/UDP/BTH/RETH/ImmDt/payload/pad/ICRC flip) | `icrc_err` |
-| BTH OpCode not `0x2A`, `0x2B` (UC), `0x0A`, or `0x0B` (RC) | `proto_err` |
+| BTH OpCode not `0x2A`, `0x2B` (UC), `0x0A`, or `0x0B` (RC), or BTH `TVer != 0` | `proto_err` |
 | BTH `DestQP` ≠ `cfg->dest_qp` (check active when `cfg->dest_qp != 0`) | `proto_err` |
 | Wire payload+pad length not a multiple of 4, `< PadCnt`, or `RETH.DMALen ≠ wire_payload - PadCnt` | `proto_err` |
 | RETH rkey ≠ `cfg->rkey` (check active when `cfg->rkey != 0`) | `proto_err` |
 | VA below `window_base`, or a write that runs past `window_len_bytes`, and VA is not exactly the meta slot | `proto_err` |
-| PSN goes **backwards** (>= 2^23 delta) | silently ignored, **no counter** — a stale or duplicated packet is not an error |
+| PSN exact duplicate (`fwd == 0`) or backwards (`fwd >= 2^23`) | silently ignored, **no counter** — a stale or duplicated packet is not an error |
 | PSN jumps **forward** by more than 1 | `psn_gaps++`, the packet is still processed |
 | meta write length ≠ 20 | `meta_drops`, window zeroed |
 | meta magic ≠ `HML_MAGIC_FRAME` | `meta_drops`, window zeroed |
 | meta `frame_bytes` > `frame_size` or > `window_len_bytes` | `meta_drops`, window zeroed |
 | meta frame CRC-32 ≠ CRC of the assembled window | `meta_drops`, window zeroed |
-| meta `frame_seq` equals the last delivered frame's | ignored — a frame is never delivered twice |
+| meta `frame_seq` equals the last delivered frame's with no new writes (`writes_in_frame == 0`) | ignored — duplicate meta never delivers twice; a restarted stream with new writes delivers |
 
 `hml_roce_rx_open` refuses up front: `window_len_bytes == 0`,
-`window_len_bytes > 16 MiB`, `udp_port == 0`, and `frame_size == 0` (which
-would alias the meta slot onto the first data write). The emitter
-(`roce_open`) refuses `frame_size == 0` for the same reason, and propagates any
-open failure so the core can fall back to T0.
+`window_len_bytes > 16 MiB`, `udp_port == 0`, `frame_size == 0` or
+`frame_size > window_len_bytes`, `window_base + window_len_bytes` wraparound,
+and `dest_qp > 0xFFFFFF`. The emitter (`roce_open`) refuses `frame_size == 0`
+and enforces `dest.frame_size` window bounds before writing payload chunks or
+the trailing EOF meta slot, propagating any open failure so the core can fall
+back to T0.

@@ -9,7 +9,7 @@
 > - **IBTA Annex A17 RoCEv2 & live Linux 6.18 `rdma_rxe` interop:** `hml_gen_roce --wire encap|udp|raw --pcap`, CI Annex A17 PCAP byte verifier, and `sudo ./host/soft_roce/run_lab.sh` (`hml_rxe_interop`).
 > - **Fuzzing & bounded soak:** 6 parser/device fuzz targets (`tests/fuzz/`) and 4 bounded soak tests (`tests/soak/`).
 > - **Multi-tier Holoscan, Live UDP & Python DLPack bridge:** `test_dlpack_safety`, `test_filestream`, `test_6way_matrix`, `test_live_udp_pipeline`, `test_renode_tap_e2e_selfcheck`, `hml_verbs_rx_demo`, and `python3 -m host_mcu_lite --selftest` / `--live`.
-> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,790 B sender-only / 3,291 B RoCEv2 / 11,130 B full embedded library / 628 B ESP-IDF / 628 B FreeRTOS Flash).
+> - **ARM Cortex-M4 cross-compile verification:** `bash tests/m5_ports/check_mcu_ports_compile.sh` (1,780 B sender-only / 3,635 B RoCEv2 / 11,744 B full embedded library / 628 B ESP-IDF / 648 B FreeRTOS Flash).
 >
 > Sections §1–§9 below preserve the detailed M0–M5 walkthrough and CLI
 > reference; see [ship_checklist.md](ship_checklist.md) and
@@ -67,7 +67,7 @@ adapters/filestream/hml_filestream   file-backed HMLF capture/replay CLI
 host/hml_host/hml_host               T0 CPU receiver (Path A, --dump / --latency)
 host/roce_demux/hml_host_roce        RoCEv2 T1a demux / receiver
 host/roce_gen/hml_gen_roce           IBTA Annex A17 RoCEv2 emitter (--wire/--pmtu/--imm/--pcap)
-host/verbs_rx/hml_verbs_rx_demo      Verbs RC/UC receiver validation engine (97 checks)
+host/verbs_rx/hml_verbs_rx_demo      Verbs RC/UC receiver validation engine (114 checks)
 host/soft_roce/hml_rxe_interop       live Linux rdma_rxe wire-interop binary (links libibverbs if found)
 src/control/hml_ctrl_device          control-plane device (M2)
 src/control/hml_ctrl_host            control-plane scripted client (M2)

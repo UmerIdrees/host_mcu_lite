@@ -128,36 +128,37 @@ If your host caps `net.core.rmem_max` below 2 MiB, raise it via `sysctl` or
 make the consumer drain faster. Exposing an explicit socket-buffer API knob and
 per-cause loss counters remains open in [ship_checklist.md](ship_checklist.md).
 
-### 2.2 `hml_reasm`: drop-oldest, with a pending-gap grace period
+### 2.2 `hml_reasm`: drop-oldest (LRU), with a pending-gap grace period
 
-The reassembler has exactly **2 slots** (`HML_REASM_SLOTS`, `src/core/hml_reasm.c:50`),
-so at most 2 streams are reassembled at once. Its overflow policy is
-**drop-oldest**.
+The reassembler defaults to **8 slots** (`HML_REASM_DEFAULT_SLOTS`, configurable
+up to **64** via `hml_reasm_open_ex()`, or **1** inline slot for zero-heap
+`hml_reasm_open_buffers()`), each with its own **private staging buffer** so
+interleaved streams never corrupt each other. Its overflow policy is
+**drop-oldest (LRU, preferring idle slots)**.
 
 **Slot exhaustion** (`hml_reasm_feed_datagram`, when a datagram arrives for a
 `stream_id` that owns no slot):
 
 ```c
-if (victim == HML_REASM_SLOTS) { /* every slot is busy: drop the oldest frame */
-  victim = 0;
-  for (unsigned i = 1; i < HML_REASM_SLOTS; i++)
-    if (r->slots[i].seq_base < r->slots[victim].seq_base) victim = i;
-}
+/* Prefer an unused slot, then an idle slot with oldest lru_tick,
+ * and only then an in-flight slot with oldest lru_tick. */
 if (s->in_flight) r->st.frames_dropped++;
 ```
 
-"Oldest" is the smallest `seq_base`, which is a sound proxy here because the
-sequence wraps at 2^32 and a 2-slot working set will never be more than 2^31
-behind. **A third concurrent stream costs the oldest in-flight frame**, and
-`frames_dropped` is incremented. A free slot is preferred, so this only fires
-under genuine third-stream contention.
+"Oldest" is tracked by a monotonic per-context `lru_tick` rather than comparing
+unrelated streams' sequence numbers. **Exceeding `max_slots` concurrent active
+streams costs the least-recently-used in-flight frame**, and `frames_dropped`
+is incremented. Unused and idle slots are always preferred first.
 
 **Frame-identity violation** (a fragment whose `seq != seq_base + frag_idx`):
-the in-flight frame is dropped, `frames_dropped++`, and a new window starts. If
-the abandoned frame was `pending`, the drop is also charged to `gaps`. This is
-the case that stops two frames silently merging.
+late stale duplicates from an already-completed frame (checked via signed
+32-bit modular arithmetic) are ignored without disturbing the active frame.
+A genuinely newer frame drops the incomplete prior window (`frames_dropped++`,
+plus `gaps++` if `pending`) and opens a new window. This stops two frames from
+silently merging without letting one late duplicate destroy an in-flight frame.
 
-**Payload overflow** (a fragment that would exceed `cap`):
+**Payload overflow & malformed fragment counts** (a fragment that would exceed
+`cap`, carries a conflicting/shrinking `frag_cnt`, or lands past `END`):
 
 ```c
 if ((size_t)h.payload_len > r->cap - s->bytes) {
@@ -165,13 +166,12 @@ if ((size_t)h.payload_len > r->cap - s->bytes) {
 } else { ...stage it... }
 ```
 
-The slot is marked `poisoned` and the **rest of the frame is swallowed**: every
-subsequent fragment of that frame is staged (or ignored) until `HML_FLAG_END`
-arrives, at which point `slot_finish` does `frames_dropped++` and clears the
-frame. Nothing is ever delivered from a poisoned frame. This is the correct
-behaviour — a truncated frame is worse than a dropped one — but it means one
-oversized fragment costs a whole frame plus the rest of its fragments' worth of
-buffer.
+The slot is marked `poisoned` and the **rest of the frame is swallowed**: once
+`HML_FLAG_END` has been seen (`pending`), `slot_finish` immediately drops the
+poisoned frame (`frames_dropped++`, without a spurious `gaps++`) and clears the
+window. Nothing is ever delivered from a poisoned frame. This is the correct
+behaviour — a truncated or inconsistent frame is worse than a dropped one —
+though one oversized fragment costs the whole frame.
 
 **Final-size overflow** (the assembled frame is larger than `cap`): also
 `frames_dropped++`, never delivered.

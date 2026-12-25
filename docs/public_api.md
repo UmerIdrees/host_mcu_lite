@@ -395,6 +395,8 @@ typedef void (*hml_reasm_eof_cb)(void *ctx, uint16_t stream_id, uint32_t frame_s
                                  const hml_frame_hdr *final_hdr);
 
 HML_API hml_status hml_reasm_open(hml_reasm_ctx_t **out, size_t max_frame_bytes);
+HML_API hml_status hml_reasm_open_ex(hml_reasm_ctx_t **out, size_t max_frame_bytes,
+                                     unsigned max_slots);
 HML_API size_t hml_reasm_ctx_size(void);
 HML_API hml_status hml_reasm_open_buffers(hml_reasm_ctx_t **out, void *ctx_mem, size_t ctx_mem_size,
                                          uint8_t *staging_buf, uint8_t *gather_buf,
@@ -402,32 +404,44 @@ HML_API hml_status hml_reasm_open_buffers(hml_reasm_ctx_t **out, void *ctx_mem, 
 HML_API void hml_reasm_close(hml_reasm_ctx_t *r);
 HML_API hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t len);
 HML_API void hml_reasm_set_eof_cb(hml_reasm_ctx_t *r, hml_reasm_eof_cb cb, void *ctx);
+HML_API void hml_reasm_set_clock_synced(hml_reasm_ctx_t *r, bool synced);
 HML_API void hml_reasm_reset(hml_reasm_ctx_t *r);
 HML_API void hml_reasm_get_stats(const hml_reasm_ctx_t *r, hml_reasm_stats *st);
 HML_API void hml_reasm_get_latency(const hml_reasm_ctx_t *r, hml_latency *out);
 ```
 
+* `hml_reasm_open_ex`: opens a heap-backed reassembler with a configurable
+  concurrent stream slot count (`1..64`, default `8` when `0` or via
+  `hml_reasm_open()`).
 * `hml_reasm_open_buffers`: allows embedded MCU callers or callers who wish to
-  avoid heap allocation to pass caller-supplied staging and gather buffers.
-  If `ctx_mem` is provided (at least `hml_reasm_ctx_size()` bytes), reassembly
-  operates with zero heap allocations.
+  avoid heap allocation to pass caller-supplied staging and gather buffers
+  (`1` inline slot, zero aliasing). `ctx_mem` (when non-NULL) must be at least
+  `hml_reasm_ctx_size()` bytes and aligned to `_Alignof(max_align_t)`
+  (misaligned buffers return `HML_ERR_ARG`).
+* `hml_reasm_set_clock_synced`: defaults to `false` so unsynchronised
+  cross-machine sender timestamps count into `skew_samples` rather than
+  recording bogus latency values; set `true` only when sender and receiver
+  share a disciplined clock domain (e.g. same-host loopback or PTP).
 
 
 Semantics, from `src/core/hml_reasm.c`:
 
-* **There are exactly 2 slots** (`HML_REASM_SLOTS`), so **two streams can be
-  reassembled concurrently**. A third stream evicts the slot with the lowest
-  `seq_base`, counting a `frames_dropped` if that frame was still in flight.
+* **Configurable isolated stream slots** (default `8`, up to `64` via
+  `hml_reasm_open_ex()`, or `1` inline slot for `hml_reasm_open_buffers()`):
+  each slot owns a private staging buffer (allocated lazily on heap-backed
+  contexts) so interleaved streams never alias. Eviction uses a monotonic
+  `lru_tick` preferring unused and idle slots before dropping the oldest
+  in-flight frame.
 * Frame identity is `seq == seq_base + frag_idx`, with
   `seq_base = seq - frag_idx` derived from the first fragment that arrives. This
   makes a lost first fragment harmless and stops two frames silently merging
-  when both boundaries are lost. The subtraction wraps at 2^32 like the
-  sequence itself.
-* A fragment that violates the identity check starts a new frame window; the old
-  one is dropped and counted.
+  when both boundaries are lost. Signed 32-bit modular arithmetic handles
+  wraparound and ignores late stale fragments from already-completed frames so
+  they never evict an in-flight frame.
 * Fragments are staged in **arrival order** and gathered into a second buffer in
-  **index order** when the frame closes. A single-fragment frame is already in
-  order and is delivered from the staging buffer.
+  **index order** when the frame closes. Single-fragment and strictly in-order
+  multi-fragment frames avoid the extra gather copy and are delivered directly
+  from the slot's private staging buffer.
 * **v1 requires uniform fragmentation**: every fragment but the last must have
   the same payload length. A frame that violates this is dropped, with `gaps++`
   and `frames_dropped++`, and is never delivered.
@@ -435,23 +449,27 @@ Semantics, from `src/core/hml_reasm.c`:
   waits for stragglers, which is what makes reversed delivery work. The loss is
   confirmed (`gaps++` and `frames_dropped++`) as soon as a datagram proves the
   stragglers will not arrive — that is, a fragment of the next frame.
-* A zero-payload `HML_FLAG_END` datagram with nothing in flight is an
-  **EOF-only flush**: the callback fires with `frame_bytes == 0` and
-  `frames_ok` is **not** incremented, so a host can count EOF without a data
-  frame.
-* Exactly **one callback per assembled frame**.
+* A zero-payload `HML_FLAG_END` datagram (`hml_stream_flush_eof()`) closes and
+  delivers staged fragments `0..k-1` when sent mid-frame (`frames_ok++`), or
+  fires an **EOF-only flush** (`frame_bytes == 0`, `frames_ok` unchanged) when
+  sent standalone with nothing in flight; repeated trailing flushes are
+  deduplicated.
+* **Exactly one callback per assembled frame**: per-stream `last_done_base` and
+  `last_done_end_seq` tracking ensure duplicated frames (including
+  single-fragment frames) are never delivered twice.
 * `hml_reasm_open(r, 0)` allocates **`2 * HML_MAX_FRAME_SIZE` = 2 MiB of heap**
-  (staging plus gather), plus a fixed per-context state of roughly 9.8 KiB (two
-  slots, each with a 92-byte presence bitmap and a 735-entry offset table and
-  length table). On memory-constrained MCUs, use `hml_reasm_open_buffers()` with
+  initially (gather buffer plus the first inline slot) and lazily allocates
+  private per-stream staging buffers as additional concurrent streams arrive.
+  On memory-constrained MCUs, use `hml_reasm_open_buffers()` with
   caller-supplied static buffers sized via `hml_reasm_ctx_size()` (see
   `examples/hello/hello_hml.c` and [limitations.md](limitations.md)).
 * `hml_reasm_feed_datagram` counts `crc_fail` for any `HML_ERR_CRC` from the
   parse (header CRC or payload CRC) and `proto_fail` for every other parse
-  rejection, including an out-of-range `frag_idx` or
-  `frag_idx >= frag_cnt`.
-* `hml_reasm_reset` clears every in-flight frame but keeps the buffers and the
-  counters.
+  rejection, including an out-of-range `frag_idx`, `frag_cnt > HML_MAX_FRAGS`,
+  or `frag_idx >= frag_cnt`. Calling with `(r, NULL, 0)` returns `HML_ERR_ARG`
+  without incrementing `proto_fail`.
+* `hml_reasm_reset` clears every in-flight frame and per-stream dedup state
+  while keeping the allocated buffers and stats counters.
 * `hml_reasm_get_stats` and `hml_reasm_get_latency` are NULL-safe: a NULL
   context yields a zeroed struct.
 

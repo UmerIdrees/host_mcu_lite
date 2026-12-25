@@ -252,6 +252,150 @@ int main() {
     /* Destructor calls shutdown() which must free host_buffer_ with zero leak. */
   }
 
+  /* ---- Test 5: Holoscan 2.x & 3.x+ DLManagedTensorContext leak-free wrapper ---- */
+  {
+    /* Mock Holoscan 2.x context (DLManagedTensor) whose destructor does NOT call tensor.deleter */
+    struct MockHoloscan2Ctx {
+      hml::dlpack::DLManagedTensor tensor{};
+    };
+    /* Mock Holoscan 3.x+ context (DLManagedTensorVersioned) whose destructor does NOT call deleter */
+    struct MockDLPackVersion {
+      uint32_t major = 0;
+      uint32_t minor = 0;
+    };
+    struct MockDLManagedTensorVersioned {
+      MockDLPackVersion version{};
+      void *manager_ctx = nullptr;
+      void (*deleter)(MockDLManagedTensorVersioned *) = nullptr;
+      uint64_t flags = 0;
+      hml::dlpack::DLTensor dl_tensor{};
+    };
+    struct MockHoloscan3Ctx {
+      MockDLManagedTensorVersioned tensor{};
+    };
+
+    int released_v2 = 0, released_v3 = 0;
+    uint8_t dummy_buf[64];
+    std::memset(dummy_buf, 0x7E, sizeof(dummy_buf));
+
+    auto *t_v2 = hml::dlpack::wrap_owned_buffer(
+        dummy_buf, sizeof(dummy_buf), kDLCPU, 0, &released_v2,
+        [](void *ctx) { (*static_cast<int *>(ctx))++; });
+    auto *t_v3 = hml::dlpack::wrap_owned_buffer(
+        dummy_buf, sizeof(dummy_buf), kDLCPU, 0, &released_v3,
+        [](void *ctx) { (*static_cast<int *>(ctx))++; });
+
+    {
+      auto ctx2 = hml::holoscan_bridge::detail::make_holoscan_dl_context<MockHoloscan2Ctx>(t_v2);
+      auto ctx3 = hml::holoscan_bridge::detail::make_holoscan_dl_context<MockHoloscan3Ctx>(t_v3);
+      CHECK(ctx2 != nullptr && ctx3 != nullptr, "Holoscan 2.x/3.x+ contexts created");
+      CHECK(ctx2->tensor.dl_tensor.data == dummy_buf, "v2 data ptr preserved");
+      CHECK(ctx2->tensor.dl_tensor.shape[0] == static_cast<int64_t>(sizeof(dummy_buf)), "v2 shape");
+      CHECK(ctx2->tensor.deleter == nullptr, "v2 deleter owned by shared_ptr, not tensor.deleter");
+      CHECK(ctx3->tensor.version.major == 1u && ctx3->tensor.version.minor == 0u,
+            "v3 DLPack version 1.0 populated");
+      CHECK(ctx3->tensor.flags == 0u, "v3 DLPack flags zeroed");
+      CHECK(ctx3->tensor.dl_tensor.data == dummy_buf, "v3 data ptr preserved");
+      CHECK(ctx3->tensor.deleter == nullptr, "v3 deleter owned by shared_ptr, not tensor.deleter");
+      CHECK(released_v2 == 0 && released_v3 == 0, "buffers stay alive while contexts live");
+    }
+    /* Both destructors ran without calling tensor.deleter; shared_ptr deleter must have freed both once! */
+    CHECK(released_v2 == 1, "Holoscan 2.x context freed buffer exactly once");
+    CHECK(released_v3 == 1, "Holoscan 3.x+ context freed buffer exactly once");
+  }
+
+  /* ---- Test 6: Multi-packet Verbs RDMA frame size (expected_frame_bytes & imm_is_frame_bytes) ---- */
+  {
+    const size_t full_len = 2501; /* 1024 + 1024 + 453 across 3 PMTU chunks */
+    std::vector<uint8_t> frame(full_len);
+    for (size_t i = 0; i < full_len; ++i) frame[i] = static_cast<uint8_t>((i * 37u + 11u) & 0xFFu);
+
+    /* Mode A: fixed expected_frame_bytes (final RDMA_WRITE_WITH_IMM packet only carries 453 B) */
+    ReceiverConfig cfg;
+    cfg.transport = TransportKind::kVerbs;
+    cfg.tier = MemoryTier::kCpu;
+    cfg.force_emulation = true;
+    cfg.max_frame_bytes = 4096;
+    cfg.expected_frame_bytes = full_len;
+
+    HmlReceiverEngine engine(cfg);
+    CHECK(engine.initialize(), "verbs multi-pkt expected_frame_bytes initialize");
+    CHECK(engine.simulate_verbs_rdma_chunk(0, frame.data(), 1024, false), "chunk 0");
+    CHECK(engine.simulate_verbs_rdma_chunk(1024, frame.data() + 1024, 1024, false), "chunk 1");
+    CHECK(engine.simulate_verbs_rdma_chunk(2048, frame.data() + 2048, 453, true, 0x1234u), "chunk 2");
+
+    DLManagedTensor *t = engine.poll_frame(10);
+    CHECK(t != nullptr, "multi-packet RDMA frame received");
+    if (t) {
+      CHECK(static_cast<size_t>(t->dl_tensor.shape[0]) == full_len,
+            "multi-packet RDMA frame reports full 2501 bytes, not last-packet 453");
+      CHECK(std::memcmp(t->dl_tensor.data, frame.data(), full_len) == 0,
+            "all 2501 bytes of multi-packet RDMA frame match");
+      t->deleter(t);
+    }
+
+    /* Mode A2: 0-byte RDMA_WRITE_WITH_IMM doorbell after all data chunks */
+    CHECK(engine.simulate_verbs_rdma_chunk(0, frame.data(), full_len, false), "full write");
+    CHECK(engine.simulate_verbs_rdma_chunk(0, nullptr, 0, true, 0x5678u), "0-byte imm doorbell");
+    DLManagedTensor *t_db = engine.poll_frame(10);
+    CHECK(t_db != nullptr, "0-byte doorbell frame received when expected_frame_bytes set");
+    if (t_db) {
+      CHECK(static_cast<size_t>(t_db->dl_tensor.shape[0]) == full_len, "doorbell full length");
+      CHECK(std::memcmp(t_db->dl_tensor.data, frame.data(), full_len) == 0, "doorbell bytes");
+      t_db->deleter(t_db);
+    }
+
+    /* Mode B: variable-size frames via imm_is_frame_bytes=true */
+    ReceiverConfig vcfg;
+    vcfg.transport = TransportKind::kVerbs;
+    vcfg.tier = MemoryTier::kCpu;
+    vcfg.force_emulation = true;
+    vcfg.max_frame_bytes = 4096;
+    vcfg.imm_is_frame_bytes = true;
+
+    HmlReceiverEngine vengine(vcfg);
+    CHECK(vengine.initialize(), "verbs imm_is_frame_bytes initialize");
+    CHECK(vengine.simulate_verbs_rdma_chunk(0, frame.data(), 1024, false), "imm chunk 0");
+    CHECK(vengine.simulate_verbs_rdma_chunk(1024, frame.data() + 1024, 1024, false), "imm chunk 1");
+    CHECK(vengine.simulate_verbs_rdma_chunk(2048, frame.data() + 2048, 453, true,
+                                            static_cast<uint32_t>(full_len)),
+          "imm chunk 2 with total len in imm_data");
+    DLManagedTensor *tv = vengine.poll_frame(10);
+    CHECK(tv != nullptr, "imm_is_frame_bytes multi-packet frame received");
+    if (tv) {
+      CHECK(static_cast<size_t>(tv->dl_tensor.shape[0]) == full_len,
+            "imm_is_frame_bytes reports full 2501 bytes");
+      CHECK(std::memcmp(tv->dl_tensor.data, frame.data(), full_len) == 0,
+            "imm_is_frame_bytes payload matches");
+      tv->deleter(tv);
+    }
+  }
+
+  /* ---- Test 7: parse_gid_string() for HmlReceiverOp remote_gid parameter ---- */
+  {
+    uint8_t gid[16] = {};
+    const uint8_t want_v4[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 200, 1, 1};
+    CHECK(hml::holoscan_bridge::parse_gid_string("10.200.1.1", gid) &&
+              std::memcmp(gid, want_v4, 16) == 0,
+          "parse_gid_string IPv4 dotted quad");
+    std::memset(gid, 0, sizeof(gid));
+    CHECK(hml::holoscan_bridge::parse_gid_string("::ffff:10.200.1.1", gid) &&
+              std::memcmp(gid, want_v4, 16) == 0,
+          "parse_gid_string IPv4-mapped IPv6");
+    std::memset(gid, 0, sizeof(gid));
+    CHECK(hml::holoscan_bridge::parse_gid_string("00000000000000000000ffff0ac80101", gid) &&
+              std::memcmp(gid, want_v4, 16) == 0,
+          "parse_gid_string 32-hex raw GID");
+    const uint8_t want_ll[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    CHECK(hml::holoscan_bridge::parse_gid_string("fe80::1", gid) &&
+              std::memcmp(gid, want_ll, 16) == 0,
+          "parse_gid_string compressed IPv6");
+    CHECK(!hml::holoscan_bridge::parse_gid_string("", gid), "empty GID rejected");
+    CHECK(!hml::holoscan_bridge::parse_gid_string("not-a-gid", gid), "garbage GID rejected");
+    CHECK(!hml::holoscan_bridge::parse_gid_string("999.1.2.3", gid), "out-of-range IPv4 rejected");
+    CHECK(!hml::holoscan_bridge::parse_gid_string("fe80::1::2", gid), "double :: rejected");
+  }
+
   if (g_fails != 0) {
     std::fprintf(stderr, "test_dlpack_safety: %d failure(s)\n", g_fails);
     return 1;

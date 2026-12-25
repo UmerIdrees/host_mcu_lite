@@ -266,6 +266,9 @@ int main(int argc, char **argv) {
   }
 
   const int live_target_frames = frames_explicit ? num_frames : 0;
+  if (cfg.transport == TransportKind::kVerbs && expected_bytes > 0) {
+    cfg.expected_frame_bytes = expected_bytes;
+  }
 
   std::cout << "========================================================\n"
             << "  NVIDIA Holoscan Multi-Tier Ingestion Bridge\n"

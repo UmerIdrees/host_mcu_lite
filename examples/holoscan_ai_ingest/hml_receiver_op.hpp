@@ -30,6 +30,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // Forward declarations if compiled without Holoscan SDK headers installed
@@ -145,36 +146,48 @@ class HmlReceiverOp : public Operator {
           throw std::runtime_error("HmlReceiverOp: H2D CUDA copy failed");
         }
 
-        struct FrameMeta {
-          int64_t shape[1];
-          int dev_id;
+        struct OwnedCudaFrame {
+          void* ptr = nullptr;
+          int64_t shape[1] = {0};
+          int dev_id = 0;
+          ~OwnedCudaFrame() {
+            if (ptr) {
+              (void)cudaSetDevice(dev_id);
+              cudaFree(ptr);
+              ptr = nullptr;
+            }
+          }
         };
-        auto meta = std::make_unique<FrameMeta>();
-        meta->shape[0] = static_cast<int64_t>(last_frame_size_);
-        meta->dev_id = dev_id;
+        auto frame_owner = std::make_unique<OwnedCudaFrame>();
+        frame_owner->ptr = gpu_guard.ptr;
+        frame_owner->shape[0] = static_cast<int64_t>(last_frame_size_);
+        frame_owner->dev_id = dev_id;
+        gpu_guard.ptr = nullptr; /* ownership moved to frame_owner */
 
-        auto dl_ctx = std::make_shared<DLManagedTensorContext>();
-        DLManagedTensor& dmt = dl_ctx->tensor;
-        dmt.dl_tensor.data = gpu_guard.ptr;
+        /* Bind GPU memory release to the std::shared_ptr<DLManagedTensorContext>
+         * custom deleter (not tensor.deleter), because GXF's DLManagedTensorContext
+         * destructor does not call tensor.deleter. Using auto& + version SFINAE
+         * keeps this compatible with both Holoscan 2.x (DLManagedTensor) and
+         * Holoscan 3.x+ (DLManagedTensorVersioned). */
+        auto* raw_ctx = new DLManagedTensorContext();
+        auto& dmt = raw_ctx->tensor;
+        init_dlpack_version(dmt);
+        dmt.dl_tensor.data = frame_owner->ptr;
         dmt.dl_tensor.device = DLDevice{kDLCUDA, dev_id};
         dmt.dl_tensor.ndim = 1;
         dmt.dl_tensor.dtype = DLDataType{kDLUInt, 8, 1};
-        dmt.dl_tensor.shape = meta->shape;
+        dmt.dl_tensor.shape = frame_owner->shape;
         dmt.dl_tensor.strides = nullptr;
         dmt.dl_tensor.byte_offset = 0;
-        dmt.manager_ctx = meta.release();
-        gpu_guard.ptr = nullptr; /* ownership transferred to dl_ctx->tensor.deleter */
-        dmt.deleter = [](DLManagedTensor* self) {
-          if (!self) return;
-          auto* m = static_cast<FrameMeta*>(self->manager_ctx);
-          if (self->dl_tensor.data) {
-            if (m) (void)cudaSetDevice(m->dev_id);
-            cudaFree(self->dl_tensor.data);
-            self->dl_tensor.data = nullptr;
-          }
-          delete m;
-          self->manager_ctx = nullptr;
-        };
+        dmt.manager_ctx = nullptr;
+        dmt.deleter = nullptr;
+
+        OwnedCudaFrame* owned_raw = frame_owner.release();
+        std::shared_ptr<DLManagedTensorContext> dl_ctx(
+            raw_ctx, [owned_raw](DLManagedTensorContext* ctx) {
+              delete ctx;
+              delete owned_raw;
+            });
 
         auto tensor = std::make_shared<Tensor>(dl_ctx);
         op_output.emit(tensor, "out_tensor");
@@ -192,8 +205,24 @@ class HmlReceiverOp : public Operator {
   }
 
  private:
+  template <typename T, typename = void>
+  struct HasVersion : std::false_type {};
+  template <typename T>
+  struct HasVersion<T, std::void_t<decltype(std::declval<T&>().version),
+                                   decltype(std::declval<T&>().flags)>> : std::true_type {};
+
+  template <typename ManagedT>
+  static void init_dlpack_version(ManagedT& dst) {
+    if constexpr (HasVersion<ManagedT>::value) {
+      dst.version.major = 1;
+      dst.version.minor = 0;
+      dst.flags = 0;
+    }
+  }
+
   void cleanup_resources() {
     if (cu_stream_) {
+      (void)cudaSetDevice(cuda_device_id_.get());
       cudaStreamDestroy(cu_stream_);
       cu_stream_ = nullptr;
     }

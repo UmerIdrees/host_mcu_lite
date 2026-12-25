@@ -36,6 +36,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #if __has_include(<cuda_runtime.h>)
@@ -74,6 +75,13 @@ struct ReceiverConfig {
   uint16_t roce_port = 4791;
   std::string dev_name = "";
   size_t max_frame_bytes = 65536;
+  /* For multi-packet Verbs RDMA WRITE + WRITE_WITH_IMM frames, ibv_wc.byte_len
+   * reports ONLY the final packet's length (not the full frame written by prior
+   * RDMA WRITE packets). Set expected_frame_bytes for fixed-size frames, or set
+   * imm_is_frame_bytes=true if the sender places the total frame byte length in
+   * the 32-bit Immediate Data field. When both are 0/false, wc.byte_len is used. */
+  size_t expected_frame_bytes = 0;
+  bool imm_is_frame_bytes = false;
   int cuda_device_id = 0;
   uint32_t remote_qp = 0;
   uint32_t remote_psn = 0x1000;
@@ -81,6 +89,211 @@ struct ReceiverConfig {
   bool allow_emulation = true;
   bool force_emulation = false;
 };
+
+/* Parse a RoCEv2 remote GID string into 16 raw bytes. Accepts:
+ *   - IPv4 dotted quad ("10.200.1.1") -> IPv4-mapped IPv6 (::ffff:10.200.1.1)
+ *   - IPv6 / GID notation ("fe80::1", "::ffff:10.200.1.1", "0000:...:0101")
+ *   - 32 contiguous hex characters ("00000000000000000000ffff0ac80101") */
+inline bool parse_gid_string(const std::string &s, uint8_t out[16]) {
+  if (!out || s.empty()) return false;
+
+  auto parse_ipv4 = [](const char *p, uint8_t v4[4]) -> bool {
+    unsigned oct = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (*p < '0' || *p > '9') return false;
+      oct = 0;
+      int digits = 0;
+      while (*p >= '0' && *p <= '9') {
+        oct = oct * 10u + static_cast<unsigned>(*p - '0');
+        if (oct > 255u) return false;
+        ++p;
+        ++digits;
+      }
+      if (digits == 0) return false;
+      v4[i] = static_cast<uint8_t>(oct);
+      if (i < 3) {
+        if (*p != '.') return false;
+        ++p;
+      }
+    }
+    return *p == '\0';
+  };
+
+  auto hex_val = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+  };
+
+  /* 1. Pure IPv4 dotted quad -> IPv4-mapped RoCEv2 GID */
+  if (s.find(':') == std::string::npos && s.find('.') != std::string::npos) {
+    uint8_t v4[4] = {};
+    if (!parse_ipv4(s.c_str(), v4)) return false;
+    std::memset(out, 0, 16);
+    out[10] = 0xFFu;
+    out[11] = 0xFFu;
+    std::memcpy(out + 12, v4, 4);
+    return true;
+  }
+
+  /* 2. Raw 32-hex-character GID */
+  if (s.size() == 32 && s.find(':') == std::string::npos) {
+    uint8_t tmp[16] = {};
+    for (size_t i = 0; i < 16; ++i) {
+      int hi = hex_val(s[2 * i]);
+      int lo = hex_val(s[2 * i + 1]);
+      if (hi < 0 || lo < 0) return false;
+      tmp[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    std::memcpy(out, tmp, 16);
+    return true;
+  }
+
+  /* 3. Standard IPv6 / colon-hex GID (supports :: compression and trailing IPv4) */
+  if (s.find(':') == std::string::npos) return false;
+  uint16_t head[8] = {}, tail[8] = {};
+  int n_head = 0, n_tail = 0;
+  bool seen_dd = false;
+  const char *p = s.c_str();
+  if (*p == ':') {
+    if (p[1] != ':') return false;
+    seen_dd = true;
+    p += 2;
+  }
+  while (*p != '\0') {
+    /* Check if remaining token is a trailing dotted IPv4 address */
+    const char *colon = std::strchr(p, ':');
+    const char *dot = std::strchr(p, '.');
+    if (dot && (!colon || dot < colon)) {
+      uint8_t v4[4] = {};
+      if (!parse_ipv4(p, v4)) return false;
+      uint16_t hi16 = static_cast<uint16_t>((static_cast<uint16_t>(v4[0]) << 8) | v4[1]);
+      uint16_t lo16 = static_cast<uint16_t>((static_cast<uint16_t>(v4[2]) << 8) | v4[3]);
+      if (!seen_dd) {
+        if (n_head + 2 > 8) return false;
+        head[n_head++] = hi16;
+        head[n_head++] = lo16;
+      } else {
+        if (n_head + n_tail + 2 > 7) return false;
+        tail[n_tail++] = hi16;
+        tail[n_tail++] = lo16;
+      }
+      p += std::strlen(p);
+      break;
+    }
+
+    uint32_t val = 0;
+    int digits = 0;
+    while (*p != '\0' && *p != ':') {
+      int hv = hex_val(*p);
+      if (hv < 0 || digits >= 4) return false;
+      val = (val << 4) | static_cast<uint32_t>(hv);
+      ++digits;
+      ++p;
+    }
+    if (digits == 0) return false;
+    if (!seen_dd) {
+      if (n_head >= 8) return false;
+      head[n_head++] = static_cast<uint16_t>(val);
+    } else {
+      if (n_head + n_tail >= 7) return false;
+      tail[n_tail++] = static_cast<uint16_t>(val);
+    }
+
+    if (*p == ':') {
+      if (p[1] == ':') {
+        if (seen_dd) return false;
+        seen_dd = true;
+        p += 2;
+      } else {
+        ++p;
+        if (*p == '\0') return false; /* trailing single ':' */
+      }
+    }
+  }
+
+  if (!seen_dd) {
+    if (n_head != 8) return false;
+  } else {
+    if (n_head + n_tail > 7) return false;
+  }
+
+  uint16_t groups[8] = {};
+  for (int i = 0; i < n_head; ++i) groups[i] = head[i];
+  const int zero_groups = 8 - n_head - n_tail;
+  for (int i = 0; i < n_tail; ++i) groups[n_head + zero_groups + i] = tail[i];
+  for (int i = 0; i < 8; ++i) {
+    out[2 * i] = static_cast<uint8_t>((groups[i] >> 8) & 0xFFu);
+    out[2 * i + 1] = static_cast<uint8_t>(groups[i] & 0xFFu);
+  }
+  return true;
+}
+
+namespace detail {
+
+template <typename T, typename = void>
+struct HasDlpackVersion : std::false_type {};
+
+template <typename T>
+struct HasDlpackVersion<T, std::void_t<decltype(std::declval<T &>().version),
+                                       decltype(std::declval<T &>().flags)>> : std::true_type {};
+
+template <typename ManagedT>
+inline void init_managed_version_fields(ManagedT &dst) {
+  if constexpr (HasDlpackVersion<ManagedT>::value) {
+    dst.version.major = 1;
+    dst.version.minor = 0;
+    dst.flags = 0;
+  }
+}
+
+/* Wrap an owned hml::dlpack::DLManagedTensor into a Holoscan DLManagedTensorContext.
+ * Compatible with both Holoscan 2.x (DLManagedTensor) and Holoscan 3.x+
+ * (DLManagedTensorVersioned). Binds cleanup to the std::shared_ptr custom deleter
+ * rather than tensor.deleter, because nvidia::gxf::DLManagedTensorContext's
+ * destructor does NOT invoke tensor.deleter (preventing per-frame memory leaks). */
+template <typename DlCtxT>
+inline std::shared_ptr<DlCtxT> make_holoscan_dl_context(
+    hml::dlpack::DLManagedTensor *dl_tensor) {
+  if (!dl_tensor) return nullptr;
+  struct RawGuard {
+    hml::dlpack::DLManagedTensor *ptr;
+    ~RawGuard() {
+      if (ptr && ptr->deleter) ptr->deleter(ptr);
+    }
+  };
+  RawGuard guard{dl_tensor};
+
+  DlCtxT *raw_ctx = new DlCtxT();
+  auto &dst = raw_ctx->tensor;
+  init_managed_version_fields(dst);
+  dst.dl_tensor.data = dl_tensor->dl_tensor.data;
+  dst.dl_tensor.device.device_type =
+      static_cast<decltype(dst.dl_tensor.device.device_type)>(
+          dl_tensor->dl_tensor.device.device_type);
+  dst.dl_tensor.device.device_id = dl_tensor->dl_tensor.device.device_id;
+  dst.dl_tensor.ndim = dl_tensor->dl_tensor.ndim;
+  dst.dl_tensor.dtype.code = dl_tensor->dl_tensor.dtype.code;
+  dst.dl_tensor.dtype.bits = dl_tensor->dl_tensor.dtype.bits;
+  dst.dl_tensor.dtype.lanes = dl_tensor->dl_tensor.dtype.lanes;
+  dst.dl_tensor.shape = dl_tensor->dl_tensor.shape;
+  dst.dl_tensor.strides = dl_tensor->dl_tensor.strides;
+  dst.dl_tensor.byte_offset = dl_tensor->dl_tensor.byte_offset;
+  dst.manager_ctx = nullptr;
+  dst.deleter = nullptr;
+
+  hml::dlpack::DLManagedTensor *owned = guard.ptr;
+  guard.ptr = nullptr;
+  return std::shared_ptr<DlCtxT>(raw_ctx, [owned](DlCtxT *ctx) {
+    delete ctx;
+    if (owned && owned->deleter) {
+      owned->deleter(owned);
+    }
+  });
+}
+
+}  // namespace detail
 
 struct ReceiverStats {
   uint64_t frames_received = 0;
@@ -437,11 +650,17 @@ class HmlReceiverEngine {
       hml_verbs_wc wc{};
       int n = hml_verbs_poll_cq(verbs_rx_, 1, &wc);
       if (n > 0 && wc.status == HML_VERBS_WC_SUCCESS) {
-        if (wc.byte_len == 0u) {
+        size_t frame_bytes = 0;
+        if (cfg_.expected_frame_bytes > 0u) {
+          frame_bytes = std::min(cfg_.expected_frame_bytes, cfg_.max_frame_bytes);
+        } else if (cfg_.imm_is_frame_bytes && wc.imm_data > 0u) {
+          frame_bytes = std::min(static_cast<size_t>(wc.imm_data), cfg_.max_frame_bytes);
+        } else if (wc.byte_len > 0u) {
+          frame_bytes = std::min(static_cast<size_t>(wc.byte_len), cfg_.max_frame_bytes);
+        } else {
           stats_.errors++;
           return nullptr;
         }
-        size_t frame_bytes = std::min(static_cast<size_t>(wc.byte_len), cfg_.max_frame_bytes);
         auto *tensor = package_tensor(hml_verbs_rx_get_buffer(verbs_rx_), frame_bytes);
         if (!tensor) {
           stats_.errors++;
@@ -539,20 +758,56 @@ class HmlReceiverEngine {
     size = std::min(size, cfg_.max_frame_bytes);
 
     if (cfg_.transport == TransportKind::kVerbs) {
+      const uint32_t imm = cfg_.imm_is_frame_bytes ? static_cast<uint32_t>(size) : 0x1234u;
 #if HML_HAVE_CUDA
       if (cuda_available_ && cfg_.tier == MemoryTier::kGpuDirect && d_gpu_buffer_) {
         cudaMemcpy(d_gpu_buffer_, data, size, cudaMemcpyHostToDevice);
-        (void)hml_verbs_simulate_write_imm(verbs_rx_, 0, nullptr, size, 0x1234);
+        (void)hml_verbs_simulate_write_imm(verbs_rx_, 0, nullptr, size, imm);
         return poll_frame(1);
       }
 #endif
-      (void)hml_verbs_simulate_write_imm(verbs_rx_, 0, data, size, 0x1234);
+      (void)hml_verbs_simulate_write_imm(verbs_rx_, 0, data, size, imm);
       return poll_frame(1);
     } else {
       stats_.frames_received++;
       stats_.bytes_received += size;
       return package_tensor(data, size);
     }
+  }
+
+  /* Simulate one chunk of a multi-packet RDMA WRITE sequence in Verbs mode.
+   * Non-final chunks copy into the MR without generating a CQE; the final chunk
+   * (even len == 0 for a 0-byte RDMA_WRITE_WITH_IMM doorbell) posts the CQE. */
+  bool simulate_verbs_rdma_chunk(size_t offset, const void *data, size_t len, bool is_final,
+                                 uint32_t imm_data = 0x1234u) {
+    if (!is_initialized_ || cfg_.transport != TransportKind::kVerbs || !verbs_rx_) return false;
+    if (offset > cfg_.max_frame_bytes || len > cfg_.max_frame_bytes - offset) return false;
+    if (len > 0u && !data) return false;
+
+    if (!is_final) {
+      if (len == 0u) return true;
+      void *buf = hml_verbs_rx_get_buffer(verbs_rx_);
+      if (!buf) return false;
+#if HML_HAVE_CUDA
+      if (cuda_available_ && cfg_.tier == MemoryTier::kGpuDirect && d_gpu_buffer_) {
+        return cudaMemcpy(static_cast<uint8_t *>(d_gpu_buffer_) + offset, data, len,
+                          cudaMemcpyHostToDevice) == cudaSuccess;
+      }
+#endif
+      std::memcpy(static_cast<uint8_t *>(buf) + offset, data, len);
+      return true;
+    }
+
+#if HML_HAVE_CUDA
+    if (cuda_available_ && cfg_.tier == MemoryTier::kGpuDirect && d_gpu_buffer_) {
+      if (len > 0u && cudaMemcpy(static_cast<uint8_t *>(d_gpu_buffer_) + offset, data, len,
+                                 cudaMemcpyHostToDevice) != cudaSuccess) {
+        return false;
+      }
+      return hml_verbs_simulate_write_imm(verbs_rx_, offset, nullptr, len, imm_data) == HML_OK;
+    }
+#endif
+    return hml_verbs_simulate_write_imm(verbs_rx_, offset, data, len, imm_data) == HML_OK;
   }
 
   const ReceiverStats &stats() const { return stats_; }
@@ -728,7 +983,24 @@ class HmlReceiverOp : public ::holoscan::Operator {
     spec.param(qp_type_str_, "qp_type", "QP Type", "rc or uc", std::string("rc"));
     spec.param(port_, "port", "Port", "Data port", static_cast<uint16_t>(55101));
     spec.param(max_frame_bytes_, "max_frame_bytes", "Max Frame Bytes", static_cast<size_t>(65536));
+    spec.param(expected_frame_bytes_, "expected_frame_bytes", "Expected Frame Bytes",
+               "Fixed frame size for multi-packet RDMA WRITE_WITH_IMM (0 = dynamic)",
+               static_cast<size_t>(0));
+    spec.param(imm_is_frame_bytes_, "imm_is_frame_bytes", "Immediate Data Is Frame Bytes",
+               "Interpret RDMA Immediate Data as total frame byte length", false);
     spec.param(cuda_device_id_, "device_id", "CUDA Device ID", 0);
+    spec.param(dev_name_, "dev_name", "RDMA Device Name", "InfiniBand/RoCE HCA name (empty = auto)",
+               std::string(""));
+    spec.param(remote_qp_, "remote_qp", "Remote QP Number", "Peer 24-bit QP number for RDMA connect",
+               static_cast<uint32_t>(0));
+    spec.param(remote_psn_, "remote_psn", "Remote PSN", "Peer initial 24-bit PSN",
+               static_cast<uint32_t>(0x1000));
+    spec.param(remote_gid_, "remote_gid", "Remote GID",
+               "Peer IPv4/IPv6/RoCEv2 GID string for RDMA connect", std::string(""));
+    spec.param(allow_emulation_, "allow_emulation", "Allow Verbs Emulation",
+               "Fall back to in-memory Verbs emulation if no HCA is present", true);
+    spec.param(force_emulation_, "force_emulation", "Force Verbs Emulation",
+               "Force in-memory Verbs emulation", false);
     spec.output<::holoscan::Tensor>("out_tensor");
   }
 
@@ -746,7 +1018,21 @@ class HmlReceiverOp : public ::holoscan::Operator {
 
     cfg.udp_port = port_.get();
     cfg.max_frame_bytes = max_frame_bytes_.get();
+    cfg.expected_frame_bytes = expected_frame_bytes_.get();
+    cfg.imm_is_frame_bytes = imm_is_frame_bytes_.get();
     cfg.cuda_device_id = cuda_device_id_.get();
+    cfg.dev_name = dev_name_.get();
+    cfg.remote_qp = remote_qp_.get();
+    cfg.remote_psn = remote_psn_.get();
+    cfg.allow_emulation = allow_emulation_.get();
+    cfg.force_emulation = force_emulation_.get();
+
+    const std::string gid_str = remote_gid_.get();
+    if (!gid_str.empty()) {
+      if (!parse_gid_string(gid_str, cfg.remote_gid)) {
+        throw std::invalid_argument("HmlReceiverOp: invalid remote_gid '" + gid_str + "'");
+      }
+    }
 
     engine_ = std::make_unique<HmlReceiverEngine>(cfg);
     if (!engine_->initialize()) {
@@ -754,29 +1040,24 @@ class HmlReceiverOp : public ::holoscan::Operator {
     }
   }
 
+  void stop() override {
+    if (engine_) {
+      engine_->shutdown();
+    }
+  }
+
+  bool connect_verbs_qp(uint32_t remote_qp, const uint8_t *remote_gid, uint32_t remote_psn) {
+    return engine_ ? engine_->connect_verbs_qp(remote_qp, remote_gid, remote_psn) : false;
+  }
+
+  bool get_verbs_info(hml_verbs_info *info) const {
+    return engine_ ? engine_->get_verbs_info(info) : false;
+  }
+
   void compute(::holoscan::InputContext&, ::holoscan::OutputContext &op_output, ::holoscan::ExecutionContext&) override {
     auto *dl_tensor = engine_->poll_frame(10);
     if (dl_tensor) {
-      auto dl_ctx = std::make_shared<::holoscan::DLManagedTensorContext>();
-      auto &dst = dl_ctx->tensor;
-      dst.dl_tensor.data = dl_tensor->dl_tensor.data;
-      dst.dl_tensor.device.device_type =
-          static_cast<::DLDeviceType>(dl_tensor->dl_tensor.device.device_type);
-      dst.dl_tensor.device.device_id = dl_tensor->dl_tensor.device.device_id;
-      dst.dl_tensor.ndim = dl_tensor->dl_tensor.ndim;
-      dst.dl_tensor.dtype.code = dl_tensor->dl_tensor.dtype.code;
-      dst.dl_tensor.dtype.bits = dl_tensor->dl_tensor.dtype.bits;
-      dst.dl_tensor.dtype.lanes = dl_tensor->dl_tensor.dtype.lanes;
-      dst.dl_tensor.shape = dl_tensor->dl_tensor.shape;
-      dst.dl_tensor.strides = dl_tensor->dl_tensor.strides;
-      dst.dl_tensor.byte_offset = dl_tensor->dl_tensor.byte_offset;
-      dst.manager_ctx = dl_tensor;
-      dst.deleter = [](::DLManagedTensor *self) {
-        if (!self || !self->manager_ctx) return;
-        auto *orig = static_cast<hml::dlpack::DLManagedTensor *>(self->manager_ctx);
-        self->manager_ctx = nullptr;
-        if (orig->deleter) orig->deleter(orig);
-      };
+      auto dl_ctx = detail::make_holoscan_dl_context<::holoscan::DLManagedTensorContext>(dl_tensor);
       auto tensor = std::make_shared<::holoscan::Tensor>(dl_ctx);
       op_output.emit(tensor, "out_tensor");
     }
@@ -788,7 +1069,15 @@ class HmlReceiverOp : public ::holoscan::Operator {
   ::holoscan::Parameter<std::string> qp_type_str_;
   ::holoscan::Parameter<uint16_t> port_;
   ::holoscan::Parameter<size_t> max_frame_bytes_;
+  ::holoscan::Parameter<size_t> expected_frame_bytes_;
+  ::holoscan::Parameter<bool> imm_is_frame_bytes_;
   ::holoscan::Parameter<int> cuda_device_id_;
+  ::holoscan::Parameter<std::string> dev_name_;
+  ::holoscan::Parameter<uint32_t> remote_qp_;
+  ::holoscan::Parameter<uint32_t> remote_psn_;
+  ::holoscan::Parameter<std::string> remote_gid_;
+  ::holoscan::Parameter<bool> allow_emulation_;
+  ::holoscan::Parameter<bool> force_emulation_;
   std::unique_ptr<HmlReceiverEngine> engine_;
 };
 #endif

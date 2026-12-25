@@ -677,6 +677,89 @@ int main(void) {
     CHECK_EQ_U32(st.proto_fail, pf0 + 1u);
   }
 
+  /* ---- sender reboot recovery: seq restarts at 0 (real clocks, >window, ts==0, crash) ---- */
+  {
+    hml_reasm_ctx_t *rb = NULL;
+    sink rk;
+    memset(&rk, 0, sizeof(rk));
+    CHECK_STATUS(hml_reasm_open(&rb, 1024), HML_OK);
+    hml_reasm_set_eof_cb(rb, on_frame, &rk);
+
+    uint8_t p16[16], dg_rb[HML_MAX_FRAG_SIZE];
+    /* Boot 1: 10 frames seq 0..9 with real boot-relative timestamps 1000..10000 */
+    for (uint32_t i = 0; i < 10u; i++) {
+      memset(p16, (int)(0x10u + i), sizeof(p16));
+      build_dg(dg_rb, 30, i, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END),
+               1000ull + (uint64_t)i * 1000ull, p16, sizeof(p16));
+      CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    }
+    CHECK_EQ_U32(rk.calls, 10u);
+
+    /* Duplicate of old frame 0 (same ts=1000) MUST still be ignored! */
+    memset(p16, 0x10, sizeof(p16));
+    build_dg(dg_rb, 30, 0, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 1000ull, p16,
+             sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    CHECK_EQ_U32(rk.calls, 10u);
+
+    /* Boot 2: board reboots, seq restarts at 0..4 with new boot timestamps 500..4500 -> 0 lost! */
+    for (uint32_t i = 0; i < 5u; i++) {
+      memset(p16, (int)(0xA0u + i), sizeof(p16));
+      build_dg(dg_rb, 30, i, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END),
+               500ull + (uint64_t)i * 1000ull, p16, sizeof(p16));
+      CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    }
+    CHECK_EQ_U32(rk.calls, 15u);
+    CHECK_EQ_U32(rk.last_seq, 4u);
+    CHECK_EQ_U32(rk.last[0], 0xA4u);
+
+    /* Boot 3: zero-timestamp sender sends seq 0..9, then reboots to seq 0..4 */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    for (uint32_t i = 0; i < 10u; i++) {
+      feed_frag(rb, 31, i, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), (uint8_t)(0x20u + i), 16);
+    }
+    CHECK_EQ_U32(rk.calls, 10u);
+    /* Reboot with ts==0: seq 0 arms restart candidate, seq 1..4 all deliver cleanly */
+    for (uint32_t i = 0; i < 5u; i++) {
+      feed_frag(rb, 31, i, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), (uint8_t)(0xB0u + i), 16);
+    }
+    CHECK_EQ_U32(rk.calls, 14u);
+    CHECK_EQ_U32(rk.last_seq, 4u);
+    CHECK_EQ_U32(rk.last[0], 0xB4u);
+
+    /* Boot 4: board ran > 4096 packets then rebooted to seq 0 (even with ts==0) -> 0 lost! */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    feed_frag(rb, 32, 6000u, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x33, 16);
+    CHECK_EQ_U32(rk.calls, 1u);
+    feed_frag(rb, 32, 0u, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0xC0, 16);
+    feed_frag(rb, 32, 1u, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0xC1, 16);
+    CHECK_EQ_U32(rk.calls, 3u);
+    CHECK_EQ_U32(rk.last_seq, 1u);
+    CHECK_EQ_U32(rk.last[0], 0xC1u);
+
+    /* Boot 5: mid-frame crash + reboot recovers cleanly */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    memset(p16, 0x44, sizeof(p16));
+    build_dg(dg_rb, 33, 0, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 1000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    /* Start multi-frag frame 1 (seq=1), then crash before END! */
+    build_dg(dg_rb, 33, 1, 0, 2, (uint8_t)HML_FLAG_START, 2000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    /* Reboot with new ts=300 at seq=0 */
+    memset(p16, 0xD0, sizeof(p16));
+    build_dg(dg_rb, 33, 0, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 300ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    CHECK_EQ_U32(rk.calls, 2u);
+    CHECK_EQ_U32(rk.last_seq, 0u);
+    CHECK_EQ_U32(rk.last[0], 0xD0u);
+
+    hml_reasm_close(rb);
+    printf("  sender_reboot_recovery: PASS (real-ts, >window, ts==0, mid-frame crash)\n");
+  }
+
   hml_reasm_close(r);
   TEST_DONE();
 }

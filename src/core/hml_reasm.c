@@ -51,6 +51,9 @@
  *   multi-minute latencies.
  */
 #define HML_REASM_BITMAP_BYTES ((HML_MAX_FRAGS + 7u) / 8u)
+/* Maximum backward sequence distance treated as a late/reordered packet before
+ * assuming the sender rebooted and reset its sequence counter to 0. */
+#define HML_REASM_STALE_WINDOW 4096u
 
 typedef struct hml_reasm_slot {
   bool used;     /* slot bound to a stream_id */
@@ -59,6 +62,11 @@ typedef struct hml_reasm_slot {
   bool has_done;       /* completed at least one frame on this stream_id */
   uint32_t last_done_base;    /* seq_base of the most recently completed frame */
   uint32_t last_done_end_seq; /* highest seq consumed by the completed frame (incl. flush_eof) */
+  uint64_t last_done_ts_us;   /* ts_us of the most recently completed frame */
+  bool has_zero_ts;           /* observed frag_idx==0 START packet at seq==0 in current epoch */
+  uint64_t zero_ts_us;        /* ts_us of that seq==0 packet (disambiguates reboot vs replay) */
+  bool has_restart_cand;      /* saw a seq_base==0 packet that may indicate a sender reboot */
+  uint32_t restart_base;      /* seq_base of the restart candidate */
   bool in_flight;
   bool poisoned; /* overflowed max_frame_bytes: swallow the rest of the frame */
   bool pending;  /* END seen, still waiting for missing indices */
@@ -116,6 +124,64 @@ static void slot_reset_stream(hml_reasm_slot *s) {
   s->has_done = false;
   s->last_done_base = 0;
   s->last_done_end_seq = 0;
+  s->last_done_ts_us = 0;
+  s->has_zero_ts = false;
+  s->zero_ts_us = 0;
+  s->has_restart_cand = false;
+  s->restart_base = 0;
+}
+
+static void slot_handle_reboot(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
+  if (s->in_flight) {
+    if (s->pending) r->st.gaps++;
+    r->st.frames_dropped++;
+    slot_clear_frame(s);
+  }
+  s->has_done = false;
+  s->last_done_base = 0;
+  s->last_done_end_seq = 0;
+  s->last_done_ts_us = 0;
+  s->has_zero_ts = false;
+  s->zero_ts_us = 0;
+  s->has_restart_cand = false;
+  s->restart_base = 0;
+}
+
+/* Distinguish a genuine sender reboot (sequence restarted at 0) from an
+ * isolated duplicate or late-reordered packet within the current epoch. */
+static bool slot_detect_reboot(hml_reasm_slot *s, const hml_frame_hdr *h, uint32_t frag_base,
+                               bool start) {
+  const int32_t delta_base = (int32_t)(frag_base - s->last_done_base);
+
+  /* 1. Far behind the reorder window: cannot be a live network reorder. */
+  if (delta_base < -(int32_t)HML_REASM_STALE_WINDOW) {
+    return true;
+  }
+
+  /* 2. Fresh seq==0 START packet whose timestamp proves a new boot epoch
+   *    (differs from the prior boot's seq==0 timestamp, or strictly exceeds
+   *    the most recently completed frame's timestamp). */
+  if (h->seq == 0u && h->frag_idx == 0u && start && h->ts_us != 0u) {
+    if (s->has_zero_ts && h->ts_us != s->zero_ts_us) return true;
+    if (!s->has_zero_ts && s->last_done_ts_us != 0u && h->ts_us > s->last_done_ts_us) return true;
+  }
+
+  /* 3. Fallback when timestamps are absent/zero or receiver joined mid-stream:
+   *    a seq_base==0 packet arms a restart candidate (protecting against a
+   *    single late replay of frame 0), and the next advancing frame confirms
+   *    the rebooted sequence. */
+  if (frag_base == 0u) {
+    s->has_restart_cand = true;
+    s->restart_base = 0u;
+    return false;
+  }
+  if (s->has_restart_cand) {
+    const int32_t step = (int32_t)(frag_base - s->restart_base);
+    if (step > 0 && (uint32_t)step <= (uint32_t)HML_MAX_FRAGS) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static void slot_begin(hml_reasm_slot *s, const hml_frame_hdr *h) {
@@ -165,6 +231,7 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
     s->has_done = true;
     s->last_done_base = s->seq_base;
     s->last_done_end_seq = s->final_hdr.seq;
+    s->last_done_ts_us = s->final_hdr.ts_us;
     deliver(r, s, empty, 0, &s->final_hdr);
     slot_clear_frame(s);
     return;
@@ -220,6 +287,7 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
   r->st.frames_ok++;
   s->has_done = true;
   s->last_done_base = s->seq_base;
+  s->last_done_ts_us = s->final_hdr.ts_us;
   {
     uint32_t end_seq = s->seq_base + (uint32_t)last;
     if ((int32_t)(s->final_hdr.seq - end_seq) > 0) end_seq = s->final_hdr.seq;
@@ -499,15 +567,28 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
     s->has_done = true;
     s->last_done_base = frag_base;
     s->last_done_end_seq = h.seq;
+    s->last_done_ts_us = h.ts_us;
     deliver(r, s, s->buf ? s->buf : r->gather_buf, 0, &h);
     return HML_OK;
   }
 
-  /* Ignore duplicates or stale fragments from already-completed frames. */
+  /* Ignore duplicates or stale fragments from already-completed frames, while
+   * detecting and resyncing when a rebooted sender restarts at seq == 0. */
   if (s->has_done &&
       ((int32_t)(frag_base - s->last_done_base) <= 0 ||
        (int32_t)(h.seq - s->last_done_end_seq) <= 0)) {
-    return HML_OK;
+    if (slot_detect_reboot(s, &h, frag_base, start)) {
+      slot_handle_reboot(r, s);
+    } else {
+      return HML_OK;
+    }
+  } else {
+    s->has_restart_cand = false;
+  }
+
+  if (h.seq == 0u && h.frag_idx == 0u && start && h.ts_us != 0u) {
+    s->has_zero_ts = true;
+    s->zero_ts_us = h.ts_us;
   }
 
   if (s->in_flight) {

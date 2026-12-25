@@ -103,5 +103,21 @@ int main(void) {
     CHECK(p99 >= 188u && p99 <= 208u); /* analytic p99 = 198, within 2 buckets */
   }
 
+  /* ---- zero-initialized struct tracks min_us properly & percentiles stay monotonic ---- */
+  {
+    hml_latency z = {0};
+    CHECK_STATUS(hml_latency_record(&z, 49u), HML_OK);
+    CHECK_EQ_U32(z.min_us, 49u);
+    CHECK_EQ_U32(z.max_us, 49u);
+    uint64_t p0 = 0, p50 = 0, p99 = 0, p100 = 0;
+    CHECK_STATUS(hml_latency_percentile(&z, 0, &p0), HML_OK);
+    CHECK_STATUS(hml_latency_percentile(&z, 50, &p50), HML_OK);
+    CHECK_STATUS(hml_latency_percentile(&z, 99, &p99), HML_OK);
+    CHECK_STATUS(hml_latency_percentile(&z, 100, &p100), HML_OK);
+    CHECK(p0 <= p50 && p50 <= p99 && p99 <= p100);
+    CHECK_EQ_U32(p50, 49u);
+    CHECK_EQ_U32(p99, 49u);
+  }
+
   TEST_DONE();
 }

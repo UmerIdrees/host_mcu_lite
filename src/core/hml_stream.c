@@ -65,10 +65,13 @@ hml_status hml_stream_send_frag(hml_stream_t *s, const uint8_t *data, size_t len
   size_t base = first ? 0u : s->frame_bytes;
   if (len > s->cfg.max_frame_bytes || base > s->cfg.max_frame_bytes - len) return HML_ERR_TOOLARGE;
 
+  uint32_t idx = first ? 0u : s->frag_idx;
+  if (idx >= (uint32_t)HML_MAX_FRAGS) return HML_ERR_TOOLARGE;
+
   hml_frame_hdr h;
   h.stream_id = s->cfg.stream_id;
   h.seq = s->next_seq;
-  h.frag_idx = (uint16_t)(first ? 0u : s->frag_idx);
+  h.frag_idx = (uint16_t)idx;
   h.frag_cnt = 0; /* not signalled in v1 */
   h.ts_us = ts_us;
   h.flags = (uint8_t)((first ? HML_FLAG_START : 0u) | (last ? HML_FLAG_END : 0u));
@@ -78,7 +81,7 @@ hml_status hml_stream_send_frag(hml_stream_t *s, const uint8_t *data, size_t len
   if (st != HML_OK) return st; /* counters are not advanced on a failed send */
 
   s->next_seq++;
-  s->frag_idx = first ? 1u : (uint32_t)h.frag_idx + 1u;
+  s->frag_idx = last ? 0u : idx + 1u;
   s->frame_bytes = last ? 0u : base + len;
   return HML_OK;
 }

@@ -231,6 +231,16 @@ int main(void) {
   cb[HML_CFG_SIZE - 1] = 0x01u; /* rsvd */
   CHECK_STATUS(hml_proto_cfg_parse(cb, HML_CFG_SIZE, &c2), HML_ERR_PROTO);
 
+  /* non-zero caller rsvd bytes must be zeroed on wire by hml_proto_cfg_fill */
+  c.rsvd[1] = 0x55u;
+  c.rsvd[4] = 0xAAu;
+  hml_proto_cfg_fill(&c, cb);
+  CHECK_EQ_U32(cb[36], 0u);
+  CHECK_EQ_U32(cb[39], 0u);
+  CHECK_STATUS(hml_proto_cfg_parse(cb, HML_CFG_SIZE, &c2), HML_OK);
+  CHECK(memcmp(c2.rsvd, "\0\0\0\0\0", 5) == 0);
+  memset(c.rsvd, 0, sizeof(c.rsvd));
+
   /* trailing garbage beyond HML_CFG_SIZE is ignored, not fatal */
   hml_proto_cfg_fill(&c, cb);
   cb[HML_CFG_SIZE - 1] = 0u;

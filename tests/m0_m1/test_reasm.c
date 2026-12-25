@@ -606,6 +606,77 @@ int main(void) {
     printf("  dup_flush_eof: PASS (no phantom 0-byte callback)\n");
   }
 
+  /* ---- conflicting frag_cnt=1 after out-of-order frag_idx=1 must NOT deliver wrong bytes ---- */
+  {
+    hml_reasm_reset(r);
+    memset(&k, 0, sizeof(k));
+    hml_reasm_get_stats(r, &st);
+    uint32_t ok0 = st.frames_ok, drop0 = st.frames_dropped;
+
+    uint8_t pb[16], pa[16];
+    memset(pb, 0xBB, sizeof(pb));
+    memset(pa, 0xAA, sizeof(pa));
+    uint8_t d1[HML_MAX_FRAG_SIZE], d0[HML_MAX_FRAG_SIZE];
+    build_dg(d1, 21, 1001, 1, 2, 0u, 100, pb, sizeof(pb));
+    build_dg(d0, 21, 1000, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 101, pa, sizeof(pa));
+
+    CHECK_STATUS(hml_reasm_feed_datagram(r, d1, HML_FRAME_HDR_SIZE + sizeof(pb) + 2), HML_OK);
+    CHECK_STATUS(hml_reasm_feed_datagram(r, d0, HML_FRAME_HDR_SIZE + sizeof(pa) + 2), HML_OK);
+    hml_reasm_get_stats(r, &st);
+    CHECK_EQ_U32(k.calls, 0u);
+    CHECK_EQ_U32(st.frames_ok, ok0);
+    CHECK_EQ_U32(st.frames_dropped, drop0 + 1u);
+  }
+
+  /* ---- out-of-order overflowing straggler on pending frame drops immediately without gap ---- */
+  {
+    hml_reasm_ctx_t *small = NULL;
+    sink k2;
+    memset(&k2, 0, sizeof(k2));
+    CHECK_STATUS(hml_reasm_open(&small, 128), HML_OK);
+    hml_reasm_set_eof_cb(small, on_frame, &k2);
+    uint8_t p64[64];
+    memset(p64, 0x77, sizeof(p64));
+    uint8_t d0[HML_MAX_FRAG_SIZE], d1[HML_MAX_FRAG_SIZE], d2[HML_MAX_FRAG_SIZE], d3[HML_MAX_FRAG_SIZE];
+    build_dg(d0, 22, 2000, 0, 0, (uint8_t)HML_FLAG_START, 100, p64, sizeof(p64));
+    build_dg(d2, 22, 2002, 2, 0, (uint8_t)HML_FLAG_END, 102, p64, sizeof(p64));
+    build_dg(d1, 22, 2001, 1, 0, 0u, 101, p64, sizeof(p64));
+    build_dg(d3, 22, 2003, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 103, p64, sizeof(p64));
+
+    CHECK_STATUS(hml_reasm_feed_datagram(small, d0, HML_FRAME_HDR_SIZE + sizeof(p64) + 2), HML_OK);
+    CHECK_STATUS(hml_reasm_feed_datagram(small, d2, HML_FRAME_HDR_SIZE + sizeof(p64) + 2), HML_OK);
+    CHECK_STATUS(hml_reasm_feed_datagram(small, d1, HML_FRAME_HDR_SIZE + sizeof(p64) + 2), HML_OK);
+    hml_reasm_get_stats(small, &st);
+    CHECK_EQ_U32(st.frames_dropped, 1u);
+    CHECK_EQ_U32(st.gaps, 0u);
+    /* Subsequent clean frame must NOT inherit a spurious gap. */
+    CHECK_STATUS(hml_reasm_feed_datagram(small, d3, HML_FRAME_HDR_SIZE + sizeof(p64) + 2), HML_OK);
+    hml_reasm_get_stats(small, &st);
+    CHECK_EQ_U32(st.frames_ok, 1u);
+    CHECK_EQ_U32(st.gaps, 0u);
+    CHECK_EQ_U32(k2.calls, 1u);
+    hml_reasm_close(small);
+  }
+
+  /* ---- frag_cnt > HML_MAX_FRAGS and (r, NULL, 0) rejection ---- */
+  {
+    hml_reasm_reset(r);
+    hml_reasm_get_stats(r, &st);
+    uint32_t pf0 = st.proto_fail;
+    CHECK_STATUS(hml_reasm_feed_datagram(r, NULL, 0), HML_ERR_ARG);
+    hml_reasm_get_stats(r, &st);
+    CHECK_EQ_U32(st.proto_fail, pf0); /* arg error must not bump proto_fail */
+
+    uint8_t bad_cnt[HML_MAX_FRAG_SIZE];
+    uint8_t p8[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    build_dg(bad_cnt, 23, 3000, 0, (uint16_t)(HML_MAX_FRAGS + 1u), (uint8_t)HML_FLAG_START, 100,
+             p8, sizeof(p8));
+    CHECK_STATUS(hml_reasm_feed_datagram(r, bad_cnt, HML_FRAME_HDR_SIZE + sizeof(p8) + 2),
+                 HML_ERR_PROTO);
+    hml_reasm_get_stats(r, &st);
+    CHECK_EQ_U32(st.proto_fail, pf0 + 1u);
+  }
+
   hml_reasm_close(r);
   TEST_DONE();
 }

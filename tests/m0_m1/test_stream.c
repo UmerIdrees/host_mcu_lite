@@ -209,7 +209,20 @@ int main(void) {
     CHECK_STATUS(hml_stream_open(&s2, &c2, &x2), HML_OK);
     CHECK_STATUS(hml_stream_send_frag(s2, buf, CHUNK, true, true, 0), HML_OK);
     CHECK_EQ_U32(g.n, 1u);
+    /* frag_idx must reset to 0 on last==true even if next frag omits first==true */
+    CHECK_STATUS(hml_stream_send_frag(s2, buf, 16, false, true, 1), HML_OK);
+    CHECK_EQ_U32(g.n, 2u);
+    CHECK_EQ_U32(g.hdr[1].frag_idx, 0u);
     g.n = 0;
+
+    /* exceeding HML_MAX_FRAGS within max_frame_bytes must return HML_ERR_TOOLARGE */
+    for (uint32_t i = 0; i < (uint32_t)HML_MAX_FRAGS; i++) {
+      g.n = 0; /* keep recording ring within MAX_REC */
+      CHECK_STATUS(hml_stream_send_frag(s2, buf, 1, i == 0u, false, i), HML_OK);
+    }
+    g.n = 0;
+    CHECK_STATUS(hml_stream_send_frag(s2, buf, 1, false, true, 999), HML_ERR_TOOLARGE);
+    CHECK_EQ_U32(g.n, 0u);
     CHECK_STATUS(hml_stream_close(s2), HML_OK);
   }
 

@@ -117,7 +117,7 @@ void hml_proto_cfg_fill(const hml_dest_cfg *cfg, uint8_t *dst) {
   hml_put_be16(dst + CFG_OFF_WINDOW_LEN, cfg->window_len);
   dst[CFG_OFF_HOP_LIMIT] = cfg->hop_limit;
   dst[CFG_OFF_PAD1] = 0;
-  memcpy(dst + CFG_OFF_RSVD, cfg->rsvd + 1, 4);
+  /* CFG_OFF_RSVD..+3 remain zeroed by memset() per wire spec. */
 }
 
 hml_status hml_proto_cfg_parse(const uint8_t *src, size_t len, hml_dest_cfg *out) {

@@ -23,16 +23,22 @@ hml_status hml_latency_record(hml_latency *l, uint64_t us) {
   if (!l) return HML_ERR_ARG;
   uint32_t b = l->bucket_us != 0 ? l->bucket_us : (uint32_t)HML_LAT_DEFAULT_BUCKET_US;
 
+  if (l->n == 0u) {
+    l->min_us = us;
+    l->max_us = us;
+  } else {
+    if (us < l->min_us) l->min_us = us;
+    if (us > l->max_us) l->max_us = us;
+  }
   l->n += 1;
   l->sum_us += us;
-  if (us < l->min_us) l->min_us = us;
-  if (us > l->max_us) l->max_us = us;
 
   if (us >= (uint64_t)b * (uint64_t)(HML_LAT_BUCKETS - 1u)) {
-    l->overflow += 1;
+    if (l->overflow < UINT32_MAX) l->overflow += 1;
     return HML_OK;
   }
-  l->hist[(size_t)(us / b)] += 1;
+  size_t idx = (size_t)(us / b);
+  if (l->hist[idx] < UINT32_MAX) l->hist[idx] += 1;
   return HML_OK;
 }
 
@@ -49,7 +55,8 @@ hml_status hml_latency_percentile(const hml_latency *l, unsigned pct, uint64_t *
     return HML_OK;
   }
 
-  uint64_t rank = (l->n * (uint64_t)pct + 99u) / 100u; /* ceil(n * pct / 100) */
+  uint64_t rank = (l->n / 100u) * (uint64_t)pct +
+                  (((l->n % 100u) * (uint64_t)pct) + 99u) / 100u; /* ceil(n * pct / 100) */
   if (rank == 0) rank = 1;
   if (rank > l->n) rank = l->n;
 
@@ -61,7 +68,10 @@ hml_status hml_latency_percentile(const hml_latency *l, unsigned pct, uint64_t *
       if (i == (uint32_t)(HML_LAT_BUCKETS - 1u)) {
         *out_us = l->max_us; /* tail: only the exact max survives the aggregation */
       } else {
-        *out_us = (uint64_t)i * (uint64_t)b; /* smallest boundary covering the rank */
+        uint64_t v = (uint64_t)i * (uint64_t)b;
+        if (v < l->min_us) v = l->min_us;
+        if (v > l->max_us) v = l->max_us;
+        *out_us = v;
       }
       return HML_OK;
     }

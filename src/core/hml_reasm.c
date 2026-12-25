@@ -205,10 +205,10 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
     return;
   }
 
-  /* Fast path: single-fragment or contiguous in-order arrival is already laid
+  /* Fast path: contiguous in-order arrival starting at offset 0 is already laid
      out in index order inside s->buf, avoiding the gather memcpy. */
   const uint8_t *out = s->buf;
-  if (last > 0u && !s->in_order) {
+  if (!s->in_order) {
     for (uint16_t i = 0; i <= last; i++) {
       uint16_t l = s->frag_len[i];
       if (l == 0) continue;
@@ -440,7 +440,7 @@ void hml_reasm_get_latency(const hml_reasm_ctx_t *r, hml_latency *out) {
 }
 
 hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t len) {
-  if (!r || (!dg && len > 0)) return HML_ERR_ARG;
+  if (!r || !dg) return HML_ERR_ARG;
 
   hml_frame_hdr h;
   const uint8_t *pay = NULL;
@@ -455,7 +455,8 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
   }
   r->st.frags_recv++;
 
-  if (h.frag_idx >= HML_MAX_FRAGS || (h.frag_cnt != 0 && h.frag_idx >= h.frag_cnt)) {
+  if (h.frag_idx >= HML_MAX_FRAGS || h.frag_cnt > HML_MAX_FRAGS ||
+      (h.frag_cnt != 0 && h.frag_idx >= h.frag_cnt)) {
     r->st.proto_fail++;
     return HML_ERR_PROTO;
   }
@@ -523,7 +524,14 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
     }
   }
   if (!s->in_flight) slot_begin(s, &h);
-  if (h.frag_cnt != 0) s->frag_cnt = h.frag_cnt;
+  if (h.frag_cnt != 0) {
+    if ((s->frag_cnt != 0 && h.frag_cnt != s->frag_cnt) ||
+        (s->n_have > 0 && h.frag_cnt <= s->max_idx)) {
+      s->poisoned = true;
+    } else {
+      s->frag_cnt = h.frag_cnt;
+    }
+  }
 
   bool added = false;
   if (h.payload_len > 0 && !bit_get(s, h.frag_idx)) { /* in-flight duplicates are idempotent */
@@ -546,10 +554,19 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
     }
   }
   if (end) {
+    if (s->frag_cnt == 0) {
+      if (s->n_have > 0 && h.frag_idx < s->max_idx) {
+        s->poisoned = true;
+      } else {
+        s->frag_cnt = (uint16_t)(h.frag_idx + 1u);
+      }
+    } else if ((uint16_t)(h.frag_idx + 1u) != s->frag_cnt) {
+      s->poisoned = true;
+    }
     s->final_hdr = h;
     slot_finish(r, s);
-  } else if (added && s->pending) {
-    slot_finish(r, s); /* a straggler completed the pending frame */
+  } else if ((added || s->poisoned) && s->pending) {
+    slot_finish(r, s); /* a straggler completed or poisoned the pending frame */
   }
   return HML_OK;
 }

@@ -183,8 +183,8 @@ Emulator/SDK review and **are** implemented:
    `HML_FLAG_END`, the EOF-only flush and the T1a metadata record before any
    transport existed.
 3. **`send(tensor, metadata)` shaped the API.** A synchronous
-   buffer-plus-optional-metadata-flush send became `hml_frame_send` /
-   `hml_frame_flush_eof`, which is why flushing is a first-class operation
+   buffer-plus-optional-metadata-flush send became `hml_stream_send_frag` /
+   `hml_stream_flush_eof`, which is why flushing is a first-class operation
    rather than an afterthought.
 
 Also carried over from the review, and visible in the milestone statuses:
@@ -205,6 +205,7 @@ all of that is done.
 
 **Recommendation: keep M6b deferred.** Revisit only against the §6 gate, and
 only with a named application that needs it. Until then, the correct claim for
-this project is: *RoCEv2 wire-compatible data plane, own control plane, Path A
-host receiver.* Any claim of `RoceReceiverOp` drop-in compatibility would be
-false today.
+this project is: *IBTA Annex A17 RoCEv2 wire-compatible data plane (live-verified
+on Linux `rdma_rxe`), own control plane, Path A host receivers (`hml_host` /
+`hml_host_roce` / optional `HmlReceiverEngine` DLPack bridge).* Any claim of
+stock `RoceReceiverOp` drop-in compatibility would be false today.

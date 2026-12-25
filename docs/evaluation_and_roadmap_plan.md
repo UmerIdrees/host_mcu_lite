@@ -35,7 +35,7 @@ The repository contains an independent C11 library (`v0.2.0`) with wire protocol
 | **RoCEv2 Transport (T1a)**| `src/transports/rocev2/` | **Complete (Self-test)** | Socket-crafted RoCEv2 UC WRITE with BTH, RETH, PSN, and ICRC without `libibverbs`. In-band EOF via 20-byte RDMA WRITE to metadata window. (`test_roce_hdr`, `test_roce_e2e`) |
 | **Control & Discovery** | `src/control/` | **Complete** | 28-byte UDP beacon on port 55100; 11-opcode control protocol on port 55102 (`SET_DEST`, `GET_CONFIG`, `POKE`, `READBACK`, `START`, `STOP`, `RESET`). (`test_discovery`, `test_lifecycle`) |
 | **Bridge & Peripherals** | `src/bridge/` | **Complete** | Abstracted peripheral register window model with phase transitions (configure-then-stream). (`test_bridge_periph`, `test_bridge_phase`) |
-| **Platform Abstraction** | `ports/posix/`, `include/hml/hml_port.h` | **Complete** | 7-symbol port contract (`hml_clock_us`, `hml_sock_*`). Core has zero `#ifdef`s. Verified in `test_core_no_ifdef`. |
+| **Platform Abstraction** | `ports/posix/`, `include/hml/hml_port.h` | **Complete** | 6-symbol port contract (`hml_clock_us`, `hml_sock_*`). Core has zero `#ifdef`s. Verified in `test_core_no_ifdef`. |
 | **Packaging & Partitioning**| `firmware/hml_object/`, `cmake/` | **Complete** | Static `.a`, shared `.so`, bare-metal drop-in (`firmware/hml_object`), and CMake export / pkg-config support. |
 | **Emulation Infrastructure**| `renode/` | **In Progress / Functional** | Multi-vendor emulation scripts (STM32, NXP LPC, Microchip SAM, TI TM4C, RISC-V). Native vendor self-checks pass. |
 | **Robustness & Testing** | `tests/` | **Complete** | 62 tests: unit tests, fault injection (dropped packets, ICRC corruption), fuzzing self-mutations, and bounded soak tests. |

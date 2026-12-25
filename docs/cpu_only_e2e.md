@@ -5,13 +5,13 @@ links the *shipping* library (transports, host, control, framer, reassembler,
 demo) and drives it over actual UDP loopback, then asserts counters that the
 library itself documents. It runs on the build machine's CPU, outside Renode.
 
-WHAT THIS IS NOT: an MCU, FreeRTOS, lwIP, or silicon result. There is no
-`renode/boards/` table in this repository; every vendor number in the MCU
-profile scene is a labelled assumption. Code that executes identically on the
-host CPU tells you nothing about how it behaves under the MCU compiler,
-FreeRTOS scheduler, lwIP stack, or real silicon. Treat this suite as a fast
-host-CPU canary governed by `tests/e2e_cpu` + this document — not as proof of
-MCU behaviour.
+WHAT THIS IS NOT: an MCU, FreeRTOS, lwIP, or silicon result. Every vendor number
+in the `mcu-profile` scene below is a labelled host-CPU sizing assumption
+(separate from the Renode board manifest in `renode/boards/index`). Code that
+executes identically on the host CPU tells you nothing about how it behaves
+under the MCU compiler, FreeRTOS scheduler, lwIP stack, or real silicon. Treat
+this suite as a fast host-CPU canary governed by `tests/e2e_cpu` + this
+document — not as proof of MCU behaviour.
 
 ## Building and running
 

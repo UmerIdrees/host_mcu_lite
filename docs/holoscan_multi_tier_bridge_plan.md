@@ -1,5 +1,15 @@
 # Implementation Plan: NVIDIA Holoscan Multi-Tier Ingestion Bridge with Soft-RoCE & Dual Transport
 
+> [!NOTE]
+> **Historical Implementation Plan (`v0.2.0` reconciled):** Most tracks below
+> are implemented under `host/verbs_rx/`, `examples/holoscan_operator/`,
+> `examples/holoscan_ai_pipeline/`, and `tests/matrix/`. Note that Tier 3
+> GPUDirect RDMA (`nvidia-peermem` + physical ConnectX) remains hardware-deferred
+> (auto-falling back to Tier 2/1), and `test_6way_matrix.sh` runs 5 in-process
+> `holoscan_ai_pipeline --test` cases plus 1 live loopback control handshake.
+> See [README.md](../README.md) and [ship_checklist.md](ship_checklist.md) for
+> current `v0.2.0` verification status.
+
 ## Goal Description
 
 Enable an embedded microcontroller (MCU) to stream sensor data over **both RDMA (RoCEv2)** and **Framed UDP (T0)** to a host server running an **NVIDIA Holoscan** application. The host side must support three distinct acceleration tiers (**CPU-only**, **GPU-indirect**, and **GPU-direct RDMA**) without requiring modifications to the stock Holoscan SDK. In the absence of a physical ConnectX NIC, Linux **Soft-RoCE (`rdma_rxe`)** serves as the verifiable reference platform. The RDMA control path uses lightweight custom sockets on both the MCU and server.
@@ -211,7 +221,7 @@ CMake integration with Holoscan SDK and CUDA.
 cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON -DHML_BUILD_EXAMPLES=ON
 cmake --build build -j$(nproc)
 
-# 2. Run full 62-test regression suite
+# 2. Run full 67-test regression suite (60 pass, 7 Renode skip when absent)
 ctest --test-dir build --output-on-failure
 ```
 
@@ -225,36 +235,35 @@ sudo ./check_env.sh
 sudo ./run_lab.sh --keep
 ```
 
-### 6-Way Matrix Manual Verification
+### Live UDP / Pipeline Verification
 ```bash
-# Verify UDP -> CPU Ingestion
-./build/examples/holoscan_ai_pipeline --transport udp --tier cpu &
+# Verify UDP -> CPU / auto ingestion
+./build/examples/holoscan_ai_pipeline/holoscan_ai_pipeline --transport udp --tier cpu --live &
 ./build/adapters/synthetic/hml_gen --port 55101 --frames 10 --size 4096
 
-# Verify RoCEv2 -> GPU Indirect Ingestion via Soft-RoCE
-./build/examples/holoscan_ai_pipeline --transport verbs --device rxe0 --tier gpu_indirect &
-./build/adapters/synthetic/hml_gen --xport rocev2 --port 4791 --frames 10 --size 4096
+# Verify Verbs self-test (falls back cleanly when CUDA/peermem are absent)
+./build/examples/holoscan_ai_pipeline/holoscan_ai_pipeline --transport verbs --qp-type rc --tier gpu_indirect --frames 10 --test
 ```
 
 ---
 
-## Implementation Status Summary (Complete)
+## Implementation Status Summary (`v0.2.0`)
 
-All tracks and milestones have been fully implemented and verified:
+Implemented tracks and current hardware boundaries:
 
 - [x] **Track A (MCU Transports & Control):**
-  - RoCEv2 RC and UC dual-mode support with OpCodes `0x0A` (RC Write), `0x0B` (RC Write w/ Imm), `0x2A` (UC Write), `0x2B` (UC Write w/ Imm).
-  - 4-byte Immediate data signaling at offset 56 with payload at offset 60, ICRC over BTH..payload.
-  - Setters `hml_roce_set_qp_type()` and `hml_roce_set_imm_mode()`.
+  - IBTA Volume 1 + Annex A17 RoCEv2 RC and UC dual-mode support with OpCodes `0x0A` (RC Write), `0x0B` (RC Write w/ Imm), `0x2A` (UC Write), `0x2B` (UC Write w/ Imm).
+  - 4-byte Immediate data signaling at offset 56 with payload at offset 60, 4-byte zero alignment padding (`PadCnt`), and Annex A17 ICRC matching Linux `rxe_icrc.c`.
+  - Setters `hml_roce_set_qp_type()`, `hml_roce_set_imm_mode()`, `hml_roce_set_pmtu()`, and `--wire encap|udp|raw` + `--pcap`.
   - MCU custom socket control device streaming over RoCEv2 / UDP with dynamic negotiation.
 - [x] **Track B (Server Verbs & Soft-RoCE):**
-  - `host/verbs_rx/hml_verbs_rx.c`: Full `libibverbs` lifecycle with support for `IBV_QPT_RC` and `IBV_QPT_UC`.
+  - `host/verbs_rx/hml_verbs_rx.c`: `libibverbs` lifecycle with support for `IBV_QPT_RC` and `IBV_QPT_UC` (plus software emulation fallback when no HCA is present).
   - Non-blocking work completion polling `hml_verbs_poll_cq()` on Immediate data.
-  - Soft-RoCE reference harness and test client (`hml_verbs_rx_test_client`).
-- [x] **Track C (Holoscan Multi-Tier Custom Operator):**
-  - `examples/holoscan_operator/hml_receiver_op.hpp` & `.cpp`: Multi-transport (`udp`, `verbs`) and 3 memory tiers (`cpu`, `gpu_indirect`, `gpu_direct`).
-  - `examples/holoscan_operator/hml_dlpack.hpp`: DLPack managed tensor encapsulation for `holoscan::TensorMap`.
-  - `examples/holoscan_ai_pipeline/main.cpp`: Complete Holoscan AI pipeline with CUDA stream synchronization and DLPack tensor consumption.
+  - Soft-RoCE reference lab (`host/soft_roce/hml_rxe_interop.c`) verified live on Linux 6.18 `rdma_rxe` (`--wire udp` and `--wire raw`).
+- [x] **Track C (Multi-Tier Receiver & Python DLPack Bridge):**
+  - `examples/holoscan_operator/hml_receiver_op.hpp` & `.cpp`: Multi-transport (`udp`, `verbs`) and 3 memory tiers (`cpu`, `gpu_indirect`, `gpu_direct` probe/fallback).
+  - `examples/holoscan_operator/hml_dlpack.hpp` & `hml_py_bridge.cpp`: DLPack managed tensor encapsulation (`kDLCPU` / `kDLCUDA`) exposed to C++ and Python (`python/host_mcu_lite/`).
+  - `examples/holoscan_ai_pipeline/main.cpp`: Standalone C++ multi-tier receiver + `MockInferenceOp` self-test and `--live` server.
 - [x] **Track D (Verification Matrix & Documentation):**
-  - `tests/matrix/test_6way_matrix.sh`: Automated 6-way verification matrix integrated as Test #65 in CTest (100% pass).
-  - Comprehensive documentation and interactive guides in `docs/architecture.md`, `README.md`, and `docs/host_mcu_lite_complete_guide.html`.
+  - `tests/matrix/test_6way_matrix.sh`: Automated 6-way matrix integrated as Test #66 in CTest (5 in-process pipeline self-tests with automatic tier fallback + 1 live loopback control handshake).
+  - Physical ConnectX NIC + `nvidia-peermem` GPUDirect RDMA (Tier 3) remains hardware-deferred.

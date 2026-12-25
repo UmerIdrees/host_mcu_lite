@@ -1,32 +1,34 @@
 # Renode multi-vendor harness (`renode/vendors/`)
 
-**Status: not one of these platforms has ever been executed.** This harness was
-written on a machine with no Renode, no `mono`, no `dotnet`, no
-`arm-none-eabi-gcc` and no `riscv32-unknown-elf-gcc`, and with no network access
-to any of them. Every platform description, every Robot test, every linker
-script and every startup file in `renode/vendors/` has never been loaded by a
-Renode release, never been fed to a linker and never been compiled. On this
-machine all five CTest smoke tests report **skipped**, which is the correct
-outcome -- a skip is not a pass, and nothing below should be quoted as one.
-Read section 8 before you report any of this as a result.
+**Status: all five ARM Cortex-M vendor ELFs (`stm32f4`, `stm32f767zi`, `nxp_lpc`,
+`ti_tm4c`, `microchip_sam`) now cross-compile and link cleanly in CI via
+`renode/scripts/build_vendor.sh` (`arm-none-eabi-gcc`), and `stm32f767zi` has a
+dedicated Renode network test (`stm32f767zi_net.robot`). On hosts/CI without
+Renode or `riscv32-unknown-elf-gcc`, the smoke tests cleanly report *skipped*
+(exit 77) — a skip is never a pass.** Read section 9 before reporting any
+emulated run as a result.
 
 `sibling document: docs/renode.md` is the same honesty story for the original,
 single-part (`cortex-m4`) harness. This document is the multi-vendor extension:
-the same smoke idea, repeated over five boards in `renode/boards/index`, so the
-library's codec/CRC/reassembly C is checked against a spread of emulated parts.
+the same smoke idea, repeated over the six boards in `renode/boards/index`, so
+the library's codec/CRC/reassembly C is checked against a spread of emulated
+parts.
 
 ---
 
-## 1. The five boards
+## 1. The six boards
 
 `renode/boards/index` is a tab-separated manifest that is the **single source of
-truth** for the harness. Every other file that states a number (vendor.env,
+truth** for the harness. Every other file that states a number (`vendor.env`,
 `board_config.h`, the linker script, the `.resc`, the `.robot`) is checked
-against it by `renode/scripts/selfcheck_vendors.sh`, which is a CTest test that
-always runs and always must pass. The rows:
+against it by `renode/scripts/selfcheck_vendors.sh`. Five of the six boards
+(`stm32f4`, `nxp_lpc`, `ti_tm4c`, `microchip_sam`, `riscv`) are registered in
+`renode/CMakeLists.txt` (15 CTest entries); `stm32f767zi` is built in CI and
+exercised by `test_renode_holoscan_e2e`. The rows:
 
 | vendor | machine | arch | console UART | flash | SRAM | frame cap | linker / startup | cross prefix |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `stm32f767zi` | `stm32f767zi` | `cortex-m7` | USART3 `0x40004800` IRQ 39 | 2 MiB @ `0x08000000` | 512 KiB @ `0x20000000` | 65536 | `gcc_stm32f767zi_hml_mcu.ld` / `startup_stm32f767zi.c` | `arm-none-eabi-` |
 | `stm32f4` | `stm32f4` | `cortex-m4` | USART2 `0x40004400` IRQ 37 | 1 MiB @ `0x08000000` | 128 KiB @ `0x20000000` | 32768 | `gcc_stm32f4_hml_mcu.ld` / `startup_stm32f4.c` | `arm-none-eabi-` |
 | `nxp_lpc` | `nxp_lpc` | `cortex-m4` | UART0 `0x400C1000` IRQ 58 | 512 KiB @ `0x1A000000` | 136 KiB @ `0x10000000` | 32768 | `gcc_nxp_lpc_hml_mcu.ld` / `startup_nxp_lpc.c` | `arm-none-eabi-` |
 | `ti_tm4c` | `ti_tm4c` | `cortex-m4f` | UART0 `0x4000C000` IRQ 5 | 1 MiB @ `0x00000000` | 256 KiB @ `0x20000000` | 65536 | `gcc_ti_tm4c_hml_mcu.ld` / `startup_ti_tm4c.c` | `arm-none-eabi-` |
@@ -188,28 +190,28 @@ selfcheck that cannot fail on a corrupt index would be the check that failed to
 check. It is on by default and can be disabled with `--no-negative` (as the
 CTest selfcheck tests do, because they already run their own invariant).
 
-## 9. What cannot be proven from this machine
+## 9. What is and is not proven in CI
 
-Be literally honest in any report. From a machine with no emulator, no cross
-compiler and no network, none of the following has been verified:
+Be literally honest in any report. On CI runners without Renode or a RISC-V
+toolchain, the following remain **unverified in CI**:
 
-* that a real Renode release loads any `<vendor>.resc` (model names like
-  `CPU.RiscV32I`, `IRQControllers.RiscVClint`, `UART.PL011`, `UART.NS16550`;
-  `VectorTableOffset` semantics; the device trees);
-* that any linker script links or any startup file compiles (no toolchain);
-* that the interrupt lines are right (most are unverifiable here; they are
-  decoration anyway);
-* that the register offsets match the parts (they come from reference manuals,
-  and the UART blocks are stand-in models);
-* `riscv32-unknown-elf-` even exists (a guess at a common RISC-V prefix).
+* that a real Renode release loads all `<vendor>.resc` files (model names like
+  `CPU.RiscV32I`, `IRQControllers.RiscVClint`, `UART.PL011`, `UART.NS16550`);
+* that the `riscv` linker script and startup file compile and link (no
+  `riscv32-unknown-elf-gcc` in CI);
+* that the interrupt lines match physical silicon (they are decoration in the
+  no-IRQ demo);
+* any physical silicon timing, cache, or peripheral behavior.
 
-What **is** verified on any machine: all five boards stay textually in agreement
-with `renode/boards/index` (the selfcheck), all five `board_config.h` compile
-under `-Werror` with the shared demo body at the documented cap (the native
-selftests), and all five skip paths behave (exit 77, no side effects, when the
-skips are forced).
+What **is** verified in CI: all five ARM Cortex-M vendor ELFs (`stm32f4`,
+`stm32f767zi`, `nxp_lpc`, `ti_tm4c`, `microchip_sam`) cross-compile and link
+cleanly with `arm-none-eabi-gcc` via `build_vendor.sh`; all boards stay
+textually in agreement with `renode/boards/index` (`selfcheck_vendors.sh`); the
+5 CTest-registered `board_config.h` headers compile under `-Werror` with the
+shared demo body (`*_renode_native_selftest`); and all skip paths fail closed
+with exit 77.
 
-## 10. Adding a sixth board
+## 10. Adding another board
 
 1. Add a row to `renode/boards/index` (16 tab-separated columns; 15 if you
    prefer, but the checker expects 16 and will fail loudly if you guess).

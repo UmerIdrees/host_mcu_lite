@@ -36,7 +36,9 @@ by a script without a Markdown parser. It still reads fine as-is.
 
 ## Status
 
-**Nothing in this index has ever been executed.** The machine this was written
-on has no Renode, no cross compiler and no network access to either. These rows
-describe what *will* be asked to run when a real toolchain appears; they are not
-results. See [`../../docs/renode_multi_vendor.md`](../../docs/renode_multi_vendor.md).
+All five ARM Cortex-M rows (`stm32f4`, `stm32f767zi`, `nxp_lpc`, `ti_tm4c`,
+`microchip_sam`) now cross-compile and link cleanly in CI via
+`renode/scripts/build_vendor.sh` (`arm-none-eabi-gcc`). On hosts/CI without
+Renode or `riscv32-unknown-elf-gcc`, the smoke tests cleanly skip (exit 77)
+rather than reporting a fake pass. See
+[`../../docs/renode_multi_vendor.md`](../../docs/renode_multi_vendor.md).

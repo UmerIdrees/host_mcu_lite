@@ -1,5 +1,14 @@
 # Comprehensive Architecture & Implementation Plan: Holoscan Custom Operator Bridge (`HmlReceiverOp`)
 
+> [!NOTE]
+> **Historical Design Plan:** This document records the pre-implementation
+> design proposal. In the shipped `v0.2.0` tree, the C++ multi-tier engine and
+> optional Holoscan operator live in `examples/holoscan_operator/hml_receiver_op.hpp`
+> (static target `hml_receiver_op` + C-ABI Python DLPack shared library
+> `libhml_py_bridge.so`, not `libhml_holoscan_op.so` / `hml::hml_holoscan_op`).
+> See [README.md](../README.md) and [gpu_host_pipeline.md](gpu_host_pipeline.md)
+> for current usage.
+
 ## Executive Summary & Direct Answers
 
 > [!IMPORTANT]

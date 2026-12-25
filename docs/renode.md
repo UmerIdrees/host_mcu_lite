@@ -1,10 +1,10 @@
 # Renode MCU Smoke Test (`Host MCU Lite`)
 
-**Status: the emulator run has never happened.** This harness was written on a
-machine with no Renode, no `mono`, no `dotnet` and no `arm-none-eabi-gcc`. The
-platform description and the Robot test are therefore *unexecuted and
-unverified*, and the CTest test that drives them reports **skipped** there, not
-passed. Read section 8 before you quote any of this as a result.
+**Status: ARM Cortex-M cross-compilation is verified in CI (`arm-none-eabi-gcc
+-Os -Werror` builds all 5 Cortex-M vendor ELFs), while this base
+`host_mcu_lite.resc` Renode smoke run is skipped with code 77 whenever Renode is
+absent.** Do not treat a skip as an emulated pass; read section 8 before quoting
+any result.
 
 This directory exists to do one small job: run the library's codec, CRC and
 reassembly C on a Cortex-M and check the answers, with an emulator standing in
@@ -27,10 +27,11 @@ FreeRTOS, about lwIP, about networking, or about any physical device.
 ## 1. Install
 
 Nothing here is needed to build, install or test `host_mcu_lite` itself. The
-library and its own 22-test CTest suite must stay green on a machine with no
-emulator, no cross compiler and no network, and they do. This directory adds
-three more CTest tests (`renode_smoke`, `renode_selfcheck`,
-`renode_demo_native_selftest`), for 25 in total.
+library and the full **67-test** CTest suite stay green on a machine with no
+emulator, no cross compiler and no network: the 19 Renode-labelled tests consist
+of 12 `selfcheck` / `native_selftest` tests that pass everywhere plus 7 smoke /
+E2E tests (`renode_smoke`, 5 vendor smokes, and `test_renode_holoscan_e2e`) that
+skip cleanly with exit code 77 when Renode is absent.
 
 To run the smoke test you need both of these:
 
@@ -274,9 +275,11 @@ Say this out loud whenever the result is quoted.
   the code compiled for `cortex-m4` and produced the expected values under that
   model. It says nothing about an STM32, an NXP part, a real clock tree, real
   SRAM timing, real flash wait states, or real silicon bugs.
-* **Not a port.** There is no FreeRTOS port in this repository. The existing
-  `ports/freertos_lwip/hml_port_freertos.c` real path is still uncompiled
-  anywhere, as [capability_matrix.md](capability_matrix.md) records.
+* **Not a real FreeRTOS runtime test.** The real `HML_PORT_HAVE_FREERTOS` path
+  in `ports/freertos_lwip/hml_port_freertos.c` is cross-compiled with
+  `arm-none-eabi-gcc -Os -Werror` in CI (`tests/m5_ports/check_mcu_ports_compile.sh`,
+  616 B Flash), but it is **not** linked into this stub demo and has not been
+  benchmarked on physical silicon ([capability_matrix.md](capability_matrix.md)).
 
 ## 5.1 `renode_demo_native_selftest` -- the one test that is easy to misread
 
@@ -305,7 +308,7 @@ as one. `renode_smoke` is the Cortex-M one.
 | `platform/main_host_selftest.c` | **HOST-ONLY** runner, not Cortex-M | same directory |
 | `stub_freertos/*` | **STUB. NOT FreeRTOS.** | `renode/firmware/freertos_demo/stub_freertos/` |
 | lwIP | **ABSENT.** Not vendored, not stubbed. | -- |
-| `ports/freertos_lwip/hml_port_freertos.c` | Pre-existing, **still uncompiled** on any real target | `ports/freertos_lwip/` |
+| `ports/freertos_lwip/hml_port_freertos.c` | Cross-compiled in CI (`check_mcu_ports_compile.sh`, 616 B Flash); **not linked here and not yet run on physical silicon** | `ports/freertos_lwip/` |
 
 The stub's `FreeRTOS.h` says `THIS IS NOT FreeRTOS` in its first line, and
 `renode_selfcheck` fails the build if that sentence is ever removed. The

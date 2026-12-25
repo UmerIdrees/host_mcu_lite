@@ -40,6 +40,14 @@ isProject: false
 
 # host_mcu_lite — Final Plan (rev: Emulator + SDK review)
 
+> [!NOTE]
+> **Archival Plan & 2026-09-28 Baseline Snapshot:** This document preserves the
+> original approved plan and its initial M0–M5 status snapshot (`0.1.0`, 18
+> tests). For the current **`v0.2.0`** status (67 CTest entries, IBTA Annex A17
+> RoCEv2 live-verified on Linux 6.18 `rdma_rxe`, zero-heap static reassembly,
+> ARM Cortex-M4 cross-compiled MCU ports, and the C++/Python DLPack GPU-Indirect
+> bridge), see [README.md](../README.md) and [ship_checklist.md](ship_checklist.md).
+
 ## Decisions locked (your feedback)
 
 - **Product:** Independent C library (not a hololink clone); **RoCEv2 data-plane wire-compatible** so ConnectX + GPU Direct can work later.
@@ -153,7 +161,7 @@ host_mcu_lite/
   refs/                  # notes linking Emulator + NXP RT1180 demos
 ```
 
-API inspiration (not a clone): Emulator `send(tensor, frame_metadata)` → `hml_frame_send` / `hml_frame_flush_eof`.
+API inspiration (not a clone): Emulator `send(tensor, frame_metadata)` → planned as `hml_frame_send` / `hml_frame_flush_eof` (implemented in `include/hml/hml_stream.h` as `hml_stream_send_frag` / `hml_stream_flush_eof`).
 
 ## Test strategy (applies to all milestones)
 
@@ -400,4 +408,4 @@ plan and the tree diverge, and the reason each is recorded as it is:
 | [capability_matrix.md](capability_matrix.md) | Per-port capability rows. Not authored by this pass. |
 | [soft_roce_lab.md](soft_roce_lab.md) | M3b lab note. Not authored by this pass. |
 | [../refs/prior_art.md](../refs/prior_art.md) | What was taken from, and deliberately not taken from, each prior-art project. |
-| [../README.md](../README.md) | Project front door, under 120 lines. |
+| [../README.md](../README.md) | Project front door (originally drafted under 120 lines; expanded for `v0.2.0`). |

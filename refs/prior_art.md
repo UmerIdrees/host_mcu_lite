@@ -1,5 +1,15 @@
 # Prior art — what was taken, what was not, and why
 
+> [!NOTE]
+> **Historical Design Notes (updated for `v0.2.0`):** These prior-art notes
+> record the design decisions made during the initial M0–M5 design pass. Since
+> then (`v0.2.0`), the C11 core library remains zero-dependency, while optional
+> host-side extras were added outside `src/`: an IBTA Annex A17 RoCEv2 `--pcap`
+> emitter verified live against Linux 6.18 `rdma_rxe`, ARM Cortex-M4 CI
+> cross-compilation of the real FreeRTOS/ESP-IDF port paths, and an optional
+> Python DLPack receiver (`python/host_mcu_lite/`). See [README.md](../README.md)
+> and [ship_checklist.md](../docs/ship_checklist.md) for current status.
+
 Reference notes for `host_mcu_lite`. The plan calls this directory
 "notes linking Emulator + NXP RT1180 demos"; this file does that and adds the
 negative decisions, which matter more than the positive ones for a project whose
@@ -49,7 +59,7 @@ correction.
 | Emulator fact | What we did |
 | --- | --- |
 | Sensor-agnostic: sensors are `I2CPeripheral`s driven by an application loop, not baked into the core | `hml_sensor_t` is a three-function vtable (`open` / `acquire` / `release`). No sensor in `src/core`. Confirmed structurally by `test_core_no_ifdef`. |
-| `DataPlane::send(DLTensor, FrameMetadata*)` — a synchronous send of a buffer plus optional metadata | Shaped `hml_frame_send` / `hml_frame_flush_eof`. The consequence that matters: **flushing is a first-class operation**, not an afterthought, and it got its own wire case (the EOF-only flush). |
+| `DataPlane::send(DLTensor, FrameMetadata*)` — a synchronous send of a buffer plus optional metadata | Shaped `hml_stream_send_frag` / `hml_stream_flush_eof`. The consequence that matters: **flushing is a first-class operation**, not an afterthought, and it got its own wire case (the EOF-only flush). |
 | **`RoCEv2Transmitter` is Linux sockets crafting RoCEv2 over UDP** | This reordered the whole plan. Socket-crafted RoCEv2 became the **primary T1 path** (T1a), and Soft-RoCE was demoted to an optional lab. It is now `src/transports/rocev2/hml_rocev2.c` — hand-built IP/UDP/BTH/RETH/ICRC, no libibverbs, no ConnectX. |
 | `BaseTransmitter` / `DataPlane` are pluggable | `hml_xport_ops` vtable; `hml_udp_register()` / `hml_roce_register()`; a transport name registry. |
 | Emulator-only build, with Linux and STM32 HAL ports | Same shape: `ports/posix` as the real reference, `ports/freertos_lwip` and `ports/esp_idf` as ports only. |

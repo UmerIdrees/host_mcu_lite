@@ -44,7 +44,7 @@ REPO_ROOT=$(cd "$DEFAULT_ROOT/.." && pwd)
 FW_DIR="$DEFAULT_ROOT/firmware/freertos_demo"
 SELF="$SCRIPT_DIR/selfcheck_vendors.sh"
 
-ROOT="$DEFAULT_ROOT"
+ROOT="${HML_VENDOR_RENO_DIR:-$DEFAULT_ROOT}"
 VENDOR_ONLY=""
 QUIET=0
 NEGATIVE=1
@@ -104,8 +104,7 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-: "${HML_VENDOR_RENO_DIR:-}"
-if [ -z "$ROOT" ] && [ -n "$HML_VENDOR_RENO_DIR" ]; then ROOT="$HML_VENDOR_RENO_DIR"; fi
+[ -n "$ROOT" ] || ROOT="$DEFAULT_ROOT"
 if [ -n "$VENDOR_ONLY" ]; then
   case "$VENDOR_ONLY" in
     ''|*[!a-zA-Z0-9_-]*) usage_die "invalid vendor name: '$VENDOR_ONLY'" ;;

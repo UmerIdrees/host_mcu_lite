@@ -27,8 +27,19 @@ TAP_HOST_IP="${HML_TAP_HOST_IP:-10.0.0.2}"
 LWIP_BASE="${HML_LWIP_BASE:-${HOME}/hml_toolchain_cache/lwip}"
 
 # Toolchain discovery: search standard install paths, user overrides, or existing PATH
-RENODE_EXTRA_PATHS="${HML_RENODE_DIR:-}:${HML_RENODE_PYTHON_PATH:-}:/opt/renode:${HOME}/renode:${HOME}/.renode_venv/bin:${HOME}/hml_toolchain_cache/renode_1.17.0-portable:${HOME}/hml_venv/bin"
-export PATH="${RENODE_EXTRA_PATHS}:${HOME}/.local/bin:${PATH}"
+for _extra_dir in \
+  "${HML_RENODE_DIR:-}" \
+  "${HML_RENODE_PYTHON_PATH:-}" \
+  "/opt/renode" \
+  "${HOME}/renode" \
+  "${HOME}/.renode_venv/bin" \
+  "${HOME}/hml_toolchain_cache/renode_1.17.0-portable" \
+  "${HOME}/hml_venv/bin" \
+  "${HOME}/.local/bin"; do
+  if [ -n "${_extra_dir}" ] && [ -d "${_extra_dir}" ]; then
+    export PATH="${_extra_dir}:${PATH}"
+  fi
+done
 
 SKIP_RC=77
 : "${HML_RENODE_E2E_SKIP:=0}"
@@ -48,8 +59,23 @@ if ! command -v arm-none-eabi-gcc >/dev/null 2>&1; then
   exit ${SKIP_RC}
 fi
 
-if ! command -v renode >/dev/null 2>&1; then
+RENODE_BIN="$(command -v renode 2>/dev/null || true)"
+if [ -z "${RENODE_BIN}" ]; then
   echo "[SKIP] renode executable not found. Skipping Renode MCU test (a skip is not a pass)." >&2
+  exit ${SKIP_RC}
+fi
+
+RENODE_TEST_BIN="$(dirname "${RENODE_BIN}")/renode-test"
+if [ ! -x "${RENODE_TEST_BIN}" ]; then
+  RENODE_TEST_BIN="$(command -v renode-test 2>/dev/null || true)"
+fi
+if [ -z "${RENODE_TEST_BIN}" ] || [ ! -x "${RENODE_TEST_BIN}" ]; then
+  echo "[SKIP] renode-test wrapper not found. Skipping Renode MCU test (a skip is not a pass)." >&2
+  exit ${SKIP_RC}
+fi
+
+if ! python3 -c 'import robot, psutil, yaml' >/dev/null 2>&1; then
+  echo "[SKIP] python3 cannot import robot, psutil, yaml required by renode-test (a skip is not a pass)." >&2
   exit ${SKIP_RC}
 fi
 
@@ -59,9 +85,23 @@ if [ ! -f "${LWIP_BASE}/build/liblwip.a" ]; then
 fi
 
 echo "  Toolchain : $(command -v arm-none-eabi-gcc)"
-echo "  Renode    : $(command -v renode)"
+echo "  Renode    : ${RENODE_BIN}"
 echo "  lwIP      : ${LWIP_BASE}/build/liblwip.a"
 echo "======================================================================"
+
+WORK_DIR="$(mktemp -d /tmp/hml_renode_e2e.XXXXXX)"
+RX_PID=""
+
+cleanup() {
+  if [ -n "${RX_PID}" ] && kill -0 "${RX_PID}" 2>/dev/null; then
+    kill -TERM "${RX_PID}" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "${RX_PID}" 2>/dev/null || true
+    wait "${RX_PID}" 2>/dev/null || true
+  fi
+  rm -rf "${WORK_DIR}"
+}
+trap cleanup EXIT INT TERM
 
 PASSED=0
 TOTAL=4
@@ -71,36 +111,75 @@ run_step() {
   local num="$1"
   local desc="$2"
   shift 2
+  local log_file="${WORK_DIR}/stage_${num}.log"
   echo -n "[Stage ${num}/${TOTAL}] ${desc} ... "
-  if "$@" > /tmp/hml_renode_e2e_${num}.log 2>&1; then
+  set +e
+  "$@" > "${log_file}" 2>&1
+  local rc=$?
+  set -e
+  if [ "${rc}" -eq 0 ]; then
     echo "PASSED"
     PASSED=$((PASSED + 1))
+  elif [ "${rc}" -eq "${SKIP_RC}" ]; then
+    echo "SKIPPED"
+    cat "${log_file}"
+    exit "${SKIP_RC}"
   else
-    echo "FAILED"
-    cat /tmp/hml_renode_e2e_${num}.log
+    echo "FAILED (exit ${rc})"
+    cat "${log_file}"
     exit 1
   fi
 }
 
 run_live_loopback_stage() {
   local port=55177
+  local rx_log="${WORK_DIR}/stage_3_rx.log"
   "${PIPELINE_BIN}" --transport udp --tier cpu --port "${port}" \
     --frames 10 --expected-bytes 4096 --timeout-ms 10000 --live \
-    > /tmp/hml_renode_e2e_3_rx.log 2>&1 &
-  local rx_pid=$!
+    > "${rx_log}" 2>&1 &
+  RX_PID=$!
 
   local tries=0
+  local ready=0
   while [ "${tries}" -lt 100 ]; do
-    if grep -q "Listening for incoming sensor frames" /tmp/hml_renode_e2e_3_rx.log 2>/dev/null; then
+    if grep -q "Listening for incoming sensor frames" "${rx_log}" 2>/dev/null; then
+      ready=1
+      break
+    fi
+    if ! kill -0 "${RX_PID}" 2>/dev/null; then
       break
     fi
     sleep 0.05
     tries=$((tries + 1))
   done
 
-  "${GEN_BIN}" --xport udp --dest-ip 127.0.0.1 --port "${port}" --frames 10 --size 4096 --rate 200
-  wait "${rx_pid}"
-  cat /tmp/hml_renode_e2e_3_rx.log
+  if [ "${ready}" -ne 1 ]; then
+    cat "${rx_log}" 2>/dev/null || true
+    if kill -0 "${RX_PID}" 2>/dev/null; then
+      kill -TERM "${RX_PID}" 2>/dev/null || true
+    fi
+    wait "${RX_PID}" 2>/dev/null || true
+    RX_PID=""
+    return 1
+  fi
+
+  local gen_rc=0
+  "${GEN_BIN}" --xport udp --dest-ip 127.0.0.1 --port "${port}" --frames 10 --size 4096 --rate 200 || gen_rc=$?
+  if [ "${gen_rc}" -ne 0 ]; then
+    if kill -0 "${RX_PID}" 2>/dev/null; then
+      kill -TERM "${RX_PID}" 2>/dev/null || true
+    fi
+    wait "${RX_PID}" 2>/dev/null || true
+    RX_PID=""
+    cat "${rx_log}" 2>/dev/null || true
+    return "${gen_rc}"
+  fi
+
+  local rx_rc=0
+  wait "${RX_PID}" || rx_rc=$?
+  RX_PID=""
+  cat "${rx_log}" 2>/dev/null || true
+  return "${rx_rc}"
 }
 
 # Stage 1: Build MCU Network Firmware

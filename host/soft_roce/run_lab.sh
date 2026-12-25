@@ -49,10 +49,17 @@ done
 lab_honour_force_skip "run_lab.sh"
 
 # ---- (f) teardown trap, always ------------------------------------------
+_rx_pid=""
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
 on_exit() {
   _rc=$?
   trap - EXIT
+  if [ -n "${_rx_pid}" ] && kill -0 "${_rx_pid}" 2>/dev/null; then
+    kill -TERM "${_rx_pid}" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "${_rx_pid}" 2>/dev/null || true
+    wait "${_rx_pid}" 2>/dev/null || true
+  fi
   if [ "${HML_LAB_KEEP}" = "1" ]; then
     printf '\n[HML_LAB_KEEP=1] leaving the lab up; remove it with: %s/teardown_rxe.sh\n' "$SCRIPT_DIR"
   else
@@ -244,10 +251,16 @@ else
     done
 
     if [ ! -f "$_rfile" ]; then
+      if kill -0 "$_rx_pid" 2>/dev/null; then
+        kill -TERM "$_rx_pid" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL "$_rx_pid" 2>/dev/null || true
+      fi
       set +e
       wait "$_rx_pid"
       _rx_rc=$?
       set -e
+      _rx_pid=""
       if [ "$_rx_rc" = "$HML_LAB_SKIP_RC" ]; then
         lab_warn "hml_rxe_interop ($_wire) skipped (exit 77): see $(basename "$_rxlog")"
         sed 's/^/      /' "$_rxlog" || true
@@ -268,9 +281,13 @@ else
       --psn 0x1000 --frames 3 --size 2501 --pmtu 1024 \
       --wire "$_wire" >"$_txlog" 2>&1
     _tx_rc=$?
+    if [ "$_tx_rc" != "0" ] && kill -0 "$_rx_pid" 2>/dev/null; then
+      kill -TERM "$_rx_pid" 2>/dev/null || true
+    fi
     wait "$_rx_pid"
     _rx_rc=$?
     set -e
+    _rx_pid=""
 
     if [ "$_tx_rc" != "0" ] || [ "$_rx_rc" != "0" ]; then
       sed 's/^/      /' "$_txlog" >&2 || true
@@ -342,8 +359,9 @@ else
         kill "$_rx_pid" 2>/dev/null || true
       fi
       wait "$_rx_pid" 2>/dev/null || true
+      _rx_pid=""
       if [ "$_tx_rc" = "124" ]; then
-        lab_warn "the M3 emitter timed out after 20s; see $(basename "$_txlog")"
+        lab_warn "the M3 emitter timed out after 15s; see $(basename "$_txlog")"
       elif [ "$_tx_rc" != "0" ]; then
         lab_warn "the M3 emitter exited $_tx_rc; see $(basename "$_txlog") (informational: not an rxe result)"
       elif grep -q 'frame seq=' "$_rxlog" 2>/dev/null; then
@@ -353,6 +371,7 @@ else
       fi
     else
       wait "$_rx_pid" 2>/dev/null || true
+      _rx_pid=""
       lab_warn "the M3 receiver CLI exited before the emitter ran; see $(basename "$_rxlog")"
     fi
   fi

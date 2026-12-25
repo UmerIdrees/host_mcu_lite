@@ -224,13 +224,14 @@ static uint32_t hml_eth_elapsed_ms(uint32_t *edges) {
  * from a run that was never started, and the harness treats those differently. */
 static bool hml_eth_wait_until(volatile uint32_t *reg, uint32_t mask, bool want_set,
                                int timeout_ms) {
+  const uint32_t limit_ms = (timeout_ms < 0) ? 0u : (uint32_t)timeout_ms;
   uint32_t edges = 0u;
   for (;;) {
     const bool set = (hml_eth_rd((uint32_t)(uintptr_t)reg) & mask) != 0u;
     if (set == want_set) {
       return true;
     }
-    if (hml_eth_elapsed_ms(&edges) >= (uint32_t)timeout_ms) {
+    if (hml_eth_elapsed_ms(&edges) >= limit_ms) {
       return false;
     }
   }
@@ -280,30 +281,29 @@ static void hml_eth_tx_desc_init(hml_eth_desc_t *d, const void *buf, uint32_t le
 }
 
 static bool hml_eth_tx_desc_owned(const hml_eth_desc_t *d) {
-  return (d->desc[0] & (1u << 31)) != 0u;
+  return (*(volatile const uint32_t *)&d->desc[0] & (1u << 31)) != 0u;
 }
 
 static void hml_eth_rx_desc_init(hml_eth_desc_t *d, void *buf, bool end_of_ring) {
-  d->desc[0] = 0u;
-  /* Owned, word 0 bit 31: the buffer belongs to the DMA until it fills it. */
-  d->desc[0] |= (1u << 31);
-  /* Word 0 bit 16 width 14 is FrameLength, and it is the DMA's to write, not
-   * ours. Leaving it zero is what tells hml_eth_recv this descriptor is still
-   * empty, so it must not be pre-set here. */
+  /* Populate size/address words before publishing OWN=1 to the DMA engine. */
   d->desc[1] = (HML_ETH_FRAME_STRIDE & 0x1FFFu); /* Buffer1Size, word 1 bit 0 */
   if (end_of_ring) {
     d->desc[1] |= (1u << 15); /* EndOfRing, word 1 bit 15 */
   }
   d->desc[2] = (uint32_t)(uintptr_t)buf; /* Buffer1Address, whole word 2 */
   d->desc[3] = 0u;                      /* Buffer2Address, unused */
+  __asm__ volatile("" ::: "memory");
+  /* Owned, word 0 bit 31: the buffer belongs to the DMA until it fills it.
+   * Word 0 bit 16 width 14 is FrameLength, left zero for the DMA to fill. */
+  *(volatile uint32_t *)&d->desc[0] = (1u << 31);
 }
 
 static bool hml_eth_rx_desc_owned(const hml_eth_desc_t *d) {
-  return (d->desc[0] & (1u << 31)) != 0u;
+  return (*(volatile const uint32_t *)&d->desc[0] & (1u << 31)) != 0u;
 }
 
 static uint32_t hml_eth_rx_desc_len(const hml_eth_desc_t *d) {
-  return (d->desc[0] >> 16) & 0x3FFFu; /* FrameLength, word 0 bit 16 width 14 */
+  return (*(volatile const uint32_t *)&d->desc[0] >> 16) & 0x3FFFu; /* FrameLength, word 0 bit 16 width 14 */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -410,10 +410,11 @@ hml_eth_status_t hml_eth_send(const void *frame, size_t len, int timeout_ms) {
   /* Wait for a free descriptor. With a ring this shallow it is always immediate,
    * but the loop is what makes a full ring a bounded failure rather than a
    * silent overwrite of a frame the DMA has not finished with. */
+  const uint32_t limit_ms = (timeout_ms < 0) ? 0u : (uint32_t)timeout_ms;
   {
     uint32_t edges = 0u;
     while (hml_eth_tx_desc_owned(&hml_eth_tx_ring[hml_eth_tx_next])) {
-      if (hml_eth_elapsed_ms(&edges) >= (uint32_t)timeout_ms) {
+      if (hml_eth_elapsed_ms(&edges) >= limit_ms) {
         return HML_ETH_ERR_TIMEOUT;
       }
     }
@@ -431,7 +432,8 @@ hml_eth_status_t hml_eth_send(const void *frame, size_t len, int timeout_ms) {
   /* Only now hand the descriptor over. Setting OWN is the door: until this
    * write the DMA cannot see the buffer, so there is no window in which it
    * could transmit a half-copied frame. */
-  hml_eth_tx_ring[hml_eth_tx_next].desc[0] |= (1u << 31);
+  __asm__ volatile("" ::: "memory");
+  *(volatile uint32_t *)&hml_eth_tx_ring[hml_eth_tx_next].desc[0] |= (1u << 31);
   __asm__ volatile("" ::: "memory");
   hml_eth_wr(REG_DMATPDR, 1u);
 
@@ -439,9 +441,10 @@ hml_eth_status_t hml_eth_send(const void *frame, size_t len, int timeout_ms) {
    * only completion signal this driver trusts, because it is the same signal the
    * model actually acts on. */
   if (!hml_eth_wait_until(&hml_eth_tx_ring[hml_eth_tx_next].desc[0], (1u << 31), false,
-                          timeout_ms)) {
+                          (int)limit_ms)) {
     return HML_ETH_ERR_TIMEOUT;
   }
+  __asm__ volatile("" ::: "memory");
 
   hml_eth_tx_next = (hml_eth_tx_next + 1u) % HML_ETH_TX_RING;
   hml_eth_tx_done++;
@@ -464,14 +467,15 @@ hml_eth_status_t hml_eth_recv(void *out, size_t cap, size_t *out_len, int timeou
     return HML_ETH_ERR_NULL;
   }
 
+  const uint32_t limit_ms = (timeout_ms < 0) ? 0u : (uint32_t)timeout_ms;
   uint32_t edges = 0u;
   for (;;) {
     hml_eth_desc_t *d = &hml_eth_rx_ring[hml_eth_rx_next];
     /* The DMA clears OWN when it has filled the descriptor, and it fills
-     * FrameLength at the same time. Testing both means an empty descriptor and a
-     * filled one are never confused, which matters because a zero-length frame is
-     * not something the emulated wire can produce. */
+     * FrameLength at the same time. Re-arm and advance even on len == 0 so a
+     * zero-length/error completion can never permanently wedge the RX ring. */
     if (!hml_eth_rx_desc_owned(d)) {
+      __asm__ volatile("" ::: "memory");
       hml_eth_wr(REG_DMARPDR, 1u);
       const uint32_t len = hml_eth_rx_desc_len(d);
       if (len != 0u) {
@@ -500,8 +504,14 @@ hml_eth_status_t hml_eth_recv(void *out, size_t cap, size_t *out_len, int timeou
         hml_eth_wr(REG_DMARPDR, 1u);
         return result;
       }
+      /* Zero-length completion: recycle descriptor and advance ring head. */
+      hml_eth_rx_owner[hml_eth_rx_next] = hml_eth_rx_buf[hml_eth_rx_next];
+      hml_eth_rx_desc_init(&hml_eth_rx_ring[hml_eth_rx_next], hml_eth_rx_owner[hml_eth_rx_next],
+                           hml_eth_rx_next + 1u == HML_ETH_RX_RING);
+      hml_eth_rx_next = (hml_eth_rx_next + 1u) % HML_ETH_RX_RING;
+      hml_eth_wr(REG_DMARPDR, 1u);
     }
-    if (hml_eth_elapsed_ms(&edges) >= (uint32_t)timeout_ms) {
+    if (hml_eth_elapsed_ms(&edges) >= limit_ms) {
       return HML_ETH_ERR_TIMEOUT;
     }
   }

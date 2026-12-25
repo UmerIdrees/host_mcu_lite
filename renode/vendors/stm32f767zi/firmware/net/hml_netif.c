@@ -63,6 +63,7 @@ void hml_console_hex32(const char *key, uint32_t value);
 #include "lwip/init.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
+#include "lwip/timeouts.h"
 #include "netif/ethernet.h"
 #include "lwip/pbuf.h"
 
@@ -247,22 +248,27 @@ void hml_netif_poll(void) {
      * moving on a NO_SYS target. */
     const hml_eth_status_t st = hml_eth_recv(frame, sizeof(frame), &len, 0);
     if (st == HML_ETH_ERR_TIMEOUT) {
-      return; /* ring empty, which is the normal case */
+      break; /* ring empty, which is the normal case */
     }
     if (st != HML_ETH_OK) {
-      return; /* a dropped oversized frame; the ring has already been resynced */
+      break; /* a dropped oversized frame; the ring has already been resynced */
     }
     hml_netif_input(&hml_netif_state, frame, len);
   }
+  /* Pump lwIP NO_SYS timers (etharp ageing/retransmits, etc.) even when idle. */
+  sys_check_timeouts();
 }
 
 /* ------------------------------------------------------------------------- */
 /* init: the four callbacks plus flags, and the IP/netmask/gateway.             */
 /* ------------------------------------------------------------------------- */
 bool hml_netif_init(const hml_netif_cfg_t *cfg) {
-  if (cfg == NULL) {
+  /* Validate caller config before touching lwIP or MAC state. IP4_ADDR_ANY is 0;
+   * reject an unset address/netmask up front rather than leaving partial state. */
+  if (cfg == NULL || cfg->ip_address == 0u || cfg->netmask == 0u) {
     return false;
   }
+  hml_netif_ready_flag = false;
 
   /* lwIP is initialised here rather than in the demo body, because it has to
    * happen before netif_add() and the two are one operation from the caller's
@@ -279,11 +285,6 @@ bool hml_netif_init(const hml_netif_cfg_t *cfg) {
   }
 
   ip4_addr_t ip, netmask, gw;
-  /* IP4_ADDR_ANY is 0. If the caller left an address unset, say so rather than
-   * configuring 0.0.0.0 and letting the stack transmit with it. */
-  if (cfg->ip_address == 0u || cfg->netmask == 0u) {
-    return false;
-  }
   /* htonl, and this is not cosmetic. ip4_addr_set_u32() is a plain memcpy of the
    * uint32, and lwIP's ip4_addr_t.addr is in NETWORK byte order, so handing it a
    * host-order address configures 10.0.0.1 as 1.0.0.10 on the wire. The symptom is

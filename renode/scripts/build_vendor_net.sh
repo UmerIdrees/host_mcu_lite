@@ -128,8 +128,8 @@ NET_DIR="$VENDOR_DIR/firmware/net"
 
 # ---- toolchain, and the float ABI it has to agree with ----------------------
 : "${HML_CROSS_PREFIX:=$HML_VENDOR_CROSS_PREFIX}"
-: "${HML_CROSS_CC:=${HML_CROSS_PREFIX}gcc}"
 if [ -n "$ARG_PREFIX" ]; then HML_CROSS_PREFIX="$ARG_PREFIX"; fi
+: "${HML_CROSS_CC:=${HML_CROSS_PREFIX}gcc}"
 if [ -n "$ARG_CC" ]; then HML_CROSS_CC="$ARG_CC"; fi
 command -v "$HML_CROSS_CC" >/dev/null 2>&1 \
   || die "the $HML_VENDOR_ARCH cross compiler '$HML_CROSS_CC' is not on PATH (override with --cc or HML_CROSS_CC)"
@@ -170,16 +170,22 @@ if [ -n "$ARG_FRAME" ]; then HML_MCU_FRAME_BYTES="$ARG_FRAME"; fi
 case "$HML_MCU_FRAME_BYTES" in
   ''|*[!0-9]*) die "--frame-bytes must be a non-negative integer, got '$HML_MCU_FRAME_BYTES'" ;;
 esac
+HML_MCU_FRAME_BYTES=$((10#$HML_MCU_FRAME_BYTES))
 if [ -n "$ARG_NET_FRAMES" ]; then HML_NET_DEMO_FRAMES="$ARG_NET_FRAMES"; fi
 : "${HML_NET_DEMO_FRAMES:=1}"
 case "$HML_NET_DEMO_FRAMES" in
-  ''|0|*[!0-9]*) die "--frames must be a positive integer, got '$HML_NET_DEMO_FRAMES'" ;;
+  ''|*[!0-9]*) die "--frames must be a positive integer, got '$HML_NET_DEMO_FRAMES'" ;;
 esac
+HML_NET_DEMO_FRAMES=$((10#$HML_NET_DEMO_FRAMES))
+[ "$HML_NET_DEMO_FRAMES" -ge 1 ] || die "--frames must be >= 1, got '$HML_NET_DEMO_FRAMES'"
 if [ -n "$ARG_NET_PORT" ]; then HML_NET_DEMO_PORT="$ARG_NET_PORT"; fi
 : "${HML_NET_DEMO_PORT:=5000}"
 case "$HML_NET_DEMO_PORT" in
-  ''|0|*[!0-9]*) die "--port must be a positive integer, got '$HML_NET_DEMO_PORT'" ;;
+  ''|*[!0-9]*) die "--port must be a positive integer (1..65535), got '$HML_NET_DEMO_PORT'" ;;
 esac
+HML_NET_DEMO_PORT=$((10#$HML_NET_DEMO_PORT))
+[ "$HML_NET_DEMO_PORT" -ge 1 ] && [ "$HML_NET_DEMO_PORT" -le 65535 ] \
+  || die "--port must be in 1..65535, got '$HML_NET_DEMO_PORT'"
 [ "$HML_VENDOR_SHARED_STUB" = "0" ] || [ "$HML_VENDOR_SHARED_STUB" = "1" ] \
   || die "vendor.env has HML_VENDOR_SHARED_STUB=$HML_VENDOR_SHARED_STUB (want 0 or 1)"
 
@@ -314,7 +320,9 @@ sram_bytes=$(macro_num HML_VENDOR_SRAM_BYTES)
 [ -n "$flash_bytes" ] || die "could not read HML_VENDOR_FLASH_BYTES from $BOARD_CFG"
 [ -n "$sram_bytes" ] || die "could not read HML_VENDOR_SRAM_BYTES from $BOARD_CFG"
 # The u-suffix is stripped, so the values are plain hex text; $(( )) reads them.
-read -r text data bss _ <<<"$(arm-none-eabi-size "$OUT_ELF" | awk 'NR==2 {print $1, $2, $3, $4}')"
+SIZE_BIN="${HML_CROSS_PREFIX}size"
+command -v "$SIZE_BIN" >/dev/null 2>&1 || SIZE_BIN=size
+read -r text data bss _ <<<"$("$SIZE_BIN" "$OUT_ELF" | awk 'NR==2 {print $1, $2, $3, $4}')"
 flash_used=$((text + data))
 ram_used=$((data + bss))
 printf 'build_vendor_net.sh: built %s\n' "$OUT_ELF"

@@ -52,11 +52,11 @@ have_work=0
 if netns_exists "$HML_NS_A" || netns_exists "$HML_NS_B"; then
   have_work=1
 fi
-if link_exists "$HML_VETH_A" || link_exists "$HML_VETH_B"; then
+if link_exists "$HML_VETH_A" || link_exists "$HML_VETH_B" || link_exists veth-hml-rx || link_exists veth-hml-tx; then
   have_work=1
 fi
 if command -v rdma >/dev/null 2>&1; then
-  if rxe_exists "$HML_RXE_A" || rxe_exists "$HML_RXE_B"; then
+  if rxe_exists "$HML_RXE_A" || rxe_exists "$HML_RXE_B" || rxe_exists rxe_host; then
     have_work=1
   fi
 fi
@@ -122,8 +122,13 @@ _left=0
 if netns_exists "$HML_NS_A" || netns_exists "$HML_NS_B"; then
   _left=1
 fi
-if link_exists "$HML_VETH_A" || link_exists "$HML_VETH_B"; then
+if link_exists "$HML_VETH_A" || link_exists "$HML_VETH_B" || link_exists veth-hml-rx || link_exists veth-hml-tx; then
   _left=1
+fi
+if command -v rdma >/dev/null 2>&1; then
+  if rxe_exists "$HML_RXE_A" || rxe_exists "$HML_RXE_B" || rxe_exists rxe_host; then
+    _left=1
+  fi
 fi
 if [ "$_left" = "1" ]; then
   lab_warn "something survived the teardown; re-run as root or check for stuck namespaces"

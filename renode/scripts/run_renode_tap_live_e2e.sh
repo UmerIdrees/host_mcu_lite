@@ -87,14 +87,20 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "${HML_TAP_PORT}" in
-  ''|0|*[!0-9]*) udie "--port must be a positive integer, got '${HML_TAP_PORT}'" ;;
+  ''|*[!0-9]*) udie "--port must be a positive integer (1..65535), got '${HML_TAP_PORT}'" ;;
 esac
+HML_TAP_PORT=$((10#${HML_TAP_PORT}))
+[ "${HML_TAP_PORT}" -ge 1 ] && [ "${HML_TAP_PORT}" -le 65535 ] \
+  || udie "--port must be in 1..65535, got '${HML_TAP_PORT}'"
 case "${HML_TAP_FRAMES}" in
-  ''|0|*[!0-9]*) udie "--frames must be a positive integer, got '${HML_TAP_FRAMES}'" ;;
+  ''|*[!0-9]*) udie "--frames must be a positive integer, got '${HML_TAP_FRAMES}'" ;;
 esac
+HML_TAP_FRAMES=$((10#${HML_TAP_FRAMES}))
+[ "${HML_TAP_FRAMES}" -ge 1 ] || udie "--frames must be >= 1, got '${HML_TAP_FRAMES}'"
 case "${HML_TAP_TIMEOUT_SEC}" in
   ''|*[!0-9]*) udie "--timeout must be an integer >= 5, got '${HML_TAP_TIMEOUT_SEC}'" ;;
 esac
+HML_TAP_TIMEOUT_SEC=$((10#${HML_TAP_TIMEOUT_SEC}))
 [ "${HML_TAP_TIMEOUT_SEC}" -ge 5 ] || udie "--timeout must be at least 5 seconds"
 case "${HML_TAP_TIER}" in
   auto|cpu|gpu_indirect|gpu_direct) ;;
@@ -111,7 +117,7 @@ if ! command -v arm-none-eabi-gcc >/dev/null 2>&1; then
 fi
 
 if [ -z "${HML_RENODE}" ]; then
-  RENODE_SEARCH="${HML_RENODE_DIR:-}:/opt/renode:${HOME}/renode:${HOME}/hml_toolchain_cache/renode_1.17.0-portable:${PATH}"
+  RENODE_SEARCH="${HML_RENODE_DIR:+$HML_RENODE_DIR:}/opt/renode:${HOME}/renode:${HOME}/hml_toolchain_cache/renode_1.17.0-portable:${PATH}"
   HML_RENODE="$(PATH="${RENODE_SEARCH}" command -v renode 2>/dev/null || true)"
   if [ -z "${HML_RENODE}" ]; then
     for c in "${HOME}"/hml_toolchain_cache/renode*portable/renode /opt/renode/renode; do

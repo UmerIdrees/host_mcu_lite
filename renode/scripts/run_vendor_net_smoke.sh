@@ -118,7 +118,7 @@ fi
 [ -n "$HML_RENODE_TEST" ] || HML_RENODE_TEST="$(dirname "$HML_RENODE")/renode-test"
 [ -x "$HML_RENODE_TEST" ] || HML_RENODE_TEST=$(command -v renode-test 2>/dev/null || true)
 [ -n "$HML_RENODE_TEST" ] || skip "Renode is at $HML_RENODE but no 'renode-test' wrapper is next to it or on PATH. renode-test is the Robot Framework entry point this harness drives."
-if ! HML_RENODE_PYTHON_PATH="$HML_RENODE_PYTHON_PATH" PATH="$HML_RENODE_PYTHON_PATH:$PATH" \
+if ! HML_RENODE_PYTHON_PATH="$HML_RENODE_PYTHON_PATH" PATH="${HML_RENODE_PYTHON_PATH:+$HML_RENODE_PYTHON_PATH:}$PATH" \
      python3 -c 'import robot, psutil, yaml' >/dev/null 2>&1; then
   skip "python3 cannot 'import robot, psutil, yaml', which renode-test needs. Install them, or point \$HML_RENODE_PYTHON_PATH at a venv that has them."
 fi
@@ -202,7 +202,7 @@ run_mode() {
   # shellcheck disable=SC2086  # RESULTS_DIR is quoted below; the env assignment is word-split-free
   (
     cd "$dir" || exit 125
-    PATH="$HML_RENODE_PYTHON_PATH:$PATH"
+    PATH="${HML_RENODE_PYTHON_PATH:+$HML_RENODE_PYTHON_PATH:}$PATH"
     export PATH
     timeout --signal=TERM --kill-after=15 "$HML_MCU_TIMEOUT" \
       "$HML_RENODE_TEST" \

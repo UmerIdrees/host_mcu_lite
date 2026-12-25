@@ -41,12 +41,15 @@
 
 #include <string.h>
 
+#include "FreeRTOS.h"
 #include "hml_netif.h"
 #include "lwip/def.h"
 #include "lwip/err.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/pbuf.h"
 #include "lwip/udp.h"
+
+extern uint32_t hml_lwip_now_ms(void);
 
 /* hml_sock.h's addresses arrive in HOST byte order. lwIP's ip4_addr_t.addr field
  * holds the address in NETWORK byte order -- ip4_addr_set_u32() is a bare
@@ -98,6 +101,12 @@ static void hml_sock_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
   (void)port;
 
   if (s == NULL || p == NULL) {
+    return;
+  }
+  if (s->rx_ready) {
+    /* Preserve the already-buffered unread datagram rather than silently
+     * overwriting or clearing it before the caller drains the slot. */
+    pbuf_free(p);
     return;
   }
   if (p->tot_len > sizeof(s->rx_buf)) {
@@ -248,11 +257,24 @@ hml_status hml_sock_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int ti
         break;
       }
     }
+  } else if (timeout_ms == 0) {
+    hml_netif_poll();
   } else {
-    const unsigned budget = (unsigned)timeout_ms;
-    for (unsigned i = 0u; i <= budget; i++) {
+    const uint32_t start_ms = hml_lwip_now_ms();
+    const uint32_t budget_ms = (uint32_t)timeout_ms;
+    const TickType_t step_ticks = (pdMS_TO_TICKS(1u) > 0u) ? pdMS_TO_TICKS(1u) : 1u;
+    uint32_t stalled_iters = 0u;
+    for (;;) {
       hml_netif_poll();
       if (s->rx_ready) {
+        break;
+      }
+      const uint32_t now_ms = hml_lwip_now_ms();
+      if ((uint32_t)(now_ms - start_ms) >= budget_ms) {
+        break;
+      }
+      vTaskDelay(step_ticks);
+      if (hml_lwip_now_ms() == now_ms && ++stalled_iters >= budget_ms) {
         break;
       }
     }

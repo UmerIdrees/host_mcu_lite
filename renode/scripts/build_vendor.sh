@@ -164,9 +164,8 @@ VENDOR_ENV="$VENDOR_DIR/firmware/vendor.env"
 . "$VENDOR_ENV"
 
 : "${HML_CROSS_PREFIX:=$HML_VENDOR_CROSS_PREFIX}"
-: "${HML_CROSS_CC:=${HML_CROSS_PREFIX}gcc}"
-
 if [ -n "$ARG_PREFIX" ]; then HML_CROSS_PREFIX="$ARG_PREFIX"; fi
+: "${HML_CROSS_CC:=${HML_CROSS_PREFIX}gcc}"
 if [ -n "$ARG_CC" ]; then HML_CROSS_CC="$ARG_CC"; fi
 if [ -n "$ARG_FRAME" ]; then HML_MCU_FRAME_BYTES="$ARG_FRAME"; fi
 if [ -z "$HML_MCU_FRAME_BYTES" ]; then HML_MCU_FRAME_BYTES="$HML_VENDOR_FRAME_BYTES"; fi
@@ -174,6 +173,7 @@ if [ -z "$HML_MCU_FRAME_BYTES" ]; then HML_MCU_FRAME_BYTES="$HML_VENDOR_FRAME_BY
 case "$HML_MCU_FRAME_BYTES" in
   ''|*[!0-9]*) usage_die "--frame-bytes must be a non-negative integer, got '$HML_MCU_FRAME_BYTES'" ;;
 esac
+HML_MCU_FRAME_BYTES=$((10#$HML_MCU_FRAME_BYTES))
 if [ "$HML_MCU_FRAME_BYTES" -gt 1048576 ]; then
   usage_die "--frame-bytes above HML_MAX_FRAME_SIZE (1048576) would be clamped by the library"
 fi

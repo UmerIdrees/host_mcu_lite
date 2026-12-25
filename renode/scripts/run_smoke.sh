@@ -166,7 +166,7 @@ fi
 # renode-test is a python3 program and its first import is `robot`. Without the
 # Robot Framework it exits 1 with an ImportError, which would read as a failed
 # emulator run. That is not what is happening, so it is a skip -- and it says so.
-if ! PATH="$HML_RENODE_PYTHON_PATH:$PATH" python3 -c 'import robot, psutil, yaml' >/dev/null 2>&1; then
+if ! PATH="${HML_RENODE_PYTHON_PATH:+$HML_RENODE_PYTHON_PATH:}$PATH" python3 -c 'import robot, psutil, yaml' >/dev/null 2>&1; then
   skip "python3 on PATH (plus \$HML_RENODE_PYTHON_PATH='$HML_RENODE_PYTHON_PATH') cannot 'import robot, psutil, yaml', which is what renode-test needs to run a .robot file. Install them into the interpreter that runs renode-test, or point \$HML_RENODE_PYTHON_PATH at a venv that has them. See docs/renode.md section 2."
 fi
 
@@ -220,7 +220,7 @@ printf 'run_smoke.sh: running renode-test (max %ss)...\n' "$HML_MCU_TIMEOUT"
 set +e
 (
   cd "$RESULTS_DIR" || exit 125
-  PATH="$HML_RENODE_PYTHON_PATH:$PATH"
+  PATH="${HML_RENODE_PYTHON_PATH:+$HML_RENODE_PYTHON_PATH:}$PATH"
   export PATH
   timeout --signal=TERM --kill-after=15 "$HML_MCU_TIMEOUT" \
     "$HML_RENODE_TEST" \

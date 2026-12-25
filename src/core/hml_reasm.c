@@ -57,7 +57,8 @@ typedef struct hml_reasm_slot {
   uint16_t stream_id;
   uint64_t last_touch; /* monotonic LRU counter */
   bool has_done;       /* completed at least one frame on this stream_id */
-  uint32_t last_done_base; /* seq_base of the most recently completed frame */
+  uint32_t last_done_base;    /* seq_base of the most recently completed frame */
+  uint32_t last_done_end_seq; /* highest seq consumed by the completed frame (incl. flush_eof) */
   bool in_flight;
   bool poisoned; /* overflowed max_frame_bytes: swallow the rest of the frame */
   bool pending;  /* END seen, still waiting for missing indices */
@@ -114,6 +115,7 @@ static void slot_reset_stream(hml_reasm_slot *s) {
   s->last_touch = 0;
   s->has_done = false;
   s->last_done_base = 0;
+  s->last_done_end_seq = 0;
 }
 
 static void slot_begin(hml_reasm_slot *s, const hml_frame_hdr *h) {
@@ -162,6 +164,7 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
     const uint8_t *empty = s->buf ? s->buf : r->gather_buf;
     s->has_done = true;
     s->last_done_base = s->seq_base;
+    s->last_done_end_seq = s->final_hdr.seq;
     deliver(r, s, empty, 0, &s->final_hdr);
     slot_clear_frame(s);
     return;
@@ -217,6 +220,11 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
   r->st.frames_ok++;
   s->has_done = true;
   s->last_done_base = s->seq_base;
+  {
+    uint32_t end_seq = s->seq_base + (uint32_t)last;
+    if ((int32_t)(s->final_hdr.seq - end_seq) > 0) end_seq = s->final_hdr.seq;
+    s->last_done_end_seq = end_seq;
+  }
   record_eof_latency(r, s->final_hdr.ts_us);
   deliver(r, s, out, total, &s->final_hdr);
   slot_clear_frame(s);
@@ -313,6 +321,7 @@ hml_status hml_reasm_open_buffers(hml_reasm_ctx_t **out, void *ctx_mem, size_t c
 
   if (ctx_mem != NULL) {
     if (ctx_mem_size < sizeof(hml_reasm_ctx_t)) return HML_ERR_ARG;
+    if (((uintptr_t)ctx_mem % _Alignof(hml_reasm_ctx_t)) != 0u) return HML_ERR_ARG;
     r = (hml_reasm_ctx_t *)ctx_mem;
     memset(r, 0, sizeof(*r));
   } else {
@@ -481,19 +490,22 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
       slot_clear_frame(s);
     }
 
-    if (s->has_done && (int32_t)(frag_base - s->last_done_base) <= 0) {
-      return HML_OK; /* duplicate standalone EOF flush */
+    if (s->has_done && (int32_t)(h.seq - s->last_done_end_seq) <= 0) {
+      return HML_OK; /* duplicate standalone or post-frame EOF flush */
     }
     s->seq_base = frag_base;
     s->final_hdr = h;
     s->has_done = true;
     s->last_done_base = frag_base;
+    s->last_done_end_seq = h.seq;
     deliver(r, s, s->buf ? s->buf : r->gather_buf, 0, &h);
     return HML_OK;
   }
 
   /* Ignore duplicates or stale fragments from already-completed frames. */
-  if (s->has_done && (int32_t)(frag_base - s->last_done_base) <= 0) {
+  if (s->has_done &&
+      ((int32_t)(frag_base - s->last_done_base) <= 0 ||
+       (int32_t)(h.seq - s->last_done_end_seq) <= 0)) {
     return HML_OK;
   }
 

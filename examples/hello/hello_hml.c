@@ -10,6 +10,7 @@
 #include "hml/hml_protocol.h"
 #include "hml/hml_reasm.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -18,7 +19,7 @@
 static uint8_t g_tx_frame[HELLO_FRAME_BYTES];
 static uint8_t g_staging_buf[HELLO_FRAME_BYTES];
 static uint8_t g_gather_buf[HELLO_FRAME_BYTES];
-static uint8_t g_reasm_ctx_mem[16384]; /* holds hml_reasm_ctx_t (~9.8 KB) */
+static _Alignas(max_align_t) uint8_t g_reasm_ctx_mem[16384]; /* holds hml_reasm_ctx_t */
 
 typedef struct {
   int delivered;

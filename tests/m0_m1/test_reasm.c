@@ -528,6 +528,15 @@ int main(void) {
     CHECK_STATUS(hml_reasm_open_buffers(&sr, NULL, 0, static_staging, NULL, 512), HML_ERR_ARG);
     CHECK_STATUS(hml_reasm_open_buffers(&sr, NULL, 0, static_staging, static_gather, 0), HML_ERR_ARG);
     CHECK_STATUS(hml_reasm_open_buffers(&sr, static_ctx, ctx_sz - 1, static_staging, static_gather, 512), HML_ERR_ARG);
+    /* misaligned ctx_mem must be rejected with HML_ERR_ARG */
+    {
+      uint8_t *unaligned_backing = (uint8_t *)calloc(1, ctx_sz + 16u);
+      CHECK(unaligned_backing != NULL);
+      CHECK_STATUS(hml_reasm_open_buffers(&sr, unaligned_backing + 1u, ctx_sz, static_staging,
+                                          static_gather, 512),
+                   HML_ERR_ARG);
+      free(unaligned_backing);
+    }
 
     /* open with caller memory (zero-heap) */
     CHECK_STATUS(hml_reasm_open_buffers(&sr, static_ctx, ctx_sz, static_staging, static_gather, 512), HML_OK);
@@ -557,6 +566,44 @@ int main(void) {
     hml_reasm_close(sr);
     free(static_ctx);
     printf("  static_reasm: PASS (frames_ok=1, bytes=96)\n");
+  }
+
+  /* ---- duplicate flush_eof after closing an in-flight frame ---- */
+  {
+    hml_reasm_reset(r);
+    memset(&k, 0, sizeof(k));
+    hml_reasm_get_stats(r, &st);
+    uint32_t ok0 = st.frames_ok;
+
+    uint8_t p1[64], p2[64];
+    memset(p1, 0x51, sizeof(p1));
+    memset(p2, 0x62, sizeof(p2));
+    uint8_t d0[HML_MAX_FRAG_SIZE], df[HML_MAX_FRAG_SIZE], d2[HML_MAX_FRAG_SIZE];
+
+    /* Frame 1: data frag seq=500 + flush_eof seq=501 (frag_idx=0, END, len=0) */
+    build_dg(d0, 12, 500, 0, 0, (uint8_t)HML_FLAG_START, 100, p1, sizeof(p1));
+    build_dg(df, 12, 501, 0, 0, (uint8_t)HML_FLAG_END, 101, NULL, 0);
+    CHECK_STATUS(hml_reasm_feed_datagram(r, d0, HML_FRAME_HDR_SIZE + sizeof(p1) + 2), HML_OK);
+    CHECK_STATUS(hml_reasm_feed_datagram(r, df, HML_FRAME_HDR_SIZE + 2), HML_OK);
+    CHECK_EQ_U32(k.calls, 1u);
+    CHECK_EQ_U32(k.n, 1u);
+    CHECK_EQ_U32(k.last_bytes, sizeof(p1));
+    CHECK_EQ_U32(k.last[0], 0x51);
+
+    /* Duplicate of that exact flush_eof (seq=501): MUST be ignored (no phantom 0-byte cb!) */
+    CHECK_STATUS(hml_reasm_feed_datagram(r, df, HML_FRAME_HDR_SIZE + 2), HML_OK);
+    CHECK_EQ_U32(k.calls, 1u);
+    CHECK_EQ_U32(k.n, 1u);
+
+    /* Next frame (seq=502) must still deliver cleanly */
+    build_dg(d2, 12, 502, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 102, p2, sizeof(p2));
+    CHECK_STATUS(hml_reasm_feed_datagram(r, d2, HML_FRAME_HDR_SIZE + sizeof(p2) + 2), HML_OK);
+    hml_reasm_get_stats(r, &st);
+    CHECK_EQ_U32(st.frames_ok - ok0, 2u);
+    CHECK_EQ_U32(k.calls, 2u);
+    CHECK_EQ_U32(k.last_bytes, sizeof(p2));
+    CHECK_EQ_U32(k.last[0], 0x62);
+    printf("  dup_flush_eof: PASS (no phantom 0-byte callback)\n");
   }
 
   hml_reasm_close(r);

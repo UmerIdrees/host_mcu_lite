@@ -34,6 +34,8 @@ HML_API hml_status hml_reasm_open(hml_reasm_ctx_t **out, size_t max_frame_bytes)
 HML_API hml_status hml_reasm_open_ex(hml_reasm_ctx_t **out, size_t max_frame_bytes,
                                      unsigned max_slots);
 HML_API size_t hml_reasm_ctx_size(void);
+/* Caller-supplied ctx_mem (when non-NULL) must be at least hml_reasm_ctx_size()
+ * bytes and aligned to _Alignof(max_align_t); misaligned buffers return HML_ERR_ARG. */
 HML_API hml_status hml_reasm_open_buffers(hml_reasm_ctx_t **out, void *ctx_mem, size_t ctx_mem_size,
                                          uint8_t *staging_buf, uint8_t *gather_buf,
                                          size_t capacity);

@@ -7,6 +7,10 @@
 
 **Stream microcontroller sensor frames (~1.8 KB Flash, zero dependencies, pure C11) straight into GPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via DLPack) over deterministic framed UDP.**
 
+<p align="center">
+  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite (hml): Why MCU-to-GPU AI pipelines break, how the 28-byte HML v1 wire protocol solves it in 1.8 KB Flash, animated data flow, and live Renode TAP + Linux rdma_rxe proof" width="900" />
+</p>
+
 ```mermaid
 flowchart LR
     MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1.8 KB Flash)"]
@@ -25,6 +29,7 @@ flowchart LR
 | **Full Embedded Library + Ports (`-Os`)** | **10,418 B core+RoCEv2** (3,291 B RoCEv2) + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
+| **Live Renode MCU -> `tap0` -> DLPack E2E** | **VERIFIED LIVE** (STM32F767ZI + lwIP -> `tap0` -> `4/4` C++ & `4/4` Py DLPack) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
 | **Test & Memory Safety Suite** | **70 CTest** (`62 pass, 8 Renode skip`) · **ASan+UBSan 100% pass** | `ctest --test-dir build --output-on-failure` |
 | **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
 
@@ -269,7 +274,7 @@ The most useful thing a repo can tell you is where it stops.
 | RoCEv2 IBTA Annex A17 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`) & live Linux 6.18 `rdma_rxe` kernel wire interop | `test_roce_hdr`, `test_icrc`, `test_verbs_rx`, `host/soft_roce/hml_rxe_interop` (`--wire udp` & `--wire raw`: 3x2501 B, `IBV_WC_RECV_RDMA_WITH_IMM`, 0 byte errors) |
 | Multi-Tier Receiver Engine (`HmlReceiverEngine` / `HmlReceiverOp`) & Mock Pipeline | `examples/holoscan_operator`, `examples/holoscan_ai_pipeline` |
 | 6-Way Matrix & Live UDP-to-DLPack Tests (`hml_gen` -> real UDP -> C++ & Python DLPack) | `test_6way_matrix`, `test_live_udp_pipeline`, `tests/matrix/test_live_udp_pipeline.sh` |
-| Live Renode STM32F767ZI -> Linux TAP (`tap0`) -> Host DLPack bridge (self-checked in CI; skips with 77 when Renode/`liblwip.a`/`tap0` absent) | `test_renode_tap_e2e_selfcheck`, `test_renode_tap_live_e2e`, `renode/scripts/run_renode_tap_live_e2e.sh` |
+| Live Renode STM32F767ZI -> Linux TAP (`tap0`) -> Host DLPack bridge (verified live on Renode 1.17.0 + lwIP 2.2.1: `4/4` C++ frames + `4/4` Python DLPack tensors; self-checked in CI, skips with 77 when Renode/`liblwip.a`/`tap0` absent) | `test_renode_tap_e2e_selfcheck`, `test_renode_tap_live_e2e`, `renode/scripts/run_renode_tap_live_e2e.sh` |
 | Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers`) | `examples/hello/hello_hml.c`, `example_hello_hml` |
 | Python DLPack zero-copy bridge (`PyTorch` / `NumPy`) & Colab GPU notebook | `libhml_py_bridge.so`, `examples/holoscan_operator/hml_dlpack_receiver.py --selftest`, `notebooks/hml_colab_gpu_demo.ipynb` |
 | ARM Cortex-M4 cross-compile of core + real ESP-IDF & FreeRTOS+lwIP ports | `tests/m5_ports/check_mcu_ports_compile.sh`, 5 Cortex-M Renode vendor ELFs, `.github/workflows/ci.yml` |

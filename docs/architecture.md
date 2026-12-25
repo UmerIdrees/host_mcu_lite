@@ -860,7 +860,7 @@ hardware-deferred).*
 | Soft-RoCE (`rdma_rxe` / `rxe0`) over TAP (`tap0`) | Verified | Linux kernel Soft-RoCE module + TAP bridge (`setup_tap_soft_roce.sh`, `--udp-only` supported) |
 | NVIDIA Holoscan Custom Operator (`HmlReceiverOp`) | Verified | Dual transport, 3 memory tiers, DLPack Tensor conversion (`hml_receiver_op.hpp`) |
 | Holoscan & Python DLPack Pipeline | Verified | `test_6way_matrix` (6/6), `test_live_udp_pipeline` (live UDP -> C++ & Python DLPack), `hml_dlpack_receiver.py --selftest`, Colab T4 PyTorch 1D-CNN notebook |
-| Renode STM32F767ZI -> `tap0` -> Host DLPack E2E | Wired & Self-Checked | `run_renode_tap_live_e2e.sh`, `test_renode_tap_e2e_selfcheck`, `test_renode_holoscan_e2e.sh` (live TAP bridge skips with 77 when Renode/`liblwip.a`/`tap0` absent) |
+| Renode STM32F767ZI -> `tap0` -> Host DLPack E2E | Verified Live | `run_renode_tap_live_e2e.sh` (Renode 1.17.0 + lwIP 2.2.1 -> `tap0`: `4/4` C++ frames + `4/4` Py DLPack tensors), `test_renode_tap_e2e_selfcheck`, `test_renode_holoscan_e2e.sh` |
 | Memory Safety Sanitizers (ASan + UBSan) | Verified | GCC 15 AddressSanitizer & UBSan clean across 100% of test suite |
 | Multi-vendor Renode Consistency | Verified | 6/6 vendors pass selfcheck |
 | Capability Probing & Safe Fallback | Verified | Tier 2/3 probe fallback to CPU allocation without panics |

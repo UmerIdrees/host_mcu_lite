@@ -420,8 +420,9 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
   if (payload_len && !payload) return HML_ERR_ARG;
 
   hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
+  const bool resuming = (c->retry_sub_off > 0u || c->retry_data_done);
 
-  if (hdr->flags & HML_FLAG_START) {
+  if ((hdr->flags & HML_FLAG_START) && !resuming) {
     c->remote_cursor = 0;
     c->frame_bytes = 0;
     c->crc_state = HML_ROCE_CRC32_INIT;
@@ -429,15 +430,19 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
     c->end_seen = false;
     c->seq_in_frame = 0;
   }
-  c->seq_in_frame++;
+  if (!resuming) c->seq_in_frame++;
 
   const bool is_end = (hdr->flags & HML_FLAG_END) != 0u;
   const bool imm_on_data = is_end && !c->emit_meta && c->use_imm;
 
-  if (payload_len) {
+  if (payload_len && !c->retry_data_done) {
     const size_t ceiling = imm_on_data ? HML_ROCE_MAX_PAYLOAD_IMM : HML_ROCE_MAX_PAYLOAD;
     const size_t max_chunk = (c->pmtu > 0u && c->pmtu < ceiling) ? c->pmtu : ceiling;
-    size_t off = 0u;
+    size_t off = c->retry_sub_off;
+    if (off > payload_len) {
+      c->retry_sub_off = 0u;
+      off = 0u;
+    }
     while (off < payload_len) {
       size_t take = payload_len - off;
       if (take > max_chunk) take = max_chunk;
@@ -447,31 +452,38 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
 
       uint64_t va = c->dest.remote_addr + c->remote_cursor;
       hml_status st = roce_emit(c, va, c->dest.rkey, payload + off, take, with_imm, imm_val);
-      if (st != HML_OK) return st;
+      if (st != HML_OK) {
+        c->retry_sub_off = off;
+        return st;
+      }
 
       c->crc_state = hml_roce_crc32_update(c->crc_state, payload + off, take);
       c->remote_cursor += take;
       c->frame_bytes = c->remote_cursor;
       off += take;
+      c->retry_sub_off = off;
       if (with_imm) c->meta_sent = true;
     }
+    c->retry_data_done = true;
   }
 
   if (is_end) {
     c->end_seen = true;
     c->frame_seq = hdr->seq;
     c->frame_flags = hdr->flags;
-    if (c->emit_meta) {
-      return roce_emit_meta(c);
-    }
-    if (c->use_imm && !c->meta_sent) {
+    if (c->emit_meta && !c->meta_sent) {
+      hml_status st = roce_emit_meta(c);
+      if (st != HML_OK) return st;
+    } else if (!c->emit_meta && c->use_imm && !c->meta_sent) {
       /* Zero-payload EOF-only flush with Immediate notification (DMALen=0). */
       const uint32_t imm_val = c->imm_val ? c->imm_val : (uint32_t)c->frame_seq;
       hml_status st = roce_emit(c, c->dest.remote_addr, c->dest.rkey, NULL, 0u, true, imm_val);
-      if (st == HML_OK) c->meta_sent = true;
-      return st;
+      if (st != HML_OK) return st;
+      c->meta_sent = true;
     }
   }
+  c->retry_sub_off = 0u;
+  c->retry_data_done = false;
   return HML_OK;
 }
 
@@ -479,13 +491,17 @@ static hml_status roce_flush(hml_xport_t *x) {
   if (!x || !x->impl) return HML_ERR_ARG;
   hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
   if (c->end_seen && !c->meta_sent) {
-    if (c->emit_meta) return roce_emit_meta(c);
-    if (c->use_imm) {
+    hml_status st = HML_OK;
+    if (c->emit_meta) {
+      st = roce_emit_meta(c);
+    } else if (c->use_imm) {
       const uint32_t imm_val = c->imm_val ? c->imm_val : (uint32_t)c->frame_seq;
-      hml_status st = roce_emit(c, c->dest.remote_addr, c->dest.rkey, NULL, 0u, true, imm_val);
+      st = roce_emit(c, c->dest.remote_addr, c->dest.rkey, NULL, 0u, true, imm_val);
       if (st == HML_OK) c->meta_sent = true;
-      return st;
     }
+    if (st != HML_OK) return st;
+    c->retry_sub_off = 0u;
+    c->retry_data_done = false;
   }
   return HML_OK;
 }

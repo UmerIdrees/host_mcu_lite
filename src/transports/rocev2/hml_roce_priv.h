@@ -170,6 +170,8 @@ typedef struct hml_roce_ctx {
   unsigned dg_index;          /* datagrams emitted, for the fault hook */
   bool end_seen;              /* HML_FLAG_END observed on a data fragment */
   bool meta_sent;             /* EOF metadata / Imm already emitted for this frame */
+  size_t retry_sub_off;       /* bytes of current fragment already sent before HML_ERR_AGAIN */
+  bool retry_data_done;       /* current fragment's data sent; only EOF meta/Imm pending retry */
   uint8_t qp_type;            /* 0 = UC (default), 1 = RC */
   bool use_imm;               /* true = emit RDMA Write with Immediate on EOF */
   bool emit_meta;             /* true = write 20B EOF meta slot (T1a demux);

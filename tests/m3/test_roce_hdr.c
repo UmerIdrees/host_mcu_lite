@@ -513,12 +513,155 @@ static void test_rc_and_imm_datagrams(void) {
   }
 }
 
+/* Regression: HML_ERR_AGAIN mid-PMTU split and on trailing EOF meta write must
+ * resume cleanly without shifting remote_cursor, double-folding CRC, or
+ * overwriting the EOF meta slot. */
+typedef struct mock_retry_wire {
+  uint8_t win[4096];
+  uint8_t meta[HML_ROCE_META_LEN];
+  bool have_meta;
+  unsigned calls;
+  unsigned data_pkts;
+  unsigned meta_pkts;
+  unsigned fail_call_a;
+  unsigned fail_call_b;
+  uint64_t win_base;
+  uint32_t frame_size;
+} mock_retry_wire;
+
+static mock_retry_wire g_mock_retry;
+
+static hml_status mock_wire_open(hml_roce_wire_mode mode, uint32_t dst_ip, uint16_t dst_port,
+                                 uint32_t *src_ip_io, uint16_t *src_port_io, void **ctx_out) {
+  (void)mode;
+  (void)dst_ip;
+  (void)dst_port;
+  if (*src_ip_io == 0u) *src_ip_io = LOOPBACK;
+  if (*src_port_io == 0u) *src_port_io = PORT;
+  *ctx_out = &g_mock_retry;
+  return HML_OK;
+}
+
+static hml_status mock_wire_send(void *ctx, hml_roce_wire_mode mode, uint32_t dst_ip,
+                                 uint16_t dst_port, const uint8_t *dg, size_t len) {
+  (void)mode;
+  (void)dst_ip;
+  (void)dst_port;
+  mock_retry_wire *m = (mock_retry_wire *)ctx;
+  m->calls++;
+  if (m->calls == m->fail_call_a || m->calls == m->fail_call_b) {
+    return HML_ERR_AGAIN;
+  }
+  const uint64_t va = hml_get_be64(dg + HML_ROCE_OFF_RETH);
+  const uint32_t wlen = hml_get_be32(dg + HML_ROCE_OFF_RETH + 12);
+  const uint8_t *pay = dg + HML_ROCE_OFF_PAYLOAD;
+  if (va == m->win_base + m->frame_size) {
+    if (wlen == HML_ROCE_META_LEN && len >= HML_ROCE_OFF_PAYLOAD + wlen) {
+      memcpy(m->meta, pay, HML_ROCE_META_LEN);
+      m->have_meta = true;
+    }
+    m->meta_pkts++;
+  } else if (va >= m->win_base && (va - m->win_base) + wlen <= sizeof(m->win)) {
+    memcpy(m->win + (size_t)(va - m->win_base), pay, wlen);
+    m->data_pkts++;
+  }
+  return HML_OK;
+}
+
+static void mock_wire_close(void *ctx) { (void)ctx; }
+
+static const hml_roce_wire_ops g_mock_retry_ops = {
+    .open = mock_wire_open,
+    .send = mock_wire_send,
+    .close = mock_wire_close,
+};
+
+static void test_retry_idempotency(void) {
+  const uint32_t TOTAL = 2200u; /* frag0=1000B (2 PMTU pkts), frag1=1200B (3 PMTU pkts) + 1 meta */
+  uint8_t frame[2200];
+  for (uint32_t i = 0; i < TOTAL; i++) frame[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
+
+  memset(&g_mock_retry, 0, sizeof(g_mock_retry));
+  g_mock_retry.win_base = WIN_BASE;
+  g_mock_retry.frame_size = TOTAL;
+  /* Call 1,2 = frag0 (512 + 488); Call 3 = frag1 sub0 (512); Call 4 = FAIL sub1 (512);
+   * Call 5 = retry sub1 (512); Call 6 = sub2 (176); Call 7 = FAIL meta; Call 8 = retry meta. */
+  g_mock_retry.fail_call_a = 4u;
+  g_mock_retry.fail_call_b = 7u;
+
+  hml_roce_set_wire_ops(&g_mock_retry_ops);
+
+  hml_dest_cfg dest;
+  memset(&dest, 0, sizeof(dest));
+  dest.kind = HML_XPORT_ROCEV2;
+  dest.ipv4 = LOOPBACK;
+  dest.udp_port = PORT;
+  dest.qp = DEST_QP;
+  dest.psn = 0x100u;
+  dest.rkey = RKEY;
+  dest.remote_addr = WIN_BASE;
+  dest.frame_size = TOTAL;
+  dest.window_len = 16u;
+  dest.hop_limit = 64u;
+
+  const hml_xport_ops *ops = hml_rocev2_ops();
+  hml_xport_t x = {ops, NULL};
+  T_CHECK(ops->open(&x, &dest, 1u) == HML_OK, "retry test open");
+  T_CHECK(hml_roce_set_pmtu(&x, 512u) == HML_OK, "retry test set_pmtu");
+  T_CHECK(hml_roce_set_wire_mode(&x, HML_ROCE_WIRE_UDP_PAYLOAD, LOOPBACK, PORT) == HML_OK,
+          "retry test wire mode");
+
+  hml_frame_hdr h0;
+  memset(&h0, 0, sizeof(h0));
+  h0.stream_id = 1u;
+  h0.seq = 10u;
+  h0.frag_idx = 0u;
+  h0.frag_cnt = 2u;
+  h0.flags = HML_FLAG_START;
+  h0.payload_len = 1000u;
+  T_CHECK(ops->send_frag(&x, &h0, frame, 1000u) == HML_OK, "frag0 send");
+
+  hml_frame_hdr h1;
+  memset(&h1, 0, sizeof(h1));
+  h1.stream_id = 1u;
+  h1.seq = 11u;
+  h1.frag_idx = 1u;
+  h1.frag_cnt = 2u;
+  h1.flags = HML_FLAG_END;
+  h1.payload_len = 1200u;
+
+  /* First call fails mid-PMTU on sub-chunk 1 (call 4). */
+  T_CHECK(ops->send_frag(&x, &h1, frame + 1000u, 1200u) == HML_ERR_AGAIN,
+          "frag1 mid-PMTU returns AGAIN");
+  /* Second call finishes sub-chunks 1 & 2, then fails on EOF meta (call 7). */
+  T_CHECK(ops->send_frag(&x, &h1, frame + 1000u, 1200u) == HML_ERR_AGAIN,
+          "frag1 EOF meta returns AGAIN");
+  /* Third call retries ONLY the EOF meta without re-writing data! */
+  T_CHECK(ops->send_frag(&x, &h1, frame + 1000u, 1200u) == HML_OK,
+          "frag1 EOF meta retry succeeds");
+
+  T_CHECK(g_mock_retry.data_pkts == 5u, "exact 5 data pkts (no duplicate sub-chunks), got %u",
+          g_mock_retry.data_pkts);
+  T_CHECK(g_mock_retry.meta_pkts == 1u && g_mock_retry.have_meta, "exact 1 meta pkt");
+  T_CHECK(memcmp(g_mock_retry.win, frame, TOTAL) == 0,
+          "RDMA window payload corrupted after HML_ERR_AGAIN retries");
+  T_CHECK(read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_BYTES) == TOTAL,
+          "meta frame_bytes = %u, want %u",
+          read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_BYTES), TOTAL);
+  T_CHECK(read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_CRC) == hml_crc32_ieee(frame, TOTAL),
+          "meta CRC-32 mismatch after HML_ERR_AGAIN retries");
+
+  ops->close(&x);
+  hml_roce_set_wire_ops(NULL);
+}
+
 int main(void) {
   test_crc_anchor();
   test_golden_datagram();
   test_padding_alignment();
   test_psn_progression();
   test_rc_and_imm_datagrams();
+  test_retry_idempotency();
   test_register();
   T_DONE("test_roce_hdr");
 }

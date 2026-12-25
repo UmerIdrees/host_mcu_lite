@@ -37,6 +37,9 @@ EOF
 cat > "${TMP_DIR}/mock/sys/select.h" <<'EOF'
 #ifndef MOCK_SYS_SELECT_H
 #define MOCK_SYS_SELECT_H
+#ifndef FD_SETSIZE
+#define FD_SETSIZE 64
+#endif
 typedef struct { unsigned long bits[4]; } fd_set;
 struct timeval { long tv_sec; long tv_usec; };
 #define FD_ZERO(p) ((void)sizeof(*(p)))
@@ -127,6 +130,8 @@ cat > "${TMP_DIR}/mock/lwip/err.h" <<'EOF'
 typedef int8_t err_t;
 typedef uint16_t u16_t;
 #define ERR_OK 0
+#define ERR_MEM (-1)
+#define ERR_RTE (-4)
 #endif
 EOF
 

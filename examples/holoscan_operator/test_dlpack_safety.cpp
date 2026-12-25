@@ -175,6 +175,52 @@ int main() {
     CHECK(reused >= 90, "pool recycled buffer blocks in steady state");
   }
 
+  /* ---- Test 4: Verbs QP connect (INIT -> RTS) & partial-init cleanup ---- */
+  {
+    ReceiverConfig cfg;
+    cfg.transport = TransportKind::kVerbs;
+    cfg.tier = MemoryTier::kCpu;
+    cfg.force_emulation = true;
+    cfg.max_frame_bytes = 4096;
+
+    HmlReceiverEngine engine(cfg);
+    CHECK(engine.initialize(), "verbs engine initialize");
+
+    hml_verbs_info info;
+    CHECK(engine.get_verbs_info(&info), "get_verbs_info before connect");
+    CHECK(info.qp_state == HML_VERBS_QPS_INIT, "verbs QP starts in INIT");
+
+    uint8_t peer_gid[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, 1};
+    CHECK(engine.connect_verbs_qp(0x20002u, peer_gid, 0x1000u), "connect_verbs_qp succeeds");
+    CHECK(engine.get_verbs_info(&info), "get_verbs_info after connect");
+    CHECK(info.qp_state == HML_VERBS_QPS_RTS, "verbs QP transitions to RTS");
+
+    std::vector<uint8_t> v1(256, 0x5Au), v2(256, 0xA5u);
+    DLManagedTensor *vt1 = engine.inject_test_frame(v1.data(), v1.size());
+    DLManagedTensor *vt2 = engine.inject_test_frame(v2.data(), v2.size());
+    CHECK(vt1 && vt2 && vt1->dl_tensor.data != vt2->dl_tensor.data,
+          "verbs tensors do not alias");
+    CHECK(all_bytes_equal(vt1, v1.size(), 0x5Au), "vt1 intact after vt2");
+    CHECK(all_bytes_equal(vt2, v2.size(), 0xA5u), "vt2 intact");
+    vt1->deleter(vt1);
+    vt2->deleter(vt2);
+  }
+
+  {
+    /* Verify failed initialize() cleans up partially allocated host_buffer_ (LSan check). */
+    ReceiverConfig cfg;
+    cfg.transport = TransportKind::kVerbs;
+    cfg.tier = MemoryTier::kCpu;
+    cfg.allow_emulation = false;
+    cfg.force_emulation = false;
+    cfg.dev_name = "nonexistent_hca_999";
+    cfg.max_frame_bytes = 4096;
+
+    HmlReceiverEngine bad_engine(cfg);
+    CHECK(!bad_engine.initialize(), "nonexistent verbs HCA without emulation must fail");
+    /* Destructor calls shutdown() which must free host_buffer_ with zero leak. */
+  }
+
   if (g_fails != 0) {
     std::fprintf(stderr, "test_dlpack_safety: %d failure(s)\n", g_fails);
     return 1;

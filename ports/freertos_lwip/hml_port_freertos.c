@@ -192,7 +192,9 @@ static hml_status frt_send(hml_sock_t *s, const void *buf, size_t n) {
   err_t e = udp_sendto(s->pcb, p, &dip, s->dest_port);
   FRT_LWIP_UNLOCK();
   pbuf_free(p);
-  return (e == ERR_OK) ? HML_OK : HML_ERR_IO;
+  if (e == ERR_OK) return HML_OK;
+  if (e == ERR_MEM || e == ERR_RTE) return HML_ERR_AGAIN;
+  return HML_ERR_IO;
 }
 
 static hml_status frt_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int timeout_ms) {

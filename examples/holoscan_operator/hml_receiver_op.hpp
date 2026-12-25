@@ -75,6 +75,9 @@ struct ReceiverConfig {
   std::string dev_name = "";
   size_t max_frame_bytes = 65536;
   int cuda_device_id = 0;
+  uint32_t remote_qp = 0;
+  uint32_t remote_psn = 0x1000;
+  uint8_t remote_gid[16] = {};
   bool allow_emulation = true;
   bool force_emulation = false;
 };
@@ -247,6 +250,9 @@ class HmlReceiverEngine {
           vcfg.dev_name = cfg_.dev_name.empty() ? nullptr : cfg_.dev_name.c_str();
           vcfg.buffer_size = cfg_.max_frame_bytes;
           vcfg.qp_type = cfg_.qp_type;
+          vcfg.remote_qp = cfg_.remote_qp;
+          vcfg.remote_psn = cfg_.remote_psn;
+          std::memcpy(vcfg.remote_gid, cfg_.remote_gid, sizeof(vcfg.remote_gid));
           vcfg.allow_emulation = cfg_.allow_emulation;
           vcfg.force_emulation = cfg_.force_emulation;
           vcfg.user_buffer = d_gpu_buffer_;
@@ -345,8 +351,6 @@ class HmlReceiverEngine {
   }
 
   void shutdown() {
-    if (!is_initialized_) return;
-
     if (pending_cpu_block_) {
       TensorBufferPool::release_block(pending_cpu_block_);
       pending_cpu_block_ = nullptr;
@@ -511,6 +515,16 @@ class HmlReceiverEngine {
   const ReceiverConfig &config() const { return cfg_; }
   bool is_cuda_active() const { return cuda_available_ && (cfg_.tier != MemoryTier::kCpu); }
 
+  bool connect_verbs_qp(uint32_t remote_qp, const uint8_t *remote_gid, uint32_t remote_psn) {
+    if (!is_initialized_ || !verbs_rx_) return false;
+    return hml_verbs_rx_connect(verbs_rx_, remote_qp, remote_gid, remote_psn) == HML_OK;
+  }
+
+  bool get_verbs_info(hml_verbs_info *info) const {
+    if (!is_initialized_ || !verbs_rx_ || !info) return false;
+    return hml_verbs_rx_get_info(verbs_rx_, info) == HML_OK;
+  }
+
  private:
   bool init_verbs_transport(void *user_buffer) {
     hml_verbs_cfg vcfg;
@@ -518,6 +532,9 @@ class HmlReceiverEngine {
     vcfg.dev_name = cfg_.dev_name.empty() ? nullptr : cfg_.dev_name.c_str();
     vcfg.buffer_size = cfg_.max_frame_bytes;
     vcfg.qp_type = cfg_.qp_type;
+    vcfg.remote_qp = cfg_.remote_qp;
+    vcfg.remote_psn = cfg_.remote_psn;
+    std::memcpy(vcfg.remote_gid, cfg_.remote_gid, sizeof(vcfg.remote_gid));
     vcfg.allow_emulation = cfg_.allow_emulation;
     vcfg.force_emulation = cfg_.force_emulation;
     vcfg.user_buffer = user_buffer;
@@ -540,6 +557,8 @@ class HmlReceiverEngine {
     st = hml_reasm_open(&reasm_, cfg_.max_frame_bytes);
     if (st != HML_OK) {
       std::cerr << "[HmlReceiver] Failed to open reassembler\n";
+      hml_sock_close(udp_sock_);
+      udp_sock_ = nullptr;
       return false;
     }
 

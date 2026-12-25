@@ -110,6 +110,10 @@ void app_main(void) {
   memset(&dest, 0, sizeof(dest));
   dest.kind = HML_XPORT_UDP;
   dest.ipv4 = parse_ipv4_be(CONFIG_HML_DEST_IP);
+  if (dest.ipv4 == 0u) {
+    ESP_LOGE(TAG, "Invalid CONFIG_HML_DEST_IP '%s' (expected dotted IPv4)", CONFIG_HML_DEST_IP);
+    return;
+  }
   dest.udp_port = (uint16_t)CONFIG_HML_DEST_PORT;
   dest.frame_size = (uint32_t)frame_bytes;
   dest.hop_limit = 64u;
@@ -167,7 +171,11 @@ void app_main(void) {
       if (chunk > HML_MAX_FRAG_PAYLOAD) chunk = HML_MAX_FRAG_PAYLOAD;
       bool first = (off == 0u);
       bool last = (off + chunk == frame_bytes);
-      st = hml_stream_send_frag(stream, raw + off, chunk, first, last, ts);
+      for (int attempt = 0; attempt < 4; attempt++) {
+        st = hml_stream_send_frag(stream, raw + off, chunk, first, last, ts);
+        if (st != HML_ERR_AGAIN) break;
+        vTaskDelay(1);
+      }
       if (st != HML_OK) {
         ESP_LOGW(TAG, "frame %lu frag off=%zu send error=%d", (unsigned long)frame_no, off, (int)st);
         ok = false;

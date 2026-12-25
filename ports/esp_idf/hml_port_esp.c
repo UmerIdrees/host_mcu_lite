@@ -144,6 +144,7 @@ static hml_status esp_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int 
   if (s->fd < 0) return HML_ERR_STATE;
 
   if (timeout_ms != 0) {
+    if (s->fd >= FD_SETSIZE) return HML_ERR_IO;
     fd_set rfds;
     FD_ZERO(&rfds);
     FD_SET(s->fd, &rfds);

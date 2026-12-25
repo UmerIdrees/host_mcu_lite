@@ -26,7 +26,7 @@ flowchart LR
 | Metric | Verified Value | How to Reproduce |
 | :--- | :--- | :--- |
 | **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,780 B Flash** / **32 B `.bss`** (HML sender core only; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Full Embedded Library + Ports (`-Os`)** | **11,744 B core+RoCEv2** (3,635 B RoCEv2) + **628 B ESP-IDF** / **648 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Full Embedded Library + Ports (`-Os`)** | **12,060 B core+RoCEv2** (3,635 B RoCEv2) + **628 B ESP-IDF** / **708 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
 | **Live Renode MCU -> `tap0` -> DLPack E2E** | **VERIFIED LIVE** (STM32F767ZI + lwIP -> `tap0` -> `4/4` C++ & `4/4` Py DLPack) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
@@ -233,9 +233,9 @@ bash tests/m5_ports/check_mcu_ports_compile.sh
 Measured ARM Cortex-M4 (`-Os`, `-Werror`) footprints:
 - **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,780 B Flash**, **32 B `.bss`** (0 B `.data`)
 - **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,635 B Flash**, **12 B `.bss`** (0 B `.data`)
-- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **11,744 B Flash**, **44 B `.bss`** (0 B `.data`)
+- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **12,060 B Flash**, **44 B `.bss`** (0 B `.data`)
 - **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **628 B Flash**, **0 B RAM**
-- **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue): **648 B Flash**, **0 B RAM**
+- **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + queue + drop counters): **708 B Flash**, **4 B `.bss`**
 
 For an ESP-IDF v5 + Wokwi Wi-Fi UDP sensor sender project ready to configure and flash on ESP32 / ESP32-S3 / ESP32-C3, see [`examples/esp32_sender/`](examples/esp32_sender/README.md).
 

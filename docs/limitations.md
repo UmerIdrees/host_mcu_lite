@@ -98,9 +98,10 @@ host-buildable stub:
 * **No measured task stack depths, hardware throughput, latency, or power figures
   exist for any MCU port.**
 
-Also: the FreeRTOS raw-PCB RX queue is a **hardcoded 8 datagrams** (~11 KiB),
-and its overflow has **no counter** — a dropped datagram surfaces only later as
-reassembly `gaps`, indistinguishable from wire loss.
+Also: the FreeRTOS raw-PCB RX queue defaults to **8 datagrams** (~11 KiB,
+configurable at compile time via `HML_PORT_FREERTOS_RXQ_LEN`), and overflows
+are now explicitly counted via `hml_port_freertos_sock_rx_drops()` and
+`hml_port_freertos_total_rx_drops()`.
 
 See [porting.md](porting.md) §7 and [backpressure.md](backpressure.md) §2.4.
 

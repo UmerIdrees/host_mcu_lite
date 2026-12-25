@@ -215,12 +215,15 @@ Implemented in `src/core/hml_reasm.c` and pinned by
   reassembles. The loss is confirmed — `gaps++` and `frames_dropped++` — as
   soon as a datagram proves the stragglers will not arrive, i.e. a fragment of
   the next frame.
-* **Duplicates and late stragglers are idempotent.** A repeated `frag_idx` is
+* **Duplicates, late stragglers, and sender reboots.** A repeated `frag_idx` is
   ignored; per-stream `last_done_base` / `last_done_end_seq` tracking ensures
   completed frames (including single-fragment frames and trailing EOF flushes)
   are never delivered twice; and a signed 32-bit modular stale-fragment check
-  ignores late packets from already-completed frames so they never evict or
-  corrupt an in-flight frame.
+  ignores late packets within the reorder window (`4096` sequences) so they
+  never evict an in-flight frame. When a sender reboots and restarts at
+  `seq == 0`, the reassembler automatically detects the new epoch (via >4096
+  backward jump, a distinct frame-0 `ts_us`, or a confirmed advancing sequence
+  starting at 0) and resyncs instead of dropping post-reboot frames.
 * **Concurrency.** Configurable stream windows (default `8`, up to `64` via
   `hml_reasm_open_ex()`, or `1` inline slot for zero-heap
   `hml_reasm_open_buffers()`), each with its own private staging buffer so

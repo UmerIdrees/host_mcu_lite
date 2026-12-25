@@ -19,7 +19,7 @@ Version: `0.2.0` (from `include/hml/hml_types.h`). Protocol version: `1`
 | **Holoscan AI** | Multi-tier receiver (`HmlReceiverEngine` / `HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` [5 in-process + 1 loopback control], `test_live_udp_pipeline` [live UDP -> C++ & Python DLPack], `hml_dlpack_receiver.py --selftest`) |
 | **Renode E2E** | Live STM32F767ZI -> `tap0` -> Host DLPack bridge + 4-stage E2E harness | **DONE & VERIFIED LIVE** (Renode 1.17.0 + lwIP 2.2.1 over `tap0`: `4/4` C++ frames `0xa3a2a1a0` + `4/4` Python DLPack tensors `a0a1a2a3`; `test_renode_tap_e2e_selfcheck` passes in CI; `test_renode_tap_live_e2e` & `test_renode_holoscan_e2e` skip with 77 when Renode/`liblwip.a`/`tap0` absent) |
 | **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) + LeakSanitizer | **DONE & VERIFIED** (51 non-Renode CTest entries; ASan/UBSan/LSan zero defects) |
-| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 11,744 B full [3,635 B RoCEv2] / 1,780 B sender-only Flash [excludes RTOS/lwIP]; 628 B ESP-IDF / 648 B FreeRTOS; not yet run on physical silicon) |
+| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 12,060 B full [3,635 B RoCEv2] / 1,780 B sender-only Flash [excludes RTOS/lwIP]; 628 B ESP-IDF / 708 B FreeRTOS; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |
 | **M6b** | hololink / Emulator control interop (BOOTP + ECB + DataChannel) | **NOT IMPLEMENTED** — out of scope by user decision |
 
@@ -222,7 +222,7 @@ diverge sharply, and it is a real blocker, not a caveat.
 
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
-| 8.1 | FreeRTOS/lwIP real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (648 B Flash, 0 B RAM, run in CI); not yet run on physical silicon |
+| 8.1 | FreeRTOS/lwIP real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (708 B Flash, 4 B `.bss`, run in CI); not yet run on physical silicon |
 | 8.2 | ESP-IDF real port path cross-compiles cleanly | **VERIFIED (`arm-none-eabi-gcc -Os -Werror`)** | `tests/m5_ports/check_mcu_ports_compile.sh` (628 B Flash, 0 B RAM, run in CI) + `examples/esp32_sender/`; not yet run on physical silicon |
 | 8.3 | Reassembly memory footprint fits a small MCU | **DONE (static API)** | `hml_reasm_open_buffers()` + `hml_reasm_ctx_size()` (`examples/hello/hello_hml.c`) and 1,780 B Flash sender-only profile; note `hml_reasm_open(r, 0)` still defaults to 2 MiB initial heap (+ lazy per-stream slots) |
 | 8.4 | Stack depth / task sizing documented | **PARTIAL** | ports & `examples/esp32_sender/sdkconfig.defaults` document FreeRTOS/lwIP knobs; no measured physical silicon stack figures yet |

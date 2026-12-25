@@ -131,9 +131,11 @@ fi
 if ! ip link show "${HML_TAP_DEV}" >/dev/null 2>&1; then
   skip "TAP interface '${HML_TAP_DEV}' does not exist; create it with: sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only"
 fi
-if ! ip -4 addr show dev "${HML_TAP_DEV}" 2>/dev/null | grep -q "inet ${HML_TAP_HOST_IP}/"; then
-  skip "TAP interface '${HML_TAP_DEV}' does not have ${HML_TAP_HOST_IP}/24 configured; run: sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only"
-fi
+tap_addrs="$(ip -4 addr show dev "${HML_TAP_DEV}" 2>/dev/null || true)"
+case "${tap_addrs}" in
+  *"inet ${HML_TAP_HOST_IP}/"*) ;;
+  *) skip "TAP interface '${HML_TAP_DEV}' does not have ${HML_TAP_HOST_IP}/24 configured; run: sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only" ;;
+esac
 
 PIPELINE_BIN="${HML_BUILD_DIR}/examples/holoscan_ai_pipeline/holoscan_ai_pipeline"
 PY_BRIDGE_LIB="${HML_BUILD_DIR}/examples/holoscan_operator/libhml_py_bridge.so"

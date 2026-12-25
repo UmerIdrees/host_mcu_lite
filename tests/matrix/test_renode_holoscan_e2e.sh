@@ -112,18 +112,24 @@ run_step 2 "Renode Emulation: Synopsys MAC DMA -> lwIP ARP -> Emulated PHY Wire"
   "${ROOT_DIR}/renode/scripts/run_vendor_net_smoke.sh" stm32f767zi
 
 # Stage 3: Live Wire -> Holoscan Application Graph (+ Python DLPack when TAP is present)
-if command -v ip >/dev/null 2>&1 && \
-   ip -4 addr show dev "${TAP_DEV}" 2>/dev/null | grep -q "inet ${TAP_HOST_IP}/"; then
-  STAGE3_MODE="live-renode-tap (${TAP_DEV})"
-  run_step 3 "Live Renode (${TAP_DEV}) -> holoscan_ai_pipeline --live + Python HmlDLPackReceiver" \
-    "${ROOT_DIR}/renode/scripts/run_renode_tap_live_e2e.sh" --build-dir "${BUILD_DIR}" --tap "${TAP_DEV}"
-else
-  echo "[NOTE] ${TAP_DEV} (${TAP_HOST_IP}/24) is not configured; live Renode->TAP wire stage not run."
-  echo "       Enable it with: sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only"
-  STAGE3_MODE="live-udp-loopback (${TAP_DEV} absent)"
-  run_step 3 "Live UDP Loopback (hml_gen -> holoscan_ai_pipeline --live -> MockInferenceOp)" \
-    run_live_loopback_stage
+tap_addrs=""
+if command -v ip >/dev/null 2>&1; then
+  tap_addrs="$(ip -4 addr show dev "${TAP_DEV}" 2>/dev/null || true)"
 fi
+case "${tap_addrs}" in
+  *"inet ${TAP_HOST_IP}/"*)
+    STAGE3_MODE="live-renode-tap (${TAP_DEV})"
+    run_step 3 "Live Renode (${TAP_DEV}) -> holoscan_ai_pipeline --live + Python HmlDLPackReceiver" \
+      "${ROOT_DIR}/renode/scripts/run_renode_tap_live_e2e.sh" --build-dir "${BUILD_DIR}" --tap "${TAP_DEV}"
+    ;;
+  *)
+    echo "[NOTE] ${TAP_DEV} (${TAP_HOST_IP}/24) is not configured; live Renode->TAP wire stage not run."
+    echo "       Enable it with: sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only"
+    STAGE3_MODE="live-udp-loopback (${TAP_DEV} absent)"
+    run_step 3 "Live UDP Loopback (hml_gen -> holoscan_ai_pipeline --live -> MockInferenceOp)" \
+      run_live_loopback_stage
+    ;;
+esac
 
 # Stage 4: Holoscan Application Graph (Verbs RoCEv2 -> DLPack Tensor -> AI Operator)
 run_step 4 "Holoscan Application Graph: Verbs RoCEv2 (RC) -> DLPack Tensor -> MockInferenceOp" \

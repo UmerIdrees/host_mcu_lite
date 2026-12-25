@@ -121,12 +121,32 @@ else
 fi
 
 # --- Subtest 3: Python HmlDLPackReceiver --live via libhml_py_bridge.so ---
+# Avoid `cmd | grep -q` under `set -o pipefail`: grep -q closes stdin on first
+# match, sending SIGPIPE (141) to nm/ldd and causing the pipeline to return false.
+is_asan_instrumented() {
+  local lib="$1"
+  local info=""
+  if command -v readelf >/dev/null 2>&1; then
+    info="$(readelf -d "${lib}" 2>/dev/null || true)"
+    case "${info}" in *libasan*) return 0 ;; esac
+  fi
+  if command -v ldd >/dev/null 2>&1; then
+    info="$(ldd "${lib}" 2>/dev/null || true)"
+    case "${info}" in *libasan*) return 0 ;; esac
+  fi
+  if command -v nm >/dev/null 2>&1; then
+    info="$(nm -D "${lib}" 2>/dev/null || true)"
+    case "${info}" in *__asan_*) return 0 ;; esac
+  fi
+  return 1
+}
+
 PORT3=55233
 if [ ! -f "${PY_BRIDGE_LIB}" ]; then
   echo "[Test 3/4] SKIPPED (libhml_py_bridge.so not built at ${PY_BRIDGE_LIB})"
-elif command -v nm >/dev/null 2>&1 && nm -D "${PY_BRIDGE_LIB}" 2>/dev/null | grep -q "__asan_" && \
+elif is_asan_instrumented "${PY_BRIDGE_LIB}" && \
      case "${LD_PRELOAD:-}" in *asan*) false ;; *) true ;; esac; then
-  echo "[Test 3/4] SKIPPED (ASan-instrumented libhml_py_bridge.so cannot dlopen in non-ASan python3)"
+  echo "[Test 3/4] SKIPPED (ASan-instrumented libhml_py_bridge.so cannot dlopen in non-ASan python3 without LD_PRELOAD)"
 else
   echo -n "[Test 3/4] Live UDP (4096 B x 5) -> Python HmlDLPackReceiver --live ... "
   PYTHONPATH="${ROOT_DIR}/python" HML_PY_BRIDGE_LIB="${PY_BRIDGE_LIB}" \

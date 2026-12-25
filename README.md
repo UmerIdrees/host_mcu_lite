@@ -25,7 +25,7 @@ flowchart LR
 | **Full Embedded Library + Ports (`-Os`)** | **10,418 B core+RoCEv2** (3,291 B RoCEv2) + **640 B ESP-IDF** / **616 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
-| **Test & Memory Safety Suite** | **67 CTest** (`60 pass, 7 Renode skip`) · **ASan+UBSan 100% pass** | `ctest --test-dir build --output-on-failure` |
+| **Test & Memory Safety Suite** | **70 CTest** (`62 pass, 8 Renode skip`) · **ASan+UBSan 100% pass** | `ctest --test-dir build --output-on-failure` |
 | **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
 
 > **Scope & Transparency (v0.2.0, pre-1.0 ABI):** `hml` provides sensor-agnostic
@@ -59,7 +59,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Expect `100% tests passed, 0 tests failed out of 67` (60 passed, 7 Renode smoke/E2E tests skipped with code 77 when Renode is not installed). The suite is timing
+Expect `100% tests passed, 0 tests failed out of 70` (62 passed, 8 Renode smoke/E2E tests skipped with code 77 when Renode is not installed). The suite is timing
 sensitive on a loaded machine; see [Test flakiness](#test-flakiness) before you
 conclude the build is broken from one red run.
 
@@ -141,11 +141,14 @@ See [docs/soft_roce_lab.md](docs/soft_roce_lab.md) and [What this is not](#what-
 
 ### 6. Run the Multi-Tier Receiver & Mock AI Pipeline
 
-Run the C++ multi-tier receiver pipeline example (supporting `--transport udp|verbs`, `--qp-type rc|uc` [default: `rc`], and `--tier auto|gpu_direct|gpu_indirect|cpu` [default: `auto` with priority `gpu_direct` -> `gpu_indirect` -> `cpu`]; `--test` injects synthetic frames in-process into `MockInferenceOp`, while `--live` listens on UDP/Verbs):
+Run the C++ multi-tier receiver pipeline example (supporting `--transport udp|verbs`, `--qp-type rc|uc` [default: `rc`], and `--tier auto|gpu_direct|gpu_indirect|cpu` [default: `auto` with priority `gpu_direct` -> `gpu_indirect` -> `cpu`]; `--test` injects synthetic frames in-process into `MockInferenceOp`, while `--live` listens on UDP/Verbs and supports bounded `--frames N`, `--timeout-ms MS`, `--expected-bytes B`, and `--expect-sample HEX`):
 
 ```sh
 # Run self-contained in-process pipeline test (falls back to CPU when CUDA/peermem are absent):
 ./build/examples/holoscan_ai_pipeline/holoscan_ai_pipeline --transport verbs --qp-type rc --tier gpu_indirect --frames 10 --test
+
+# Run live UDP socket -> hml_reasm -> C++ & Python DLPack verification (loopback):
+ctest --test-dir build --output-on-failure -R test_live_udp_pipeline
 
 # Or run the complete server verbs receiver validation engine (97 checks):
 ./build/host/verbs_rx/hml_verbs_rx_demo
@@ -157,12 +160,22 @@ Or execute the automated 6-Way Matrix test script (5 in-process pipeline modes w
 ./tests/matrix/test_6way_matrix.sh
 ```
 
-### 7. Renode Cortex-M7 Wire Test + Pipeline Self-Test Harness
+### 7. Live Renode Cortex-M7 -> Linux TAP (`tap0`) -> Host DLPack E2E
 
-Run the 4-stage harness that builds STM32F767ZI lwIP/MAC firmware, verifies an emulated Renode Ethernet/IP/UDP `HML1` datagram on the wire, and then runs the UDP and Verbs RC `holoscan_ai_pipeline --test` self-tests (stages are sequential; Renode packets do not feed directly into `holoscan_ai_pipeline` in this test, and it skips with code 77 when Renode or `arm-none-eabi-gcc` is absent):
+Bridge Renode's emulated STM32F767ZI (Cortex-M7 + Synopsys Ethernet MAC + lwIP 2.2.1 + `hml_udp` at `10.0.0.1/24`) over a real Linux TAP interface (`tap0`, `10.0.0.2/24`) directly into both `holoscan_ai_pipeline --live` and Python `HmlDLPackReceiver --live` (real kernel ARP + real CRC-verified UDP frames into DLPack tensors, zero synthetic ARP injection):
 
 ```sh
-ctest --test-dir build --output-on-failure -R test_renode_holoscan_e2e
+# 1. Provision tap0 (10.0.0.2/24) once as root (no rdma_rxe required for T0 UDP):
+sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only
+
+# 2. Run true live Renode -> tap0 -> C++ Holoscan & Python DLPack E2E
+#    (requires arm-none-eabi-gcc, renode, and prebuilt hard-float liblwip.a;
+#     exits 77 skipped if any prerequisite is absent):
+./renode/scripts/run_renode_tap_live_e2e.sh
+
+# 3. Or run via CTest (auto-runs live TAP stage when tap0 is up; cleanly skips
+#    with code 77 when Renode/liblwip.a are absent):
+ctest --test-dir build --output-on-failure -R "test_renode_tap_e2e_selfcheck|test_renode_tap_live_e2e|test_renode_holoscan_e2e"
 ```
 
 ### 8. Memory Safety & Sanitizer Verification (ASan + UBSan)
@@ -177,7 +190,7 @@ cmake --build build_asan -j$(nproc)
 ctest --test-dir build_asan --output-on-failure -E "renode"
 ```
 
-Expect 100% pass across all 48 non-Renode unit, example, fuzz, soak, and matrix tests (`-E "renode"` excludes all 19 Renode-named tests: the 7 skipped smoke/E2E tests plus 12 `selfcheck`/`native_selftest` tests) with zero leaks, zero buffer overruns, and zero undefined behavior.
+Expect 100% pass across all 49 non-Renode unit, example, fuzz, soak, live-UDP, and matrix tests (`-E "renode"` excludes all 21 Renode-named tests: the 8 skipped smoke/E2E tests plus 13 `selfcheck`/`native_selftest` tests) with zero leaks, zero buffer overruns, and zero undefined behavior.
 
 ### 9. Python DLPack Bridge (`pip install` / `PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
 
@@ -188,8 +201,9 @@ Expect 100% pass across all 48 non-Renode unit, example, fuzz, soak, and matrix 
 pip install .
 hml-dlpack-selftest
 
-# Or run directly from a CMake build tree:
+# Or run directly from a CMake build tree (self-test or bounded live UDP receiver):
 python3 examples/holoscan_operator/hml_dlpack_receiver.py --selftest
+PYTHONPATH=python python3 -m host_mcu_lite --live --port 55101 --frames 10 --timeout-ms 10000
 ```
 
 ```python
@@ -254,7 +268,8 @@ The most useful thing a repo can tell you is where it stops.
 | T2 capability probe, which honestly reports "no NIC, no GPU" | `test_accel_probe` |
 | RoCEv2 IBTA Annex A17 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`) & live Linux 6.18 `rdma_rxe` kernel wire interop | `test_roce_hdr`, `test_icrc`, `test_verbs_rx`, `host/soft_roce/hml_rxe_interop` (`--wire udp` & `--wire raw`: 3x2501 B, `IBV_WC_RECV_RDMA_WITH_IMM`, 0 byte errors) |
 | Multi-Tier Receiver Engine (`HmlReceiverEngine` / `HmlReceiverOp`) & Mock Pipeline | `examples/holoscan_operator`, `examples/holoscan_ai_pipeline` |
-| 6-Way Matrix Test (in-process transport/tier fallback + loopback control handshake) | `test_6way_matrix`, `tests/matrix/test_6way_matrix.sh` |
+| 6-Way Matrix & Live UDP-to-DLPack Tests (`hml_gen` -> real UDP -> C++ & Python DLPack) | `test_6way_matrix`, `test_live_udp_pipeline`, `tests/matrix/test_live_udp_pipeline.sh` |
+| Live Renode STM32F767ZI -> Linux TAP (`tap0`) -> Host DLPack bridge (self-checked in CI; skips with 77 when Renode/`liblwip.a`/`tap0` absent) | `test_renode_tap_e2e_selfcheck`, `test_renode_tap_live_e2e`, `renode/scripts/run_renode_tap_live_e2e.sh` |
 | Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers`) | `examples/hello/hello_hml.c`, `example_hello_hml` |
 | Python DLPack zero-copy bridge (`PyTorch` / `NumPy`) & Colab GPU notebook | `libhml_py_bridge.so`, `examples/holoscan_operator/hml_dlpack_receiver.py --selftest`, `notebooks/hml_colab_gpu_demo.ipynb` |
 | ARM Cortex-M4 cross-compile of core + real ESP-IDF & FreeRTOS+lwIP ports | `tests/m5_ports/check_mcu_ports_compile.sh`, 5 Cortex-M Renode vendor ELFs, `.github/workflows/ci.yml` |

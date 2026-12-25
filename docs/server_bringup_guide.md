@@ -149,25 +149,33 @@ Status : PASS (100% Zero-Drop)
   ```
 * **Terminal 3 (Monitor):** Run `nvidia-smi` to observe the pipeline active under GPU processes.
 
-### 3. Renode Cortex-M7 Wire Test + Pipeline Self-Test Harness
-Sequentially builds STM32F767ZI lwIP/MAC firmware, runs the standalone Renode Synopsys MAC/ARP wire packet check, and runs the in-process UDP and Verbs RC `holoscan_ai_pipeline --test` self-tests:
+### 3. Live Renode Cortex-M7 -> TAP (`tap0`) -> Host DLPack E2E
+Bridges Renode's emulated STM32F767ZI (Cortex-M7 + Synopsys Ethernet MAC + lwIP 2.2.1 at `10.0.0.1/24`) over a Linux TAP interface (`tap0`, `10.0.0.2/24`) directly into `holoscan_ai_pipeline --live` and Python `HmlDLPackReceiver --live`:
 ```bash
+# 1. Create tap0 (10.0.0.2/24); add --udp-only if rdma_rxe is not needed:
+sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only
+
+# 2. Run live Renode -> tap0 -> C++ Holoscan & Python DLPack E2E directly:
+./renode/scripts/run_renode_tap_live_e2e.sh
+
+# 3. Or run the full 4-stage Renode + Holoscan E2E harness (auto-uses tap0 when present):
 ./tests/matrix/test_renode_holoscan_e2e.sh
 ```
-*Expected: 4/4 Stages PASSED (or exit 77 skip if Renode / `arm-none-eabi-gcc` is absent).*
+*Expected: PASS (or exit 77 skip if Renode / `arm-none-eabi-gcc` / `liblwip.a` / `tap0` is absent).*
 
-### 4. 6-Way Matrix Test
-Validates 5 in-process pipeline configurations (`holoscan_ai_pipeline --test`, with automatic fallback to CPU if CUDA/`nvidia-peermem` are absent) plus 1 live loopback UDP control handshake:
+### 4. 6-Way Matrix & Live UDP Socket Tests
+Validates 5 in-process pipeline configurations (`holoscan_ai_pipeline --test`, with automatic fallback to CPU if CUDA/`nvidia-peermem` are absent) + 1 live loopback UDP control handshake, plus live UDP loopback into both C++ `--live` and Python `HmlDLPackReceiver --live`:
 ```bash
 ./tests/matrix/test_6way_matrix.sh
+./tests/matrix/test_live_udp_pipeline.sh
 ```
-*Expected: 6/6 Tests PASSED.*
+*Expected: 6/6 Matrix Tests PASSED and 4/4 Live UDP Checks PASSED.*
 
 ### 5. Master CTest Suite
 ```bash
 ctest --test-dir build --output-on-failure
 ```
-*Expected: 100% tests passed across 67 entries (7 Renode smoke/E2E tests skip cleanly with code 77 when Renode is absent).*
+*Expected: 100% tests passed across 70 entries (62 pass, 8 Renode smoke/E2E tests skip cleanly with code 77 when Renode is absent).*
 
 ---
 

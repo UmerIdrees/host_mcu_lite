@@ -367,7 +367,7 @@
     <span class="badge badge-blue">Library v0.2.0</span>
     <span class="badge badge-green">Wire Protocol v1</span>
     <span class="badge badge-purple">Zero POSIX #ifdef in Core</span>
-    <span class="badge badge-amber">67 CTest Suite (60 Pass · 7 Renode Skip)</span>
+    <span class="badge badge-amber">70 CTest Suite (62 Pass · 8 Renode Skip)</span>
   </div>
   <h1>Host MCU Lite (hml)</h1>
   <p>Complete Engineering Reference, Architecture Flow Diagrams, Embedded MCU Porting Guide, and Server RDMA / NVIDIA Holoscan Ingestion Manual</p>
@@ -972,7 +972,7 @@ cd host_mcu_lite
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHML_WARNINGS_AS_ERRORS=ON
 cmake --build build -j$(nproc)
 
-# Run full self-test suite (67 CTest entries):
+# Run full self-test suite (70 CTest entries):
 ctest --test-dir build --output-on-failure</code></pre>
 
     <h3>3. Testing with the Soft-RoCE (`rdma_rxe`) Verbs Lab</h3>

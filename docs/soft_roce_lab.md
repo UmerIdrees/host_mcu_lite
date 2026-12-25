@@ -327,17 +327,23 @@ Exit 0 means the lab came up and the devices were verified. The log files
 under `artifacts/` are the evidence. **Read them as plumbing evidence only:
 Soft-RoCE results do not predict ConnectX or GPU Direct performance.**
 
-## 11. Renode Emulated MCU to Soft-RoCE TAP Bridging
+## 11. Renode Emulated MCU to Linux TAP / Soft-RoCE Bridging
 
-For end-to-end microcontroller emulation where the emulated PHY wire streams packets directly into the host's Linux Kernel Soft-RoCE subsystem:
+For end-to-end microcontroller emulation where the emulated STM32F767ZI Synopsys Ethernet MAC (`02:00:00:00:00:01`, `10.0.0.1/24`) streams real HML v1 UDP frames directly into host receivers over a Linux TAP interface (`tap0`, `10.0.0.2/24`):
 
 1. **Host Setup:** Run [`examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh`](../examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh):
    ```sh
+   # TAP + Soft-RoCE (tap0 + rxe0):
    sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh
+   # Or TAP only for live Renode T0 UDP -> Host DLPack E2E (no rdma_rxe required):
+   sudo ./examples/renode_soft_roce_e2e/setup_tap_soft_roce.sh --udp-only
    ```
-   This loads `rdma_rxe`, provisions `tap0` with `10.0.0.2/24`, binds `rxe0` to `tap0`, and assigns ownership to the unprivileged user.
+   This provisions `tap0` with `10.0.0.2/24` owned by the invoking user (and optionally loads `rdma_rxe` and binds `rxe0` to `tap0`).
 
-2. **Renode Virtual Machine:** Launch [`renode/scripts/stm32f767_rxe.resc`](../renode/scripts/stm32f767_rxe.resc):
-   The Cortex-M7's Synopsys Ethernet MAC (`02:00:00:00:00:01`, `10.0.0.1`) attaches to the host TAP device. Once `/dev/net/tun` is opened, `rxe0` transitions from `POLLING` to `PORT_ACTIVE (4)`.
+2. **Automated Live Renode -> `tap0` -> Host DLPack E2E:** Run [`renode/scripts/run_renode_tap_live_e2e.sh`](../renode/scripts/run_renode_tap_live_e2e.sh):
+   ```sh
+   ./renode/scripts/run_renode_tap_live_e2e.sh
+   ```
+   This cross-compiles `stm32f767zi_net_demo.elf` (with `HML_FLAG_START | HML_FLAG_END` and host-order UDP destination port `5000`), launches [`renode/scripts/stm32f767_tap_live.resc`](../renode/scripts/stm32f767_tap_live.resc) headless attached to `tap0`, and verifies real CRC-checked frames arriving over `tap0` in both `holoscan_ai_pipeline --live` and Python `HmlDLPackReceiver --live` (real Linux kernel ARP resolution, zero synthetic ARP injection).
 
-3. **Master Ingestion & Benchmark:** Run [`examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh`](../examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh) to verify all 11 control opcodes, high-speed T0 UDP streaming (zero-drop), high-speed T1a RoCEv2 (zero ICRC errors / zero PSN gaps), and Holoscan AI pipeline custom operator ingestion.
+3. **Manual Renode VM / Benchmark Scripts:** You can also launch [`renode/scripts/stm32f767_rxe.resc`](../renode/scripts/stm32f767_rxe.resc) manually (transitioning `rxe0` from `POLLING` to `PORT_ACTIVE (4)` once `/dev/net/tun` is opened) or run [`examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh`](../examples/renode_soft_roce_e2e/test_all_control_data_high_speed.sh).

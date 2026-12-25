@@ -216,7 +216,7 @@ Not started, not planned, and not to be inferred as oversights:
 
 * **Multi-hour soaks not yet run.** Bounded soak tests (`tests/soak`) and 6
   parser/device fuzz targets (`tests/fuzz`) run in CTest and under ASan+UBSan
-  in CI (**48/48 tests pass** with `-fsanitize=address,undefined`). However, the
+  in CI (**49/49 non-Renode tests pass** with `-fsanitize=address,undefined`). However, the
   plan's 72 h T0 soak, 24 h T1a soak, and a standalone 1M+ malformed-packet
   fuzz record have not been executed.
 * **No ABI symbol freeze check** (pre-1.0 `0.2.0` ABI).

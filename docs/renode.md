@@ -27,10 +27,11 @@ FreeRTOS, about lwIP, about networking, or about any physical device.
 ## 1. Install
 
 Nothing here is needed to build, install or test `host_mcu_lite` itself. The
-library and the full **67-test** CTest suite stay green on a machine with no
-emulator, no cross compiler and no network: the 19 Renode-labelled tests consist
-of 12 `selfcheck` / `native_selftest` tests that pass everywhere plus 7 smoke /
-E2E tests (`renode_smoke`, 5 vendor smokes, and `test_renode_holoscan_e2e`) that
+library and the full **70-test** CTest suite stay green on a machine with no
+emulator, no cross compiler and no network: the 21 Renode-labelled tests consist
+of 13 `selfcheck` / `native_selftest` tests that pass everywhere (including
+`test_renode_tap_e2e_selfcheck`) plus 8 smoke / E2E tests (`renode_smoke`, 5
+vendor smokes, `test_renode_tap_live_e2e`, and `test_renode_holoscan_e2e`) that
 skip cleanly with exit code 77 when Renode is absent.
 
 To run the smoke test you need both of these:
@@ -370,7 +371,7 @@ and this document stays as it is.
 
 | Claim | Status |
 | --- | --- |
-| The build stays green with no Renode, no cross compiler, no network | **Verified.** Renode smoke/E2E tests are reported as `***Skipped***` (exit 77), never as failures. Current suite: 67 tests (`60 passed, 7 skipped` when Renode is absent; 48/48 under ASan+UBSan with `-E "renode"`). |
+| The build stays green with no Renode, no cross compiler, no network | **Verified.** Renode smoke/E2E tests are reported as `***Skipped***` (exit 77), never as failures. Current suite: 70 tests (`62 passed, 8 skipped` when Renode is absent; 49/49 non-Renode under ASan+UBSan with `-E "renode"`). |
 | The harness fails closed when the tooling is missing | **Verified** by `renode_selfcheck`, which forces the skip path on every machine and requires exit 77 with no side effects. |
 | `hml_mcu_demo.c` compiles clean and its checks pass | **Verified for host native and ARM cross-compile** (`renode_demo_native_selftest` + 5 vendor native selftests pass under `-Werror`, and all 5 ARM Cortex-M vendor ELFs build in CI via `renode/scripts/build_vendor.sh`). |
 | The ARM build command line is right | **Verified in CI.** `arm-none-eabi-gcc -Os -Werror` cross-compiles and links all 5 Cortex-M vendor ELFs (`stm32f4`, `stm32f767zi`, `nxp_lpc`, `ti_tm4c`, `microchip_sam`) in `.github/workflows/ci.yml`. |

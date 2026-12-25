@@ -43,7 +43,7 @@ isProject: false
 > [!NOTE]
 > **Archival Plan & 2026-09-28 Baseline Snapshot:** This document preserves the
 > original approved plan and its initial M0–M5 status snapshot (`0.1.0`, 18
-> tests). For the current **`v0.2.0`** status (67 CTest entries, IBTA Annex A17
+> tests). For the current **`v0.2.0+`** status (70 CTest entries, IBTA Annex A17
 > RoCEv2 live-verified on Linux 6.18 `rdma_rxe`, zero-heap static reassembly,
 > ARM Cortex-M4 cross-compiled MCU ports, and the C++/Python DLPack GPU-Indirect
 > bridge), see [README.md](../README.md) and [ship_checklist.md](ship_checklist.md).

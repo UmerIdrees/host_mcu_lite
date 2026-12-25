@@ -16,9 +16,9 @@ Version: `0.2.0` (from `include/hml/hml_types.h`). Protocol version: `1`
 | **T0** | Framed UDP data plane, `hml_gen` -> `hml_host`, all platforms | **DONE** (host & Renode emulated MCU) |
 | **T1a** | IBTA Volume 1 + Annex A17 RoCEv2 packetizer (`--wire encap\|udp\|raw`, `--pcap`, `--pmtu`, `--imm`), `hml_gen_roce` -> `hml_host_roce` / `hml_rxe_interop` | **DONE & VERIFIED LIVE** (Annex A17 spec + PCAP + ASan/UBSan + ARM M4 3,291 B Flash + live Linux 6.18 `rdma_rxe` `--wire udp` & `--wire raw`: `7,503/7,503 B`, `0` errors) |
 | **T1b** | Soft-RoCE (`rdma_rxe` / `hml_rxe_interop`) live kernel UC QP wire-interop lab | **DONE & VERIFIED LIVE** (`sudo ./host/soft_roce/run_lab.sh` on Linux 6.18: `rxe_host` UC QP, `3/3` `IBV_WC_RECV_RDMA_WITH_IMM` CQEs, `0` byte errors in both `--wire udp` and `--wire raw`) |
-| **Holoscan AI** | Multi-tier receiver (`HmlReceiverEngine` / `HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` [5 in-process + 1 loopback control] + `hml_dlpack_receiver.py --selftest`) |
-| **Renode E2E** | 4-stage harness: STM32F767ZI MAC/ARP wire check + sequential UDP/Verbs pipeline self-tests | **DONE & VERIFIED** (`test_renode_holoscan_e2e`, skips with 77 when Renode absent) |
-| **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 48/48 tests passed, zero defects) |
+| **Holoscan AI** | Multi-tier receiver (`HmlReceiverEngine` / `HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` [5 in-process + 1 loopback control], `test_live_udp_pipeline` [live UDP -> C++ & Python DLPack], `hml_dlpack_receiver.py --selftest`) |
+| **Renode E2E** | Live STM32F767ZI -> `tap0` -> Host DLPack bridge + 4-stage E2E harness | **WIRED & SELF-CHECKED** (`test_renode_tap_e2e_selfcheck` passes everywhere; `test_renode_tap_live_e2e` & `test_renode_holoscan_e2e` cleanly skip with 77 when Renode/`liblwip.a`/`tap0` absent) |
+| **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) | **DONE & VERIFIED** (100% 49/49 non-Renode tests passed, zero defects) |
 | **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 10,418 B full [3,291 B RoCEv2] / 1,790 B sender-only Flash; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |
 | **M6b** | hololink / Emulator control interop (BOOTP + ECB + DataChannel) | **NOT IMPLEMENTED** — out of scope by user decision |
@@ -30,7 +30,7 @@ bridge (`HmlReceiverEngine` + `libhml_py_bridge.so`). Full memory safety has bee
 verified under GCC 15 AddressSanitizer and UndefinedBehaviorSanitizer.
 
 Build health: **clean** with `-DHML_WARNINGS_AS_ERRORS=ON` (exit 0, zero warnings).
-Test suite: **67 registered tests** in CTest suite (60 passed, 7 Renode smoke/E2E cleanly skipped when Renode is not installed).
+Test suite: **70 registered tests** in CTest suite (62 passed, 8 Renode smoke/E2E cleanly skipped when Renode is not installed).
 
 ---
 
@@ -112,8 +112,8 @@ correctness**, not physical ConnectX throughput or GPUDirect latency.
 
 ## 4. Test suite status
 
-**67 registered CTest entries** (60 passed, 7 Renode smoke/E2E cleanly skipped
-with code 77 when Renode is absent) and **48/48 passed under ASan + UBSan**
+**70 registered CTest entries** (62 passed, 8 Renode smoke/E2E cleanly skipped
+with code 77 when Renode is absent) and **49/49 passed under ASan + UBSan**
 (`ctest --test-dir build_asan -E renode`).
 
 | Suite group | Count | What it covers |
@@ -123,8 +123,8 @@ with code 77 when Renode is absent) and **48/48 passed under ASan + UBSan**
 | M4 bridge, M5 portability/accel, verbs & hello example | 8 | `test_bridge_lifecycle`, `test_bridge_periph`, `test_bridge_phase`, `test_accel_probe`, `test_core_no_ifdef`, `test_ports_api`, `test_verbs_rx`, `example_hello_hml` |
 | Fuzzing (6 targets × self-mutate + corpus + driver) | 13 | Frame, reasm, config, control, control-device, RoCE RX parsers |
 | Bounded soak tests | 4 | `test_soak_reasm`, `test_soak_reasm_long`, `test_soak_ctrl`, `test_soak_roce` |
-| E2E CPU & 6-Way Matrix | 6 | `e2e_cpu_matrix`, `e2e_cpu_udp-loopback`, `e2e_cpu_roce-e2e`, `e2e_cpu_reasm-edge`, `e2e_cpu_control-beacon`, `test_6way_matrix` |
-| Renode multi-vendor (selfcheck, native selftest, smoke + E2E) | 19 | 12 pass everywhere (`selfcheck` + `native_selftest` across base + 5 vendors); 7 skip cleanly with code 77 when Renode is absent (`6 × *_smoke` + `test_renode_holoscan_e2e`) |
+| E2E CPU, 6-Way Matrix & Live UDP Pipeline | 7 | `e2e_cpu_matrix`, `e2e_cpu_udp-loopback`, `e2e_cpu_roce-e2e`, `e2e_cpu_reasm-edge`, `e2e_cpu_control-beacon`, `test_6way_matrix`, `test_live_udp_pipeline` |
+| Renode multi-vendor & TAP bridge (selfcheck, native selftest, smoke + E2E) | 21 | 13 pass everywhere (`renode_selfcheck`, `test_renode_tap_e2e_selfcheck`, 5 vendor selfchecks, 6 `native_selftest`s); 8 skip cleanly with code 77 when Renode/`liblwip.a`/`tap0` are absent (`6 × *_smoke` + `test_renode_tap_live_e2e` + `test_renode_holoscan_e2e`) |
 
 ### Known flakes (honest disclosure)
 
@@ -246,7 +246,7 @@ constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.
 | # | Item | Status | Evidence |
 | --- | --- | --- | --- |
 | 9.1 | Clean build with warnings-as-errors | **VERIFIED** | `-DHML_WARNINGS_AS_ERRORS=ON` (Release CI) |
-| 9.2 | `ctest` green | **VERIFIED** | `100% tests passed, 0 failed out of 67` (60 passed, 7 Renode smoke/E2E cleanly skipped with code 77 when Renode is absent); **48/48** under ASan+UBSan |
+| 9.2 | `ctest` green | **VERIFIED** | `100% tests passed, 0 failed out of 70` (62 passed, 8 Renode smoke/E2E cleanly skipped with code 77 when Renode is absent); **49/49** non-Renode under ASan+UBSan |
 | 9.3 | `make install` produces headers, libs, CMake package, pkg-config | **VERIFIED** | 4 archives + 4 shared, 15 headers, 6 cmake files, 3 `.pc` |
 | 9.4 | Downstream `find_package(hml)` + pkg-config consumers build, link, run | **VERIFIED** | both linkages, relocated install, wrong-version rejection, and a wrong-version *acceptance* (`0.2.x`) |
 | 9.18 | Components buildable and installable independently | **VERIFIED** | all six option combinations configure, build and install: default, `HML_NO_POSIX`, `HML_BUILD_SHARED=OFF`, `HML_BUILD_STATIC=OFF`, `HML_NO_POSIX`+static-off, `HML_INSTALL_TRANSPORTS` |
@@ -263,7 +263,7 @@ constraint, and its overflow is unaccounted. See [backpressure.md](backpressure.
 | 9.11 | 72 h T0 soak | **NOT RUN** | not attempted |
 | 9.12 | 24 h T1a soak | **NOT RUN** | not attempted |
 | 9.13 | 1M+ malformed-packet fuzz | **PARTIAL** | 6 fuzz targets run self-mutate + corpus in CTest and ASan/UBSan CI; standalone 1M+ run not yet recorded |
-| 9.14 | ASAN/UBSAN pass | **VERIFIED (CI)** | `48/48` tests passed under `-fsanitize=address,undefined` with native `libibverbs-dev` |
+| 9.14 | ASAN/UBSAN pass | **VERIFIED (CI)** | `49/49` non-Renode tests passed under `-fsanitize=address,undefined` with native `libibverbs-dev` |
 | 9.15 | ABI symbol freeze | **NOT VERIFIED** | pre-1.0 (`0.2.0`) ABI |
 | 9.16 | Porting guide dry-run by a second engineer | **NOT RUN** | not run |
 | 9.17 | `docs/testing.md`, `docs/capability_matrix.md`, `docs/gpu_host_pipeline.md` current | **VERIFIED** | reconciled for `v0.2.0` |

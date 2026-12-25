@@ -17,7 +17,13 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <type_traits>
 #include <vector>
+
+static_assert(!std::is_copy_constructible_v<hml::holoscan_bridge::HmlReceiverEngine>,
+              "HmlReceiverEngine must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<hml::holoscan_bridge::HmlReceiverEngine>,
+              "HmlReceiverEngine must not be copy-assignable");
 
 using hml::dlpack::DLManagedTensor;
 using hml::dlpack::kDLCPU;
@@ -148,6 +154,31 @@ int main() {
     u1->deleter(u1);
     u2->deleter(u2);
     u3->deleter(u3);
+  }
+
+  /* ---- Test 2b: Corrupted UDP datagrams must increment engine stats().errors ---- */
+  {
+    const uint16_t port = 55294;
+    ReceiverConfig cfg;
+    cfg.transport = TransportKind::kUdp;
+    cfg.tier = MemoryTier::kCpu;
+    cfg.udp_port = port;
+    cfg.max_frame_bytes = 4096;
+
+    HmlReceiverEngine engine(cfg);
+    CHECK(engine.initialize(), "engine initialize (corrupt CRC error accounting)");
+
+    hml_sock_t *tx = nullptr;
+    CHECK(hml_sock_udp_create(&tx, 0, 0, false) == HML_OK, "tx udp create");
+    CHECK(hml_sock_set_dest(tx, 0x7F000001u, port) == HML_OK, "tx set dest");
+
+    uint8_t bad[32];
+    std::memset(bad, 0xFF, sizeof(bad));
+    CHECK(hml_sock_send(tx, bad, sizeof(bad)) == HML_OK, "send garbage datagram");
+    DLManagedTensor *t = engine.poll_frame(50);
+    CHECK(t == nullptr, "garbage datagram must not produce a tensor");
+    CHECK(engine.stats().errors >= 1u, "garbage datagram must increment stats().errors");
+    hml_sock_close(tx);
   }
 
   /* ---- Test 3: Steady-state pool reuse (100 cycles, zero leaks under LSan) ---- */

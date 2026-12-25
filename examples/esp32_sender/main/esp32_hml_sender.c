@@ -39,6 +39,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
     esp_wifi_connect();
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT);
     ESP_LOGW(TAG, "Wi-Fi disconnected; retrying...");
     esp_wifi_connect();
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {

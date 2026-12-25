@@ -286,18 +286,26 @@ class HmlDLPackReceiver:
         ptr = self._lib.hml_py_poll_dlpack(self._require_open(), timeout_ms)
         if not ptr:
             return None
-        return _PyCapsule_New(ptr, b"dltensor", self._destructor)
+        try:
+            return _PyCapsule_New(ptr, b"dltensor", self._destructor)
+        except BaseException:
+            self._lib.hml_py_release_dlpack(ptr)
+            raise
 
     def poll_dlpack(self, timeout_ms: int = 500) -> Optional[_DLPackTensor]:
         """Poll for one assembled HML frame and return a DLPack protocol object (__dlpack__)."""
         ptr = self._lib.hml_py_poll_dlpack(self._require_open(), timeout_ms)
         if not ptr:
             return None
-        dlt = _DLTensor.from_address(ptr)
-        dev_type = int(dlt.device.device_type)
-        dev_id = int(dlt.device.device_id)
-        cap = _PyCapsule_New(ptr, b"dltensor", self._destructor)
-        return _DLPackTensor(cap, dev_type, dev_id)
+        try:
+            dlt = _DLTensor.from_address(ptr)
+            dev_type = int(dlt.device.device_type)
+            dev_id = int(dlt.device.device_id)
+            cap = _PyCapsule_New(ptr, b"dltensor", self._destructor)
+            return _DLPackTensor(cap, dev_type, dev_id)
+        except BaseException:
+            self._lib.hml_py_release_dlpack(ptr)
+            raise
 
     def poll_torch(self, timeout_ms: int = 500, copy: bool = False):
         """Poll for one frame and return a zero-copy ``torch.Tensor`` (uint8 on CUDA or CPU)."""
@@ -343,6 +351,8 @@ class HmlDLPackReceiver:
             if dl_obj is None:
                 return None
             dev = dl_obj.__dlpack_device__()
+            if dev[0] == 2:
+                raise RuntimeError("PyTorch is required to copy kDLCUDA tensors to host bytes")
             arr = np.from_dlpack(dl_obj)
             return arr.tobytes(), dev
         except ImportError:
@@ -354,6 +364,8 @@ class HmlDLPackReceiver:
         try:
             dlt = _DLTensor.from_address(ptr)
             dev = (int(dlt.device.device_type), int(dlt.device.device_id))
+            if dev[0] == 2:
+                raise RuntimeError("PyTorch is required to copy kDLCUDA tensors to host bytes")
             nbytes = int(dlt.shape[0]) if dlt.ndim > 0 and dlt.shape else 0
             if dev[0] == 1 and dlt.data and nbytes > 0:
                 raw = ctypes.string_at(dlt.data, nbytes)
@@ -471,8 +483,10 @@ def selftest() -> int:
         elif hasattr(obj, "tobytes"):
             got = obj.tobytes()
         else:
-            ptr = _PyCapsule_GetPointer(obj, b"dltensor")
-            assert ptr, f"invalid capsule {idx}"
+            cap_addr = id(obj)
+            assert _PyCapsule_IsValid(cap_addr, b"dltensor"), f"invalid capsule {idx}"
+            ptr = _PyCapsule_GetPointer(cap_addr, b"dltensor")
+            assert ptr, f"null capsule pointer {idx}"
             data_ptr = ctypes.c_void_p.from_address(ptr).value
             got = ctypes.string_at(data_ptr, frame_bytes)
         assert got == want, f"aliasing/UAF detected on held tensor {idx}"

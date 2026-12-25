@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <new>
 
 namespace hml::dlpack {
 
@@ -73,31 +74,40 @@ struct OwnedBufferCtx {
  * the backing memory valid across subsequent polls and receiver shutdown. */
 inline DLManagedTensor *wrap_owned_buffer(void *data, size_t size, DLDeviceType dev_type,
                                           int dev_id, void *owner_ctx,
-                                          void (*owner_release)(void *)) {
-  auto *ctx = new DLManagedTensor();
+                                          void (*owner_release)(void *)) noexcept {
+  auto *ctx = new (std::nothrow) DLManagedTensor();
+  auto *shape = new (std::nothrow) int64_t[1];
+  auto *strides = new (std::nothrow) int64_t[1];
+  auto *own = new (std::nothrow) OwnedBufferCtx{owner_ctx, owner_release};
+  if (!ctx || !shape || !strides || !own) {
+    delete own;
+    delete[] strides;
+    delete[] shape;
+    delete ctx;
+    return nullptr;
+  }
+
   ctx->dl_tensor.data = data;
   ctx->dl_tensor.device = DLDevice{dev_type, dev_id};
   ctx->dl_tensor.ndim = 1;
   ctx->dl_tensor.dtype = DLDataType{kDLUInt, 8, 1};  // uint8
 
-  auto *shape = new int64_t[1];
   shape[0] = static_cast<int64_t>(size);
   ctx->dl_tensor.shape = shape;
 
-  auto *strides = new int64_t[1];
   strides[0] = 1;
   ctx->dl_tensor.strides = strides;
 
   ctx->dl_tensor.byte_offset = 0;
-  ctx->manager_ctx = new OwnedBufferCtx{owner_ctx, owner_release};
+  ctx->manager_ctx = own;
   ctx->deleter = [](DLManagedTensor *self) {
     if (self) {
-      auto *own = static_cast<OwnedBufferCtx *>(self->manager_ctx);
-      if (own) {
-        if (own->owner_release && own->owner_ctx) {
-          own->owner_release(own->owner_ctx);
+      auto *owned = static_cast<OwnedBufferCtx *>(self->manager_ctx);
+      if (owned) {
+        if (owned->owner_release && owned->owner_ctx) {
+          owned->owner_release(owned->owner_ctx);
         }
-        delete own;
+        delete owned;
       }
       delete[] self->dl_tensor.shape;
       delete[] self->dl_tensor.strides;

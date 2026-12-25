@@ -117,38 +117,62 @@ class HmlReceiverOp : public Operator {
       if (frame_ready_ && last_frame_size_ > 0 && last_frame_data_ != nullptr) {
         // Allocate a dedicated per-frame GPU buffer owned by the emitted DLPack tensor
         // so subsequent frames never alias it and stop() never causes a use-after-free.
-        void* d_frame = nullptr;
-        if (cudaMalloc(&d_frame, last_frame_size_) != cudaSuccess) {
+        const int dev_id = cuda_device_id_.get();
+        if (cudaSetDevice(dev_id) != cudaSuccess) {
+          frame_ready_ = false;
+          throw std::runtime_error("HmlReceiverOp: cudaSetDevice failed in compute");
+        }
+        struct FrameCudaGuard {
+          void* ptr = nullptr;
+          int dev_id = 0;
+          ~FrameCudaGuard() {
+            if (ptr) {
+              (void)cudaSetDevice(dev_id);
+              cudaFree(ptr);
+            }
+          }
+        };
+        FrameCudaGuard gpu_guard{nullptr, dev_id};
+        if (cudaMalloc(&gpu_guard.ptr, last_frame_size_) != cudaSuccess) {
           frame_ready_ = false;
           throw std::runtime_error("HmlReceiverOp: per-frame cudaMalloc failed");
         }
-        cudaError_t cpy_st = cudaMemcpyAsync(d_frame, last_frame_data_, last_frame_size_,
+        cudaError_t cpy_st = cudaMemcpyAsync(gpu_guard.ptr, last_frame_data_, last_frame_size_,
                                              cudaMemcpyHostToDevice, cu_stream_);
         cudaError_t sync_st = (cpy_st == cudaSuccess) ? cudaStreamSynchronize(cu_stream_) : cpy_st;
         if (sync_st != cudaSuccess) {
-          cudaFree(d_frame);
           frame_ready_ = false;
           throw std::runtime_error("HmlReceiverOp: H2D CUDA copy failed");
         }
 
-        auto* shape_arr = new int64_t[1]{static_cast<int64_t>(last_frame_size_)};
+        struct FrameMeta {
+          int64_t shape[1];
+          int dev_id;
+        };
+        auto meta = std::make_unique<FrameMeta>();
+        meta->shape[0] = static_cast<int64_t>(last_frame_size_);
+        meta->dev_id = dev_id;
+
         auto dl_ctx = std::make_shared<DLManagedTensorContext>();
         DLManagedTensor& dmt = dl_ctx->tensor;
-        dmt.dl_tensor.data = d_frame;
-        dmt.dl_tensor.device = DLDevice{kDLCUDA, cuda_device_id_.get()};
+        dmt.dl_tensor.data = gpu_guard.ptr;
+        dmt.dl_tensor.device = DLDevice{kDLCUDA, dev_id};
         dmt.dl_tensor.ndim = 1;
         dmt.dl_tensor.dtype = DLDataType{kDLUInt, 8, 1};
-        dmt.dl_tensor.shape = shape_arr;
+        dmt.dl_tensor.shape = meta->shape;
         dmt.dl_tensor.strides = nullptr;
         dmt.dl_tensor.byte_offset = 0;
-        dmt.manager_ctx = shape_arr;
+        dmt.manager_ctx = meta.release();
+        gpu_guard.ptr = nullptr; /* ownership transferred to dl_ctx->tensor.deleter */
         dmt.deleter = [](DLManagedTensor* self) {
           if (!self) return;
+          auto* m = static_cast<FrameMeta*>(self->manager_ctx);
           if (self->dl_tensor.data) {
+            if (m) (void)cudaSetDevice(m->dev_id);
             cudaFree(self->dl_tensor.data);
             self->dl_tensor.data = nullptr;
           }
-          delete[] static_cast<int64_t*>(self->manager_ctx);
+          delete m;
           self->manager_ctx = nullptr;
         };
 

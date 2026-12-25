@@ -52,12 +52,19 @@ class MockInferenceOp {
                            ? static_cast<size_t>(dl.shape[0])
                            : 0u;
 
-    // Safely inspect first 4 bytes if accessible on CPU
+    // Safely inspect first 4 bytes (CPU direct or CUDA D2H when compiled with CUDA)
     uint32_t sample = 0;
     bool have_sample = false;
     if (dl.device.device_type == kDLCPU && dl.data && num_bytes >= sizeof(uint32_t)) {
       std::memcpy(&sample, dl.data, sizeof(sample));
       have_sample = true;
+    } else if (dl.device.device_type == kDLCUDA && dl.data && num_bytes >= sizeof(uint32_t)) {
+#if HML_HAVE_CUDA
+      if (cudaSetDevice(dl.device.device_id) == cudaSuccess &&
+          cudaMemcpy(&sample, dl.data, sizeof(sample), cudaMemcpyDeviceToHost) == cudaSuccess) {
+        have_sample = true;
+      }
+#endif
     }
 
     bool ok = true;
@@ -67,12 +74,20 @@ class MockInferenceOp {
       mismatch_count_++;
       ok = false;
     }
-    if (check_sample_ && have_sample && sample != expected_sample_) {
-      std::cerr << "  [InferenceOp] ERROR frame #" << frame_seq
-                << ": expected sample 0x" << std::hex << expected_sample_
-                << ", got 0x" << sample << std::dec << "\n";
-      mismatch_count_++;
-      ok = false;
+    if (check_sample_) {
+      if (!have_sample) {
+        std::cerr << "  [InferenceOp] ERROR frame #" << frame_seq
+                  << ": --expect-sample cannot inspect tensor (size=" << num_bytes
+                  << " B, device=" << dev_name << ")\n";
+        mismatch_count_++;
+        ok = false;
+      } else if (sample != expected_sample_) {
+        std::cerr << "  [InferenceOp] ERROR frame #" << frame_seq
+                  << ": expected sample 0x" << std::hex << expected_sample_
+                  << ", got 0x" << sample << std::dec << "\n";
+        mismatch_count_++;
+        ok = false;
+      }
     }
 
     std::cout << "  [InferenceOp] Processed frame #" << frame_seq

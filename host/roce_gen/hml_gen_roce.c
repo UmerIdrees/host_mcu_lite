@@ -27,6 +27,7 @@
 #include "hml_roce_priv.h"
 #include "hml_synth_priv.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,9 @@ static size_t g_first_len;
 static bool g_have_first;
 static FILE *g_pcap_fp = NULL;
 static uint32_t g_pcap_pkts = 0;
+static bool g_pcap_have_last = false;
+static unsigned g_pcap_last_idx = 0;
+static int g_pcap_err = 0;
 
 static void pcap_write_le16(FILE *fp, uint16_t v) {
   uint8_t b[2] = {(uint8_t)v, (uint8_t)(v >> 8)};
@@ -85,8 +89,9 @@ static void pcap_write_ipv4_pkt(FILE *fp, const uint8_t *ip_dg, size_t len) {
   pcap_write_le32(fp, (uint32_t)(now_us % 1000000ull));
   pcap_write_le32(fp, frame_len);
   pcap_write_le32(fp, frame_len);
-  (void)fwrite(eth, 1, sizeof(eth), fp);
-  (void)fwrite(ip_dg, 1, len, fp);
+  if (fwrite(eth, 1, sizeof(eth), fp) != sizeof(eth) || fwrite(ip_dg, 1, len, fp) != len) {
+    g_pcap_err = 1;
+  }
   g_pcap_pkts++;
 }
 
@@ -98,7 +103,12 @@ static bool capture_hook(void *ctx, unsigned dg_index, uint8_t *dg, size_t *len)
     g_have_first = true;
   }
   if (g_pcap_fp) {
-    pcap_write_ipv4_pkt(g_pcap_fp, dg, *len);
+    /* Deduplicate EAGAIN retries of the same dg_index so PCAP reflects unique packets. */
+    if (!g_pcap_have_last || dg_index != g_pcap_last_idx) {
+      pcap_write_ipv4_pkt(g_pcap_fp, dg, *len);
+      g_pcap_have_last = true;
+      g_pcap_last_idx = dg_index;
+    }
   }
   return false; /* never drop: this is a tap, not a fault */
 }
@@ -136,10 +146,15 @@ static int parse_ipv4(const char *s, uint32_t *out_host) {
 }
 
 static int arg_u64(const char *flag, const char *s, uint64_t lo, uint64_t hi, uint64_t *out) {
+  if (!s || *s == '\0' || strchr(s, '-') != NULL) {
+    fprintf(stderr, "hml_gen_roce: bad value for %s: %s\n", flag, s ? s : "(missing)");
+    return -1;
+  }
+  errno = 0;
   char *end = NULL;
   unsigned long long v = strtoull(s, &end, 0);
-  if (!s || !end || *end != '\0' || v < lo || v > hi) {
-    fprintf(stderr, "hml_gen_roce: bad value for %s: %s\n", flag, s ? s : "(missing)");
+  if (errno != 0 || end == s || *end != '\0' || v < lo || v > hi) {
+    fprintf(stderr, "hml_gen_roce: bad value for %s: %s\n", flag, s);
     return -1;
   }
   *out = (uint64_t)v;
@@ -190,17 +205,19 @@ static void usage(const char *argv0) {
           (unsigned)GEN_DEFAULT_WINDOW_BASE);
 }
 
-static int selftest(const hml_dest_cfg *dest, uint32_t seed, const char *pcap_path) {
+static int selftest(const hml_dest_cfg *dest, uint32_t src_ip, uint16_t src_port, uint8_t qp_type,
+                    bool use_imm, uint32_t seed, const char *pcap_path) {
+  const size_t pay_len = use_imm ? HML_ROCE_MAX_PAYLOAD_IMM : HML_ROCE_MAX_PAYLOAD;
   uint8_t pay[HML_ROCE_MAX_PAYLOAD];
   uint8_t dg[HML_ROCE_DG_MAX];
-  hml_synth_pattern_fill(pay, sizeof(pay), 0, seed);
+  hml_synth_pattern_fill(pay, pay_len, 0, seed);
 
   hml_roce_wire_cfg w;
   memset(&w, 0, sizeof(w));
-  w.src_ip = (dest->ipv4 == HML_ROCE_LOOPBACK_IP) ? HML_ROCE_LOOPBACK_IP : 0u;
+  w.src_ip = src_ip ? src_ip : ((dest->ipv4 == HML_ROCE_LOOPBACK_IP) ? HML_ROCE_LOOPBACK_IP : 0u);
   w.dst_ip = dest->ipv4;
   w.udp_port = dest->udp_port ? dest->udp_port : (uint16_t)HML_ROCE_PORT;
-  w.src_port = w.udp_port;
+  w.src_port = src_port ? src_port : w.udp_port;
   w.ttl = dest->hop_limit ? dest->hop_limit : (uint8_t)HML_ROCE_DEFAULT_TTL;
   w.ip_id = 0;
   w.pkey = (uint16_t)HML_ROCE_DEFAULT_PKEY;
@@ -208,8 +225,11 @@ static int selftest(const hml_dest_cfg *dest, uint32_t seed, const char *pcap_pa
   w.psn = dest->psn & 0x00FFFFFFu;
   w.va = dest->remote_addr;
   w.rkey = dest->rkey;
+  w.qp_type = qp_type;
+  w.has_imm = use_imm;
+  w.imm_data = 0u;
 
-  size_t n = hml_roce_build_datagram(dg, sizeof(dg), &w, pay, sizeof(pay));
+  size_t n = hml_roce_build_datagram(dg, sizeof(dg), &w, pay, pay_len);
   if (n == 0) {
     fprintf(stderr, "hml_gen_roce: selftest build failed\n");
     return 1;
@@ -221,9 +241,14 @@ static int selftest(const hml_dest_cfg *dest, uint32_t seed, const char *pcap_pa
       return 1;
     }
     pcap_write_ipv4_pkt(fp, dg, n);
-    (void)fclose(fp);
+    int ferr = ferror(fp);
+    int cl = fclose(fp);
+    if (ferr != 0 || cl != 0 || g_pcap_err != 0) {
+      fprintf(stderr, "hml_gen_roce: failed writing pcap '%s'\n", pcap_path);
+      return 1;
+    }
   }
-  printf("selftest len=%zu payload=%u first16=", n, (unsigned)sizeof(pay));
+  printf("selftest len=%zu payload=%u first16=", n, (unsigned)pay_len);
   for (unsigned i = 0; i < GEN_SELFTEST_BYTES; i++) printf("%02x", dg[i]);
   printf("\nselftest bth0=0x%02x pkey=0x%04x dqp=0x%06" PRIx32 " psn=0x%06" PRIx32
          " va=0x%08" PRIx64 " rkey=0x%08" PRIx32 " icrc_le=0x%02x%02x%02x%02x\n",
@@ -305,48 +330,46 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
       usage(argv[0]);
       return 0;
-    } else if (!v) {
-      fprintf(stderr, "hml_gen_roce: %s needs a value\n", a);
-      return 2;
     } else if (strcmp(a, "--port") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 1, 65535, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 1, 65535, &t) != 0) return 2;
       port = (uint16_t)t;
     } else if (strcmp(a, "--src-port") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 0, 65535, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 65535, &t) != 0) return 2;
       src_port = (uint16_t)t;
     } else if (strcmp(a, "--pmtu") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 0, HML_ROCE_MAX_PAYLOAD, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, HML_ROCE_MAX_PAYLOAD, &t) != 0) return 2;
       pmtu = (size_t)t;
     } else if (strcmp(a, "--frames") == 0) {
-      if (arg_u64(a, argv[++i], 0, 1000000, &nframes) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 1000000, &nframes) != 0) return 2;
     } else if (strcmp(a, "--size") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 1, (uint64_t)HML_MAX_FRAME_SIZE, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 1, (uint64_t)HML_MAX_FRAME_SIZE, &t) != 0) return 2;
       size = (size_t)t;
     } else if (strcmp(a, "--rkey") == 0) {
-      if (arg_u64(a, argv[++i], 0, 0xFFFFFFFFull, &rkey) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 0xFFFFFFFFull, &rkey) != 0) return 2;
     } else if (strcmp(a, "--qp") == 0) {
-      if (arg_u64(a, argv[++i], 0, 0xFFFFFFFFull, &qp) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 0xFFFFFFull, &qp) != 0) return 2;
     } else if (strcmp(a, "--psn") == 0) {
-      if (arg_u64(a, argv[++i], 0, 0xFFFFFFull, &psn) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 0xFFFFFFull, &psn) != 0) return 2;
     } else if (strcmp(a, "--window-base") == 0) {
-      if (arg_u64(a, argv[++i], 0, UINT64_MAX, &window_base) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, UINT64_MAX, &window_base) != 0) return 2;
     } else if (strcmp(a, "--frame-size") == 0) {
-      if (arg_u64(a, argv[++i], 0, (uint64_t)HML_MAX_FRAME_SIZE, &frame_size_opt) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, (uint64_t)HML_MAX_FRAME_SIZE, &frame_size_opt) != 0)
+        return 2;
     } else if (strcmp(a, "--stream-id") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 0, 0xFFFF, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 0xFFFF, &t) != 0) return 2;
       stream_id = (uint32_t)t;
     } else if (strcmp(a, "--seed") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 0, 0xFFFFFFFFull, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 0xFFFFFFFFull, &t) != 0) return 2;
       seed = (uint32_t)t;
     } else if (strcmp(a, "--rate") == 0) {
       uint64_t t = 0;
-      if (arg_u64(a, argv[++i], 0, 1000000, &t) != 0) return 2;
+      if (!v || arg_u64(a, argv[++i], 0, 1000000, &t) != 0) return 2;
       rate = (uint32_t)t;
     } else {
       fprintf(stderr, "hml_gen_roce: unknown argument '%s'\n", a);
@@ -383,10 +406,12 @@ int main(int argc, char **argv) {
   dest.window_len = GEN_DEFAULT_WINDOW_4K;
   dest.hop_limit = 64;
 
-  if (selftest_only) return selftest(&dest, seed, pcap_path);
+  if (selftest_only) return selftest(&dest, src_ip, src_port, qp_type, use_imm, seed, pcap_path);
 
   hml_roce_gen_xport gx;
-  hml_status st = hml_roce_gen_xport_open(&gx, &dest, (uint16_t)stream_id, src_port, fallback_t0);
+  const uint16_t open_src_port = (wire_mode == HML_ROCE_WIRE_ENCAP_UDP) ? src_port : 0u;
+  hml_status st =
+      hml_roce_gen_xport_open(&gx, &dest, (uint16_t)stream_id, open_src_port, fallback_t0);
   if (st != HML_OK) {
     fprintf(stderr, "hml_gen_roce: transport open failed (%d)\n", (int)st);
     return 1;
@@ -485,9 +510,15 @@ int main(int argc, char **argv) {
   if (!gx.fallback) hml_roce_set_fault_hook(NULL, NULL);
 
   if (g_pcap_fp) {
-    (void)fclose(g_pcap_fp);
+    int ferr = ferror(g_pcap_fp);
+    int cl = fclose(g_pcap_fp);
     g_pcap_fp = NULL;
-    printf("pcap path=%s pkts=%" PRIu32 "\n", pcap_path, g_pcap_pkts);
+    if (ferr != 0 || cl != 0 || g_pcap_err != 0) {
+      fprintf(stderr, "hml_gen_roce: write error closing pcap '%s'\n", pcap_path);
+      rc = 1;
+    } else {
+      printf("pcap path=%s pkts=%" PRIu32 "\n", pcap_path, g_pcap_pkts);
+    }
   }
 
   const uint32_t psn_first = (uint32_t)psn & 0x00FFFFFFu;

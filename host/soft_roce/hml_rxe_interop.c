@@ -36,7 +36,9 @@
 #include "hml_verbs_rx.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -85,9 +87,19 @@ static void format_gid(const uint8_t gid[16], char out[64]) {
 }
 #endif
 
+static bool parse_u64_arg(const char *s, uint64_t *out) {
+  if (!s || *s == '\0' || strchr(s, '-') != NULL) return false;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long v = strtoull(s, &end, 0);
+  if (errno != 0 || end == s || *end != '\0') return false;
+  *out = (uint64_t)v;
+  return true;
+}
+
 static size_t frame_slot_stride(size_t frame_size) {
-  size_t s = ((frame_size + RXE_SLOT_STRIDE - 1u) / RXE_SLOT_STRIDE) * RXE_SLOT_STRIDE;
-  return s ? s : RXE_SLOT_STRIDE;
+  if (frame_size == 0u || frame_size > SIZE_MAX - (RXE_SLOT_STRIDE - 1u)) return 0u;
+  return ((frame_size + RXE_SLOT_STRIDE - 1u) / RXE_SLOT_STRIDE) * RXE_SLOT_STRIDE;
 }
 
 typedef struct interop_opts {
@@ -125,6 +137,10 @@ static int run_rx(const interop_opts *o) {
   }
 
   const size_t stride = frame_slot_stride(o->size);
+  if (stride == 0u || o->frames == 0u || stride > SIZE_MAX / (size_t)o->frames) {
+    fprintf(stderr, "hml_rxe_interop: invalid --size/--frames overflow\n");
+    return 1;
+  }
   size_t mr_bytes = stride * (size_t)o->frames;
   if (mr_bytes < 65536u) mr_bytes = 65536u;
 
@@ -189,7 +205,12 @@ static int run_rx(const interop_opts *o) {
 
   if (o->ready_file && o->ready_file[0] != '\0') {
     char tmp_path[512];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", o->ready_file);
+    int nw = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", o->ready_file);
+    if (nw < 0 || nw >= (int)sizeof(tmp_path)) {
+      fprintf(stderr, "hml_rxe_interop: FAIL --ready-file path too long\n");
+      hml_verbs_rx_close(rx);
+      return 1;
+    }
     FILE *fp = fopen(tmp_path, "w");
     if (!fp) {
       fprintf(stderr, "hml_rxe_interop: FAIL cannot open ready file %s\n", tmp_path);
@@ -260,6 +281,7 @@ static int run_rx(const interop_opts *o) {
       /* Verify every DMA-written byte in this frame's MR slot. */
       const uint8_t *slot = mr_buf + (size_t)completed * stride;
       hml_synth_pattern_fill(expected, o->size, (uint64_t)completed * (uint64_t)o->size, o->seed);
+      uint64_t frame_errors = 0u;
       for (size_t b = 0; b < o->size; b++) {
         if (slot[b] != expected[b]) {
           if (byte_errors < 5u) {
@@ -267,12 +289,13 @@ static int run_rx(const interop_opts *o) {
                     "hml_rxe_interop: MISMATCH frame=%u byte=%zu got=0x%02x want=0x%02x\n",
                     completed, b, (unsigned)slot[b], (unsigned)expected[b]);
           }
+          frame_errors++;
           byte_errors++;
         }
       }
       printf("RXE_FRAME idx=%u imm=0x%08" PRIx32 " last_pkt_bytes=%" PRIu32 " frame_bytes=%zu "
              "verify=%s\n",
-             completed, wc->imm_data, wc->byte_len, o->size, byte_errors == 0u ? "OK" : "FAIL");
+             completed, wc->imm_data, wc->byte_len, o->size, frame_errors == 0u ? "OK" : "FAIL");
       fflush(stdout);
       completed++;
     }
@@ -306,6 +329,11 @@ static int run_tx(const interop_opts *o) {
   }
 
   const size_t stride = frame_slot_stride(o->size);
+  if (stride == 0u || o->frames == 0u || stride > SIZE_MAX / (size_t)o->frames) {
+    fprintf(stderr, "hml_rxe_interop: invalid --size/--frames overflow\n");
+    return 1;
+  }
+  const size_t win_pages = ((stride * (size_t)o->frames) + 4095u) / 4096u;
   hml_dest_cfg dest;
   memset(&dest, 0, sizeof(dest));
   dest.kind = HML_XPORT_ROCEV2;
@@ -316,7 +344,7 @@ static int run_tx(const interop_opts *o) {
   dest.rkey = o->rkey;
   dest.remote_addr = o->va;
   dest.frame_size = (uint32_t)o->size;
-  dest.window_len = (uint16_t)((stride * (size_t)o->frames) / 4096u);
+  dest.window_len = (win_pages > UINT16_MAX) ? UINT16_MAX : (uint16_t)win_pages;
   dest.hop_limit = 64u;
 
   hml_xport_t x;
@@ -330,7 +358,12 @@ static int run_tx(const interop_opts *o) {
 
   hml_roce_posix_wire_register();
   (void)hml_roce_set_qp_type(&x, 0u /* UC */);
-  (void)hml_roce_set_pmtu(&x, o->pmtu);
+  st = hml_roce_set_pmtu(&x, o->pmtu);
+  if (st != HML_OK) {
+    fprintf(stderr, "hml_rxe_interop: FAIL hml_roce_set_pmtu(%zu) status=%d\n", o->pmtu, (int)st);
+    x.ops->close(&x);
+    return 1;
+  }
   (void)hml_roce_set_meta_mode(&x, false); /* Verbs-direct: 0x2B ImmDt on final data pkt */
 
   st = hml_roce_set_wire_mode(&x, o->wire_mode, o->src_ip, o->src_port);
@@ -383,8 +416,12 @@ static int run_tx(const interop_opts *o) {
     while (off < o->size) {
       size_t take = o->size - off;
       if (take > (size_t)HML_MAX_FRAG_PAYLOAD) take = (size_t)HML_MAX_FRAG_PAYLOAD;
-      st = hml_stream_send_frag(stream, buf + off, take, off == 0u, off + take == o->size,
-                                hml_clock_us());
+      for (int tries = 0; tries < 2000; tries++) {
+        st = hml_stream_send_frag(stream, buf + off, take, off == 0u, off + take == o->size,
+                                  hml_clock_us());
+        if (st != HML_ERR_AGAIN) break;
+        sleep_ms(1);
+      }
       if (st != HML_OK) {
         fprintf(stderr, "hml_rxe_interop: FAIL tx frame=%u off=%zu status=%d\n", f, off, (int)st);
         free(buf);
@@ -459,29 +496,60 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "--dst-ip") == 0 && i + 1 < argc) {
       if (!parse_ipv4(argv[++i], &o.dst_ip)) return 2;
     } else if (strcmp(a, "--port") == 0 && i + 1 < argc) {
-      o.dst_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v < 1u || v > 65535u) return 2;
+      o.dst_port = (uint16_t)v;
     } else if (strcmp(a, "--src-port") == 0 && i + 1 < argc) {
-      o.src_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > 65535u) return 2;
+      o.src_port = (uint16_t)v;
     } else if (strcmp(a, "--qp") == 0 && i + 1 < argc) {
-      o.qp = (uint32_t)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > 0xFFFFFFu) return 2;
+      o.qp = (uint32_t)v;
     } else if (strcmp(a, "--rkey") == 0 && i + 1 < argc) {
-      o.rkey = (uint32_t)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > UINT32_MAX) return 2;
+      o.rkey = (uint32_t)v;
     } else if (strcmp(a, "--va") == 0 && i + 1 < argc) {
-      o.va = (uint64_t)strtoull(argv[++i], NULL, 0);
+      if (!parse_u64_arg(argv[++i], &o.va)) return 2;
     } else if (strcmp(a, "--psn") == 0 && i + 1 < argc) {
-      o.psn = (uint32_t)strtoul(argv[++i], NULL, 0) & 0x00FFFFFFu;
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > 0xFFFFFFu) return 2;
+      o.psn = (uint32_t)v;
     } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
-      o.frames = (uint32_t)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v < 1u || v > 65535u) {
+        fprintf(stderr, "hml_rxe_interop: --frames must be in 1..65535\n");
+        return 2;
+      }
+      o.frames = (uint32_t)v;
     } else if (strcmp(a, "--size") == 0 && i + 1 < argc) {
-      o.size = (size_t)strtoull(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v < 1u || v > (uint64_t)HML_MAX_FRAME_SIZE) {
+        fprintf(stderr, "hml_rxe_interop: --size must be in 1..%u\n", (unsigned)HML_MAX_FRAME_SIZE);
+        return 2;
+      }
+      o.size = (size_t)v;
     } else if (strcmp(a, "--pmtu") == 0 && i + 1 < argc) {
-      o.pmtu = (size_t)strtoull(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v < 64u || v > 1024u) {
+        fprintf(stderr, "hml_rxe_interop: --pmtu must be in 64..1024 (QP path_mtu=IBV_MTU_1024)\n");
+        return 2;
+      }
+      o.pmtu = (size_t)v;
     } else if (strcmp(a, "--gid-idx") == 0 && i + 1 < argc) {
-      o.gid_idx = (uint8_t)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > 255u) return 2;
+      o.gid_idx = (uint8_t)v;
     } else if (strcmp(a, "--timeout-ms") == 0 && i + 1 < argc) {
-      o.timeout_ms = (unsigned)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > UINT_MAX) return 2;
+      o.timeout_ms = (unsigned)v;
     } else if (strcmp(a, "--inter-frame-ms") == 0 && i + 1 < argc) {
-      o.inter_frame_ms = (unsigned)strtoul(argv[++i], NULL, 0);
+      uint64_t v = 0;
+      if (!parse_u64_arg(argv[++i], &v) || v > UINT_MAX) return 2;
+      o.inter_frame_ms = (unsigned)v;
     } else if (strcmp(a, "--wire") == 0 && i + 1 < argc) {
       const char *wm = argv[++i];
       if (strcmp(wm, "udp") == 0) o.wire_mode = HML_ROCE_WIRE_UDP_PAYLOAD;

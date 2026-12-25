@@ -2,6 +2,7 @@
 
 #include "hml/hml_protocol.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,17 @@ static int g_verbose = 0;
 static int g_show_latency = 0;
 static uint64_t g_budget_us = 0; /* 0 = unset */
 static FILE *g_dump_fp = NULL;
+static int g_dump_err = 0;
+
+static int parse_u64_arg(const char *s, uint64_t *out) {
+  if (!s || *s == '\0' || strchr(s, '-') != NULL) return -1;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long v = strtoull(s, &end, 0);
+  if (errno != 0 || end == s || *end != '\0') return -1;
+  *out = (uint64_t)v;
+  return 0;
+}
 
 static void on_signal(int sig) {
   (void)sig;
@@ -23,9 +35,12 @@ static void on_data(void *ctx, uint16_t stream_id, uint32_t frame_seq,
   (void)ctx;
   (void)stream_id;
   (void)frame_seq;
-  if (g_dump_fp && frame_data && frame_bytes > 0) {
-    fwrite(frame_data, 1, frame_bytes, g_dump_fp);
-    fflush(g_dump_fp);
+  if (g_dump_fp && !g_dump_err && frame_data && frame_bytes > 0) {
+    if (fwrite(frame_data, 1, frame_bytes, g_dump_fp) != frame_bytes || fflush(g_dump_fp) != 0) {
+      fprintf(stderr, "hml_host: write error on dump file\n");
+      g_dump_err = 1;
+      g_stop = 1;
+    }
   }
 }
 
@@ -136,26 +151,25 @@ int main(int argc, char **argv) {
   size_t max_frame = (size_t)HML_MAX_FRAME_SIZE;
   int periodic = 0;
   int clock_synced = 0;
+  const char *dump_path = NULL;
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
+    uint64_t v = 0;
     if (strcmp(a, "--port") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v <= 0 || v > 65535) {
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > 65535u) {
         fprintf(stderr, "hml_host: bad --port\n");
         return 2;
       }
       port = (uint16_t)v;
     } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) {
+      if (parse_u64_arg(argv[++i], &v) != 0) {
         fprintf(stderr, "hml_host: bad --frames\n");
         return 2;
       }
-      want_frames = (uint64_t)v;
+      want_frames = v;
     } else if (strcmp(a, "--max-frame") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v <= 0) {
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > (uint64_t)HML_MAX_FRAME_SIZE) {
         fprintf(stderr, "hml_host: bad --max-frame\n");
         return 2;
       }
@@ -169,25 +183,27 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "--clock-synced") == 0) {
       clock_synced = 1;
     } else if (strcmp(a, "--budget-us") == 0 && i + 1 < argc) {
-      long v = strtol(argv[++i], NULL, 0);
-      if (v < 0) {
+      if (parse_u64_arg(argv[++i], &v) != 0) {
         fprintf(stderr, "hml_host: bad --budget-us\n");
         return 2;
       }
-      g_budget_us = (uint64_t)v;
+      g_budget_us = v;
     } else if (strcmp(a, "--dump") == 0 && i + 1 < argc) {
-      const char *path = argv[++i];
-      g_dump_fp = fopen(path, "wb");
-      if (!g_dump_fp) {
-        fprintf(stderr, "hml_host: cannot open dump file '%s'\n", path);
-        return 2;
-      }
+      dump_path = argv[++i];
     } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
       usage(argv[0]);
       return 0;
     } else {
       fprintf(stderr, "hml_host: unknown argument '%s'\n", a);
       usage(argv[0]);
+      return 2;
+    }
+  }
+
+  if (dump_path) {
+    g_dump_fp = fopen(dump_path, "wb");
+    if (!g_dump_fp) {
+      fprintf(stderr, "hml_host: cannot open dump file '%s'\n", dump_path);
       return 2;
     }
   }
@@ -235,7 +251,11 @@ int main(int argc, char **argv) {
 
   print_summary(h);
   print_latency_verdict(h, g_budget_us);
-  if (g_dump_fp) fclose(g_dump_fp);
+  if (g_dump_fp) {
+    if (fclose(g_dump_fp) != 0) g_dump_err = 1;
+    g_dump_fp = NULL;
+  }
+  if (g_dump_err) rc = 1;
   hml_host_close(h);
   return rc;
 }

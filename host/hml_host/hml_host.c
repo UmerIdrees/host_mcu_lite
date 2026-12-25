@@ -78,7 +78,7 @@ hml_status hml_host_poll(hml_host_t *h, int timeout_ms) {
   hml_status st = hml_sock_recv(h->sock, h->buf, (size_t)HML_MAX_FRAG_SIZE, &n, timeout_ms);
   if (st != HML_OK) {
     if (st == HML_ERR_TIMEOUT) return HML_ERR_TIMEOUT;
-    if (st == HML_ERR_AGAIN) return HML_OK; /* interrupted or nothing left to read */
+    if (st == HML_ERR_AGAIN) return (timeout_ms == 0) ? HML_ERR_TIMEOUT : HML_ERR_AGAIN;
     return st;
   }
   (void)hml_reasm_feed_datagram(h->reasm, h->buf, n);

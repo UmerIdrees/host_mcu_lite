@@ -16,6 +16,7 @@
 #include "src/control/hml_control.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,11 +73,13 @@ static void test_verbs_rx_lifecycle(void) {
   CHECK(info.remote_addr != 0, "remote_addr assigned (0x%llx)", (unsigned long long)info.remote_addr);
   CHECK(info.buffer_size == 131072, "buffer size matches");
 
-  /* Connect QP to remote peer */
+  /* Connect QP to remote peer with distinct remote_psn to verify export_dest uses rq_psn */
   uint8_t rem_gid[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4};
-  CHECK_OK(hml_verbs_rx_connect(rx, 0x20002, rem_gid, 0x1000));
+  CHECK_OK(hml_verbs_rx_connect(rx, 0x20002, rem_gid, 0x2345));
   CHECK_OK(hml_verbs_rx_get_info(rx, &info));
   CHECK(info.qp_state == HML_VERBS_QPS_RTS, "QP transitioned to RTS");
+  CHECK(hml_verbs_rx_connect(rx, 0x20003, rem_gid, 0x3456) == HML_ERR_STATE,
+        "connect on already-RTS QP returns HML_ERR_STATE");
 
   /* Export destination configuration */
   hml_dest_cfg dest;
@@ -87,6 +90,8 @@ static void test_verbs_rx_lifecycle(void) {
   CHECK(dest.rkey == info.rkey, "dest.rkey matches MR rkey");
   CHECK(dest.remote_addr == info.remote_addr, "dest.remote_addr matches VA");
   CHECK(dest.frame_size == 9000, "dest.frame_size is 9000");
+  CHECK(dest.psn == 0x2345u, "dest.psn exports remote_psn (rq_psn), got 0x%x", dest.psn);
+  CHECK(dest.window_len == 32u, "dest.window_len = 131072/4096 = 32, got %u", dest.window_len);
 
   /* Buffer access */
   uint8_t *buf = hml_verbs_rx_get_buffer(rx);
@@ -102,7 +107,9 @@ static void test_verbs_rx_lifecycle(void) {
   CHECK(hml_verbs_poll_cq(rx, 1, NULL) == -(int)HML_ERR_ARG,
         "poll_cq(wc_list=NULL) returns negative HML_ERR_ARG");
 
-  /* Bounds & uint64_t wraparound guards on simulate_write_imm */
+  /* Bounds, NULL src, & uint64_t wraparound guards on simulate_write_imm */
+  CHECK(hml_verbs_simulate_write_imm(rx, 0, NULL, 4, 0x99) == HML_ERR_ARG,
+        "simulate_write_imm rejects NULL src with len > 0");
   CHECK(hml_verbs_simulate_write_imm(rx, UINT64_MAX, "X", 1, 0x99) == HML_ERR_TOOLARGE,
         "simulate_write_imm rejects uint64_t offset+len wraparound");
   CHECK(hml_verbs_simulate_write_imm(rx, 131072, "X", 1, 0x99) == HML_ERR_TOOLARGE,
@@ -144,6 +151,27 @@ static void test_verbs_rx_lifecycle(void) {
   }
 
   hml_verbs_rx_close(rx);
+
+  /* Explicit PSN=0 and small (<4 KiB) MR window_len=1 check */
+  {
+    hml_verbs_cfg c0;
+    hml_verbs_cfg_default(&c0);
+    c0.force_emulation = true;
+    c0.local_psn = 0u;
+    c0.remote_psn = 0u;
+    c0.buffer_size = 2048u;
+    hml_verbs_rx_t *rx0 = NULL;
+    CHECK_OK(hml_verbs_rx_open(&rx0, &c0));
+    hml_verbs_info i0;
+    CHECK_OK(hml_verbs_rx_get_info(rx0, &i0));
+    CHECK(i0.local_psn == 0u, "local_psn=0 must be preserved (got 0x%x)", i0.local_psn);
+    hml_dest_cfg d0;
+    CHECK_OK(hml_verbs_rx_export_dest(rx0, 0x7F000001u, 1024u, &d0));
+    CHECK(d0.psn == 0u, "remote_psn=0 must be preserved (got 0x%x)", d0.psn);
+    CHECK(d0.window_len == 1u, "2048 B MR rounds up to window_len=1 (got %u)", d0.window_len);
+    hml_verbs_rx_close(rx0);
+  }
+
   printf("  [PASS] Verbs receiver lifecycle complete.\n");
 }
 
@@ -241,12 +269,12 @@ static void test_verbs_rx_probe(void) {
 typedef struct {
   hml_control_t *ctl;
   uint16_t port;
-  volatile int run;
+  atomic_int run;
 } server_thread_ctx_t;
 
 static void *server_thread_fn(void *arg) {
   server_thread_ctx_t *s = (server_thread_ctx_t *)arg;
-  while (s->run) {
+  while (atomic_load(&s->run)) {
     hml_control_poll(s->ctl, 10);
   }
   return NULL;
@@ -275,10 +303,10 @@ static void test_control_client_verbs_integration(void) {
   server_thread_ctx_t sctx;
   sctx.ctl = ctl;
   sctx.port = ctrl_port;
-  sctx.run = 1;
+  atomic_store(&sctx.run, 1);
 
   pthread_t tid;
-  pthread_create(&tid, NULL, server_thread_fn, &sctx);
+  CHECK(pthread_create(&tid, NULL, server_thread_fn, &sctx) == 0, "pthread_create server thread");
   test_sleep_ms(20); /* 20 ms */
 
   /* Open host client */
@@ -337,7 +365,7 @@ static void test_control_client_verbs_integration(void) {
   hml_verbs_rx_close(rx);
   hml_client_close(cli);
 
-  sctx.run = 0;
+  atomic_store(&sctx.run, 0);
   pthread_join(tid, NULL);
   hml_control_close(ctl);
 

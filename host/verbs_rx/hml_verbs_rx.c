@@ -154,8 +154,8 @@ static hml_status modify_qp_to_rtr(struct ibv_qp *qp, hml_verbs_qp_type_t qp_typ
   memset(&attr, 0, sizeof(attr));
   attr.qp_state           = IBV_QPS_RTR;
   attr.path_mtu           = IBV_MTU_1024;
-  attr.dest_qp_num        = remote_qp;
-  attr.rq_psn             = remote_psn;
+  attr.dest_qp_num        = remote_qp & 0x00FFFFFFu;
+  attr.rq_psn             = remote_psn & 0x00FFFFFFu;
   attr.ah_attr.is_global  = 1;
   attr.ah_attr.port_num   = port;
   attr.ah_attr.sl         = sl;
@@ -185,7 +185,7 @@ static hml_status modify_qp_to_rts(struct ibv_qp *qp, hml_verbs_qp_type_t qp_typ
   struct ibv_qp_attr attr;
   memset(&attr, 0, sizeof(attr));
   attr.qp_state = IBV_QPS_RTS;
-  attr.sq_psn   = local_psn;
+  attr.sq_psn   = local_psn & 0x00FFFFFFu;
 
   int flags = IBV_QP_STATE | IBV_QP_SQ_PSN;
   if (qp_type == HML_VERBS_QP_RC) {
@@ -237,8 +237,8 @@ hml_status hml_verbs_rx_open(hml_verbs_rx_t **out, const hml_verbs_cfg *cfg) {
   }
 
   rx->remote_addr = (uint64_t)(uintptr_t)rx->buffer;
-  rx->local_psn   = rx->cfg.local_psn ? rx->cfg.local_psn : 0x1000;
-  rx->remote_psn  = rx->cfg.remote_psn ? rx->cfg.remote_psn : 0x1000;
+  rx->local_psn   = rx->cfg.local_psn & 0x00FFFFFFu;
+  rx->remote_psn  = rx->cfg.remote_psn & 0x00FFFFFFu;
   rx->remote_qp   = rx->cfg.remote_qp;
   rx->qp_type     = rx->cfg.qp_type;
   memcpy(rx->remote_gid, rx->cfg.remote_gid, 16);
@@ -286,7 +286,9 @@ hml_status hml_verbs_rx_open(hml_verbs_rx_t **out, const hml_verbs_cfg *cfg) {
             rx->mr = ibv_reg_mr(rx->pd, rx->buffer, rx->buffer_size, access);
             rx->dummy_mr = ibv_reg_mr(rx->pd, rx->dummy_buf, sizeof(rx->dummy_buf),
                                       IBV_ACCESS_LOCAL_WRITE);
-            rx->cq = ibv_create_cq(rx->ctx, (int)rx->cfg.cq_depth, NULL, NULL, 0);
+            uint32_t cqe = rx->cfg.cq_depth ? rx->cfg.cq_depth : 128u;
+            if (cqe > 65536u) cqe = 65536u;
+            rx->cq = ibv_create_cq(rx->ctx, (int)cqe, NULL, NULL, 0);
 
             if (!rx->mr || !rx->dummy_mr || !rx->cq) {
               try_native = false;
@@ -327,24 +329,31 @@ hml_status hml_verbs_rx_open(hml_verbs_rx_t **out, const hml_verbs_cfg *cfg) {
 
                   rx->cfg.gid_idx = select_ipv4_rocev2_gid_idx(rx->ctx, rx->dev_name,
                                                                attr.port_num, rx->cfg.gid_idx);
-                  (void)ibv_query_gid(rx->ctx, attr.port_num, rx->cfg.gid_idx,
-                                      (union ibv_gid *)rx->local_gid);
+                  union ibv_gid tmp_gid;
+                  memset(&tmp_gid, 0, sizeof(tmp_gid));
+                  if (ibv_query_gid(rx->ctx, attr.port_num, rx->cfg.gid_idx, &tmp_gid) == 0) {
+                    memcpy(rx->local_gid, tmp_gid.raw, 16);
+                  }
 
                   /* Pre-post receive WRs to catch incoming Immediate Data */
-                  uint32_t to_post = rx->cfg.max_rx_wr ? rx->cfg.max_rx_wr : 64;
-                  if (to_post > 64) to_post = 64;
+                  uint32_t to_post = rx->cfg.max_rx_wr ? rx->cfg.max_rx_wr : 128u;
+                  if (to_post > qp_init.cap.max_recv_wr) to_post = qp_init.cap.max_recv_wr;
                   for (uint32_t i = 0; i < to_post; i++) {
                     (void)hml_verbs_post_recv(rx, (uint64_t)(i + 1));
                   }
 
                   /* If remote QP was specified, complete transition to RTS */
+                  hml_status conn_st = HML_OK;
                   if (rx->remote_qp != 0) {
-                    (void)hml_verbs_rx_connect(rx, rx->remote_qp, rx->remote_gid, rx->remote_psn);
+                    conn_st = hml_verbs_rx_connect(rx, rx->remote_qp, rx->remote_gid,
+                                                   rx->remote_psn);
                   }
-
-                  rx->is_emulated = false;
-                  *out = rx;
-                  return HML_OK;
+                  if (conn_st == HML_OK) {
+                    rx->is_emulated = false;
+                    *out = rx;
+                    return HML_OK;
+                  }
+                  try_native = false;
                 }
               }
             }
@@ -390,14 +399,19 @@ hml_status hml_verbs_rx_open(hml_verbs_rx_t **out, const hml_verbs_cfg *cfg) {
   rx->local_gid[15] = 0x13;
 
   /* Pre-post initial receive WR slots */
-  uint32_t to_post = rx->cfg.max_rx_wr ? rx->cfg.max_rx_wr : 64;
-  if (to_post > 64) to_post = 64;
+  uint32_t to_post = rx->cfg.max_rx_wr ? rx->cfg.max_rx_wr : 128u;
+  if (to_post > HML_VERBS_MAX_RX_WR) to_post = HML_VERBS_MAX_RX_WR;
   for (uint32_t i = 0; i < to_post; i++) {
     (void)hml_verbs_post_recv(rx, (uint64_t)(i + 1));
   }
 
   if (rx->remote_qp != 0) {
-    (void)hml_verbs_rx_connect(rx, rx->remote_qp, rx->remote_gid, rx->remote_psn);
+    hml_status cst = hml_verbs_rx_connect(rx, rx->remote_qp, rx->remote_gid, rx->remote_psn);
+    if (cst != HML_OK) {
+      if (rx->buffer_allocated && rx->buffer) free(rx->buffer);
+      free(rx);
+      return cst;
+    }
   }
 
   *out = rx;
@@ -406,29 +420,39 @@ hml_status hml_verbs_rx_open(hml_verbs_rx_t **out, const hml_verbs_cfg *cfg) {
 
 hml_status hml_verbs_rx_connect(hml_verbs_rx_t *rx, uint32_t remote_qp,
                                 const uint8_t *remote_gid, uint32_t remote_psn) {
-  if (!rx) return HML_ERR_ARG;
+  if (!rx || remote_qp == 0u) return HML_ERR_ARG;
+  if (rx->qp_state != HML_VERBS_QPS_INIT) return HML_ERR_STATE;
 
-  rx->remote_qp  = remote_qp;
-  rx->remote_psn = remote_psn;
-  if (remote_gid && remote_gid != rx->remote_gid) {
-    memcpy(rx->remote_gid, remote_gid, 16);
+  const uint32_t psn24 = remote_psn & 0x00FFFFFFu;
+  uint8_t gid_copy[16];
+  if (remote_gid) {
+    memcpy(gid_copy, remote_gid, 16);
+  } else {
+    memcpy(gid_copy, rx->remote_gid, 16);
   }
 
 #if VERBS_NATIVE
   if (!rx->is_emulated && rx->qp) {
     hml_status st = modify_qp_to_rtr(rx->qp, rx->qp_type, rx->cfg.ib_port ? rx->cfg.ib_port : 1,
                                      rx->cfg.gid_idx, rx->cfg.hop_limit, rx->cfg.sl,
-                                     remote_qp, remote_psn, rx->remote_gid);
+                                     remote_qp, psn24, gid_copy);
     if (st != HML_OK) return st;
+    rx->qp_state = HML_VERBS_QPS_RTR;
 
     st = modify_qp_to_rts(rx->qp, rx->qp_type, rx->local_psn);
     if (st != HML_OK) return st;
 
+    rx->remote_qp = remote_qp;
+    rx->remote_psn = psn24;
+    memcpy(rx->remote_gid, gid_copy, 16);
     rx->qp_state = HML_VERBS_QPS_RTS;
     return HML_OK;
   }
 #endif
 
+  rx->remote_qp = remote_qp;
+  rx->remote_psn = psn24;
+  memcpy(rx->remote_gid, gid_copy, 16);
   rx->qp_state = HML_VERBS_QPS_RTS;
   return HML_OK;
 }
@@ -480,8 +504,12 @@ int hml_verbs_poll_cq(hml_verbs_rx_t *rx, int max_entries, hml_verbs_wc *wc_list
       rx->cqe_head = (rx->cqe_head + 1) % HML_VERBS_MAX_CQE;
       rx->cqe_count--;
 
-      if (rx->cfg.auto_repost_recv && wc_list[reaped].status == HML_VERBS_WC_SUCCESS) {
-        (void)hml_verbs_post_recv(rx, wc_list[reaped].wr_id);
+      /* Repost simulated WR slot into emulation ring only (never push extra hardware WRs). */
+      if (rx->cfg.auto_repost_recv && wc_list[reaped].status == HML_VERBS_WC_SUCCESS &&
+          rx->rx_wr_count < HML_VERBS_MAX_RX_WR) {
+        rx->rx_wr_ids[rx->rx_wr_tail] = wc_list[reaped].wr_id;
+        rx->rx_wr_tail = (rx->rx_wr_tail + 1) % HML_VERBS_MAX_RX_WR;
+        rx->rx_wr_count++;
       }
       reaped++;
     }
@@ -496,17 +524,27 @@ int hml_verbs_poll_cq(hml_verbs_rx_t *rx, int max_entries, hml_verbs_wc *wc_list
     if (n < 0) return -(int)HML_ERR_IO;
 
     for (int i = 0; i < n; i++) {
-      wc_list[i].wr_id    = ibv_wcs[i].wr_id;
-      wc_list[i].byte_len = ibv_wcs[i].byte_len;
-      wc_list[i].qp_num   = ibv_wcs[i].qp_num;
-      wc_list[i].imm_data = ntohl(ibv_wcs[i].imm_data);
-      wc_list[i].status   = (ibv_wcs[i].status == IBV_WC_SUCCESS) ?
-                            HML_VERBS_WC_SUCCESS : HML_VERBS_WC_GENERAL_ERR;
-      wc_list[i].opcode   = (ibv_wcs[i].opcode == IBV_WC_RECV_RDMA_WITH_IMM) ?
-                            HML_VERBS_WC_RECV_RDMA_WITH_IMM : HML_VERBS_WC_RECV;
-
-      if (rx->cfg.auto_repost_recv && ibv_wcs[i].status == IBV_WC_SUCCESS) {
-        (void)hml_verbs_post_recv(rx, ibv_wcs[i].wr_id);
+      memset(&wc_list[i], 0, sizeof(wc_list[i]));
+      wc_list[i].wr_id  = ibv_wcs[i].wr_id;
+      wc_list[i].qp_num = ibv_wcs[i].qp_num;
+      if (ibv_wcs[i].status == IBV_WC_SUCCESS) {
+        wc_list[i].status   = HML_VERBS_WC_SUCCESS;
+        wc_list[i].byte_len = ibv_wcs[i].byte_len;
+        wc_list[i].imm_data = ntohl(ibv_wcs[i].imm_data);
+        wc_list[i].opcode   = (ibv_wcs[i].opcode == IBV_WC_RECV_RDMA_WITH_IMM)
+                                  ? HML_VERBS_WC_RECV_RDMA_WITH_IMM
+                                  : HML_VERBS_WC_RECV;
+        if (rx->cfg.auto_repost_recv) {
+          (void)hml_verbs_post_recv(rx, ibv_wcs[i].wr_id);
+        }
+      } else if (ibv_wcs[i].status == IBV_WC_LOC_LEN_ERR) {
+        wc_list[i].status = HML_VERBS_WC_LOC_LEN_ERR;
+      } else if (ibv_wcs[i].status == IBV_WC_REM_ACCESS_ERR) {
+        wc_list[i].status = HML_VERBS_WC_REM_ACC_ERR;
+      } else if (ibv_wcs[i].status == IBV_WC_WR_FLUSH_ERR) {
+        wc_list[i].status = HML_VERBS_WC_WR_FLUSH_ERR;
+      } else {
+        wc_list[i].status = HML_VERBS_WC_GENERAL_ERR;
       }
     }
     return n;
@@ -552,8 +590,11 @@ hml_status hml_verbs_rx_export_dest(const hml_verbs_rx_t *rx, uint32_t ipv4,
   out_dest->rkey        = rx->rkey;
   out_dest->remote_addr = rx->remote_addr;
   out_dest->frame_size  = frame_size;
-  out_dest->window_len  = (uint16_t)(rx->buffer_size / 4096u);
-  out_dest->psn         = rx->local_psn;
+  {
+    size_t pages = (rx->buffer_size + 4095u) / 4096u;
+    out_dest->window_len = (pages > UINT16_MAX) ? UINT16_MAX : (uint16_t)pages;
+  }
+  out_dest->psn         = rx->remote_psn & 0x00FFFFFFu;
   out_dest->hop_limit   = rx->cfg.hop_limit ? rx->cfg.hop_limit : 64;
   return HML_OK;
 }
@@ -569,11 +610,14 @@ size_t hml_verbs_rx_get_buffer_size(const hml_verbs_rx_t *rx) {
 hml_status hml_verbs_simulate_write_imm(hml_verbs_rx_t *rx, uint64_t offset,
                                         const void *src, size_t len,
                                         uint32_t imm_data) {
-  if (!rx) return HML_ERR_ARG;
+  if (!rx || (!src && len > 0)) return HML_ERR_ARG;
   if (offset > (uint64_t)rx->buffer_size || len > (size_t)((uint64_t)rx->buffer_size - offset))
     return HML_ERR_TOOLARGE;
+  if (rx->cqe_count >= HML_VERBS_MAX_CQE) {
+    return HML_ERR_BUSY;
+  }
 
-  if (src && len > 0) {
+  if (len > 0) {
     memcpy(rx->buffer + offset, src, len);
   }
 
@@ -582,10 +626,6 @@ hml_status hml_verbs_simulate_write_imm(hml_verbs_rx_t *rx, uint64_t offset,
     wr_id = rx->rx_wr_ids[rx->rx_wr_head];
     rx->rx_wr_head = (rx->rx_wr_head + 1) % HML_VERBS_MAX_RX_WR;
     rx->rx_wr_count--;
-  }
-
-  if (rx->cqe_count >= HML_VERBS_MAX_CQE) {
-    return HML_ERR_BUSY;
   }
 
   hml_verbs_wc *wc = &rx->cqe_queue[rx->cqe_tail];

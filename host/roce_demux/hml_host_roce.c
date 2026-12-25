@@ -60,10 +60,11 @@ static void on_frame(void *vctx, uint32_t frame_seq, const uint8_t *frame, size_
 }
 
 static int arg_u64(const char *s, uint64_t *out) {
+  if (!s || *s == '\0' || strchr(s, '-') != NULL) return -1;
   char *end = NULL;
   errno = 0;
   unsigned long long v = strtoull(s, &end, 0);
-  if (errno != 0 || !end || *end != '\0') return -1;
+  if (errno != 0 || end == s || *end != '\0') return -1;
   *out = (uint64_t)v;
   return 0;
 }
@@ -84,6 +85,10 @@ int main(int argc, char **argv) {
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
+    if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+      usage(argv[0]);
+      return 0;
+    }
     if (strcmp(a, "--verbose") == 0) {
       hc.verbose = 1;
       continue;
@@ -92,7 +97,15 @@ int main(int argc, char **argv) {
       cfg.verify_icrc = false;
       continue;
     }
+    if (strcmp(a, "--port") != 0 && strcmp(a, "--window-base") != 0 &&
+        strcmp(a, "--window-len") != 0 && strcmp(a, "--frame-size") != 0 &&
+        strcmp(a, "--rkey") != 0 && strcmp(a, "--qp") != 0 && strcmp(a, "--frames") != 0) {
+      fprintf(stderr, "hml_host_roce: unknown option %s\n", a);
+      usage(argv[0]);
+      return 2;
+    }
     if (i + 1 >= argc) {
+      fprintf(stderr, "hml_host_roce: %s needs a value\n", a);
       usage(argv[0]);
       return 2;
     }
@@ -102,23 +115,39 @@ int main(int argc, char **argv) {
       return 2;
     }
     if (strcmp(a, "--port") == 0) {
+      if (v < 1u || v > 65535u) {
+        fprintf(stderr, "hml_host_roce: --port out of range (1..65535)\n");
+        return 2;
+      }
       cfg.udp_port = (uint16_t)v;
     } else if (strcmp(a, "--window-base") == 0) {
       cfg.window_base = v;
     } else if (strcmp(a, "--window-len") == 0) {
+      if (v < 1u || v > UINT32_MAX) {
+        fprintf(stderr, "hml_host_roce: --window-len out of range\n");
+        return 2;
+      }
       cfg.window_len_bytes = (uint32_t)v;
     } else if (strcmp(a, "--frame-size") == 0) {
+      if (v < 1u || v > UINT32_MAX) {
+        fprintf(stderr, "hml_host_roce: --frame-size out of range\n");
+        return 2;
+      }
       cfg.frame_size = (uint32_t)v;
     } else if (strcmp(a, "--rkey") == 0) {
+      if (v > UINT32_MAX) {
+        fprintf(stderr, "hml_host_roce: --rkey out of range\n");
+        return 2;
+      }
       cfg.rkey = (uint32_t)v;
     } else if (strcmp(a, "--qp") == 0) {
+      if (v > 0xFFFFFFu) {
+        fprintf(stderr, "hml_host_roce: --qp out of 24-bit range\n");
+        return 2;
+      }
       cfg.dest_qp = (uint32_t)v;
     } else if (strcmp(a, "--frames") == 0) {
       want_frames = v;
-    } else {
-      fprintf(stderr, "hml_host_roce: unknown option %s\n", a);
-      usage(argv[0]);
-      return 2;
     }
     hc.frame_size = cfg.frame_size;
   }

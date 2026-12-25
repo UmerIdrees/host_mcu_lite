@@ -54,7 +54,13 @@ static hml_status posix_wire_open(hml_roce_wire_mode mode, uint32_t dst_ip, uint
 #if defined(IP_MTU_DISCOVER) && defined(IP_PMTUDISC_DO)
     /* RFC 6864: DF=1 forces Linux to emit ip_id=0, matching Annex A17 ICRC. */
     int pmtu_do = IP_PMTUDISC_DO;
-    (void)setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu_do, sizeof(pmtu_do));
+    if (setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu_do, sizeof(pmtu_do)) < 0) {
+      (void)close(fd);
+      return HML_ERR_NOTSUP;
+    }
+#else
+    (void)close(fd);
+    return HML_ERR_NOTSUP;
 #endif
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
@@ -73,6 +79,10 @@ static hml_status posix_wire_open(hml_roce_wire_mode mode, uint32_t dst_ip, uint
     if (src_ip == 0u) {
       src_ip = posix_resolve_src_ip(dst_ip, dst_port);
     }
+    if (src_ip == 0u) {
+      (void)close(fd);
+      return HML_ERR_IO;
+    }
   } else if (mode == HML_ROCE_WIRE_RAW_IP) {
     fd = socket(AF_INET, SOCK_RAW, IPPROTO_RAW);
     if (fd < 0) return HML_ERR_IO;
@@ -83,6 +93,10 @@ static hml_status posix_wire_open(hml_roce_wire_mode mode, uint32_t dst_ip, uint
     }
     if (src_ip == 0u) {
       src_ip = posix_resolve_src_ip(dst_ip, dst_port);
+    }
+    if (src_ip == 0u) {
+      (void)close(fd);
+      return HML_ERR_IO;
     }
   } else {
     return HML_ERR_ARG;
@@ -112,7 +126,9 @@ static hml_status posix_wire_send(void *ctx, hml_roce_wire_mode mode, uint32_t d
 
   if (mode == HML_ROCE_WIRE_RAW_IP) {
     ssize_t r = sendto(w->fd, dg, len, 0, (const struct sockaddr *)&dst, sizeof(dst));
-    if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? HML_ERR_AGAIN : HML_ERR_IO;
+    if (r < 0)
+      return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? HML_ERR_AGAIN
+                                                                         : HML_ERR_IO;
     return ((size_t)r == len) ? HML_OK : HML_ERR_IO;
   }
 
@@ -122,7 +138,9 @@ static hml_status posix_wire_send(void *ctx, hml_roce_wire_mode mode, uint32_t d
     const uint8_t *ib = dg + HML_ROCE_OFF_BTH;
     const size_t ib_len = len - HML_ROCE_IC_HDR_LEN;
     ssize_t r = sendto(w->fd, ib, ib_len, 0, (const struct sockaddr *)&dst, sizeof(dst));
-    if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? HML_ERR_AGAIN : HML_ERR_IO;
+    if (r < 0)
+      return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? HML_ERR_AGAIN
+                                                                         : HML_ERR_IO;
     return ((size_t)r == ib_len) ? HML_OK : HML_ERR_IO;
   }
 

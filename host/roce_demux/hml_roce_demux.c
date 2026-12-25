@@ -83,6 +83,7 @@ struct hml_roce_rx {
   uint32_t last_psn;
   bool have_last_frame;
   uint32_t last_frame_seq;
+  uint64_t writes_in_frame;
 };
 
 /*
@@ -200,10 +201,12 @@ static void rx_meta(hml_roce_rx_t *r, const uint8_t *m, uint32_t len) {
     r->st.meta_drops++;
     return;
   }
-  /* A frame is never delivered twice. */
-  if (r->have_last_frame && frame_seq == r->last_frame_seq) return;
+  /* A duplicate meta packet with no new data writes is never delivered twice;
+   * a restarted stream carrying new writes with the same frame_seq IS delivered. */
+  if (r->have_last_frame && frame_seq == r->last_frame_seq && r->writes_in_frame == 0u) return;
   if (frame_bytes > r->cfg.frame_size || frame_bytes > r->cfg.window_len_bytes) {
     r->st.meta_drops++;
+    r->writes_in_frame = 0u;
     memset(r->win, 0, r->cfg.window_len_bytes);
     return;
   }
@@ -211,12 +214,14 @@ static void rx_meta(hml_roce_rx_t *r, const uint8_t *m, uint32_t len) {
   uint32_t crc = rx_crc32_all(r->win, frame_bytes);
   if (crc != frame_crc) {
     r->st.meta_drops++;
+    r->writes_in_frame = 0u;
     memset(r->win, 0, r->cfg.window_len_bytes);
     return;
   }
 
   r->have_last_frame = true;
   r->last_frame_seq = frame_seq;
+  r->writes_in_frame = 0u;
   r->st.eof_frames++;
   if (r->cb) r->cb(r->cb_ctx, frame_seq, r->win, frame_bytes, crc);
   memset(r->win, 0, r->cfg.window_len_bytes);
@@ -235,6 +240,16 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
     r->st.proto_err++;
     return;
   }
+  size_t ip_tot_len = hml_get_be16(d + 2);
+  if (ip_tot_len < ihl + HML_RX_UDP_LEN || ip_tot_len > n) {
+    r->st.proto_err++;
+    return;
+  }
+  if ((hml_get_be16(d + 6) & 0x3FFFu) != 0u) {
+    /* Fragmented IPv4 datagram: RoCEv2 packets must not be fragmented. */
+    r->st.proto_err++;
+    return;
+  }
   if (d[9] != HML_RX_PROTO_UDP) {
     r->st.proto_err++;
     return;
@@ -246,12 +261,11 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
     return;
   }
   size_t ulen = hml_get_be16(udp + 4);
-  if (ulen < HML_RX_UDP_LEN) {
+  if (ulen < HML_RX_UDP_LEN || ihl + ulen > ip_tot_len) {
     r->st.proto_err++;
     return;
   }
   size_t paylen = ulen - HML_RX_UDP_LEN;
-  if (ihl + ulen > n) paylen = n - ihl - HML_RX_UDP_LEN; /* truncated on the wire */
 
   const size_t fixed = HML_RX_BTH_LEN + HML_RX_RETH_LEN;
   if (paylen < fixed + HML_RX_ICRC_LEN) {
@@ -362,6 +376,7 @@ static void rx_datagram(hml_roce_rx_t *r, const uint8_t *d, size_t n) {
   if (wlen > 0u) {
     memcpy(r->win + (size_t)(va - r->cfg.window_base), pay, wlen);
   }
+  r->writes_in_frame++;
   r->st.writes++;
   r->st.bytes += wlen;
 }
@@ -374,7 +389,9 @@ hml_status hml_roce_rx_open(hml_roce_rx_t **out, const hml_roce_cfg *cfg, hml_ro
   *out = NULL;
   if (cfg->window_len_bytes == 0 || cfg->window_len_bytes > HML_RX_MAX_WINDOW) return HML_ERR_ARG;
   if (cfg->udp_port == 0) return HML_ERR_ARG;
-  if (cfg->frame_size == 0) return HML_ERR_ARG; /* meta slot would alias the data window */
+  if (cfg->frame_size == 0 || cfg->frame_size > cfg->window_len_bytes) return HML_ERR_ARG;
+  if (cfg->window_base > UINT64_MAX - (uint64_t)cfg->window_len_bytes) return HML_ERR_ARG;
+  if ((cfg->dest_qp & ~HML_RX_QPN_MASK) != 0u) return HML_ERR_ARG;
 
   hml_roce_rx_t *r = (hml_roce_rx_t *)calloc(1, sizeof(*r));
   if (!r) return HML_ERR_NOMEM;

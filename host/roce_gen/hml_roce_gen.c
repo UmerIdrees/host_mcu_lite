@@ -48,6 +48,7 @@ hml_status hml_roce_gen_xport_open(hml_roce_gen_xport *g, const hml_dest_cfg *de
   /* T0 fallback: the same destination, sent as ordinary HML frame datagrams. */
   hml_dest_cfg t0 = *dest;
   t0.kind = HML_XPORT_UDP;
+  if (t0.udp_port == 0u) t0.udp_port = (uint16_t)HML_DATA_PORT;
   memset(&x, 0, sizeof(x));
   x.ops = hml_udp_ops();
 

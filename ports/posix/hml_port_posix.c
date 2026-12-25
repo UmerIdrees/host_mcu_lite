@@ -86,7 +86,10 @@ hml_status hml_sock_set_dest(hml_sock_t *s, uint32_t ip, uint16_t port) {
 hml_status hml_sock_send(hml_sock_t *s, const void *buf, size_t n) {
   if (!s || (!buf && n)) return HML_ERR_ARG;
   ssize_t r = sendto(s->fd, buf, n, 0, (struct sockaddr *)&s->dest, sizeof(s->dest));
-  if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? HML_ERR_AGAIN : HML_ERR_IO;
+  if (r < 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return HML_ERR_AGAIN;
+    return HML_ERR_IO;
+  }
   if ((size_t)r != n) return HML_ERR_IO;
   return HML_OK;
 }
@@ -95,24 +98,42 @@ hml_status hml_sock_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int ti
   if (!s || !buf || !n) return HML_ERR_ARG;
   *n = 0;
 
-  if (timeout_ms != 0) {
+  if (timeout_ms == 0) {
+    ssize_t r = recvfrom(s->fd, buf, cap, 0, NULL, NULL);
+    if (r < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return HML_ERR_AGAIN;
+      return HML_ERR_IO;
+    }
+    *n = (size_t)r;
+    return HML_OK;
+  }
+
+  uint64_t deadline = (timeout_ms > 0) ? (hml_clock_us() + (uint64_t)timeout_ms * 1000ull) : 0ull;
+  for (;;) {
+    int wait_ms = -1;
+    if (timeout_ms > 0) {
+      uint64_t now = hml_clock_us();
+      if (now >= deadline) return HML_ERR_TIMEOUT;
+      uint64_t rem_ms = (deadline - now + 999ull) / 1000ull;
+      wait_ms = (rem_ms > 0x7fffffffu) ? 0x7fffffff : (int)rem_ms;
+    }
     struct pollfd pfd;
     pfd.fd = s->fd;
     pfd.events = POLLIN;
     pfd.revents = 0;
-    int pr = poll(&pfd, 1, timeout_ms);
+    int pr = poll(&pfd, 1, wait_ms);
     if (pr == 0) return HML_ERR_TIMEOUT;
     if (pr < 0) return (errno == EINTR) ? HML_ERR_AGAIN : HML_ERR_IO;
-  }
 
-  ssize_t r = recvfrom(s->fd, buf, cap, 0, NULL, NULL);
-  if (r < 0) {
-    if (errno == EAGAIN || errno == EWOULDBLOCK) return HML_ERR_AGAIN;
+    ssize_t r = recvfrom(s->fd, buf, cap, 0, NULL, NULL);
+    if (r >= 0) {
+      *n = (size_t)r;
+      return HML_OK;
+    }
     if (errno == EINTR) return HML_ERR_AGAIN;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) continue; /* spurious POLLIN wakeup: keep waiting */
     return HML_ERR_IO;
   }
-  *n = (size_t)r;
-  return HML_OK;
 }
 
 void hml_sock_close(hml_sock_t *s) {

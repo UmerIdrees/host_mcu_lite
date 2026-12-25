@@ -311,7 +311,9 @@ static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const u
   if (n == 0) return HML_ERR_TOOLARGE;
 
   const uint32_t psn = w.psn;
-  const uint16_t ip_id = c->ip_id;
+  const uint16_t next_ip_id = (uint16_t)(w.ip_id + 1u);
+  const uint16_t ip_id_after =
+      (c->wire_mode == HML_ROCE_WIRE_RAW_IP && next_ip_id == 0u) ? 1u : next_ip_id;
   const unsigned idx = c->dg_index++;
 
   if (hml_roce_fault) {
@@ -319,7 +321,7 @@ static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const u
     if (hml_roce_fault(hml_roce_fault_ctx, idx, c->buf, &hook_len)) {
       /* Dropped in flight: the datagram left the sender, so keep PSN monotonic. */
       c->psn = (psn + 1u) & 0x00FFFFFFu;
-      c->ip_id = (uint16_t)(ip_id + 1u);
+      c->ip_id = ip_id_after;
       return HML_OK;
     }
     if (hook_len != n) return HML_ERR_STATE;
@@ -332,7 +334,7 @@ static hml_status roce_emit(hml_roce_ctx *c, uint64_t va, uint32_t rkey, const u
     return st;
   }
   c->psn = (psn + 1u) & 0x00FFFFFFu;
-  c->ip_id = (uint16_t)(ip_id + 1u);
+  c->ip_id = ip_id_after;
   return HML_OK;
 }
 
@@ -369,6 +371,7 @@ static void roce_close_wire_ctx(hml_roce_ctx *c) {
 static hml_status roce_open_ex(hml_xport_t *x, const hml_dest_cfg *dest, uint16_t stream_id,
                                uint16_t src_port) {
   if (!x || !dest) return HML_ERR_ARG;
+  if (x->impl) return HML_ERR_STATE;
   /* frame_size places the EOF meta slot at remote_addr + frame_size; a zero
    * frame_size would make the meta slot collide with the first data write, so
    * reject it here and let the caller fall back to T0. */
@@ -420,9 +423,16 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
   if (payload_len && !payload) return HML_ERR_ARG;
 
   hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
-  const bool resuming = (c->retry_sub_off > 0u || c->retry_data_done);
+  const bool have_retry = (c->retry_sub_off > 0u || c->retry_data_done);
+  const bool resuming = have_retry && hdr->seq == c->retry_seq &&
+                        hdr->flags == c->retry_flags && payload_len == c->retry_len;
+  if (have_retry && !resuming) {
+    c->retry_sub_off = 0u;
+    c->retry_data_done = false;
+  }
 
-  if ((hdr->flags & HML_FLAG_START) && !resuming) {
+  const bool prev_done = c->meta_sent || (c->end_seen && !c->emit_meta && !c->use_imm);
+  if (!resuming && ((hdr->flags & HML_FLAG_START) || prev_done)) {
     c->remote_cursor = 0;
     c->frame_bytes = 0;
     c->crc_state = HML_ROCE_CRC32_INIT;
@@ -438,10 +448,12 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
   if (payload_len && !c->retry_data_done) {
     const size_t ceiling = imm_on_data ? HML_ROCE_MAX_PAYLOAD_IMM : HML_ROCE_MAX_PAYLOAD;
     const size_t max_chunk = (c->pmtu > 0u && c->pmtu < ceiling) ? c->pmtu : ceiling;
-    size_t off = c->retry_sub_off;
-    if (off > payload_len) {
-      c->retry_sub_off = 0u;
-      off = 0u;
+    size_t off = resuming ? c->retry_sub_off : 0u;
+    if (off > payload_len) off = 0u;
+    const size_t rem = payload_len - off;
+    if (c->remote_cursor > (uint64_t)c->dest.frame_size ||
+        (uint64_t)rem > (uint64_t)c->dest.frame_size - c->remote_cursor) {
+      return HML_ERR_TOOLARGE;
     }
     while (off < payload_len) {
       size_t take = payload_len - off;
@@ -454,6 +466,9 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
       hml_status st = roce_emit(c, va, c->dest.rkey, payload + off, take, with_imm, imm_val);
       if (st != HML_OK) {
         c->retry_sub_off = off;
+        c->retry_seq = hdr->seq;
+        c->retry_flags = hdr->flags;
+        c->retry_len = payload_len;
         return st;
       }
 
@@ -465,6 +480,9 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
       if (with_imm) c->meta_sent = true;
     }
     c->retry_data_done = true;
+    c->retry_seq = hdr->seq;
+    c->retry_flags = hdr->flags;
+    c->retry_len = payload_len;
   }
 
   if (is_end) {
@@ -473,12 +491,22 @@ static hml_status roce_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
     c->frame_flags = hdr->flags;
     if (c->emit_meta && !c->meta_sent) {
       hml_status st = roce_emit_meta(c);
-      if (st != HML_OK) return st;
+      if (st != HML_OK) {
+        c->retry_seq = hdr->seq;
+        c->retry_flags = hdr->flags;
+        c->retry_len = payload_len;
+        return st;
+      }
     } else if (!c->emit_meta && c->use_imm && !c->meta_sent) {
       /* Zero-payload EOF-only flush with Immediate notification (DMALen=0). */
       const uint32_t imm_val = c->imm_val ? c->imm_val : (uint32_t)c->frame_seq;
       hml_status st = roce_emit(c, c->dest.remote_addr, c->dest.rkey, NULL, 0u, true, imm_val);
-      if (st != HML_OK) return st;
+      if (st != HML_OK) {
+        c->retry_seq = hdr->seq;
+        c->retry_flags = hdr->flags;
+        c->retry_len = payload_len;
+        return st;
+      }
       c->meta_sent = true;
     }
   }
@@ -569,39 +597,56 @@ hml_status hml_roce_set_pkey(hml_xport_t *x, uint16_t pkey) {
 hml_status hml_roce_set_wire_mode(hml_xport_t *x, hml_roce_wire_mode mode, uint32_t src_ip,
                                   uint16_t src_port) {
   if (!x || !x->impl) return HML_ERR_ARG;
+  if (mode != HML_ROCE_WIRE_ENCAP_UDP && mode != HML_ROCE_WIRE_UDP_PAYLOAD &&
+      mode != HML_ROCE_WIRE_RAW_IP) {
+    return HML_ERR_ARG;
+  }
   hml_roce_ctx *c = (hml_roce_ctx *)x->impl;
-  roce_close_wire_ctx(c);
 
   if (mode == HML_ROCE_WIRE_ENCAP_UDP) {
+    roce_close_wire_ctx(c);
     c->wire_mode = mode;
     c->src_ip = src_ip;
     if (src_port) c->src_port = src_port;
     return HML_OK;
   }
 
-  if (mode == HML_ROCE_WIRE_UDP_PAYLOAD || mode == HML_ROCE_WIRE_RAW_IP) {
-    if (hml_roce_wire_backend && hml_roce_wire_backend->open) {
-      void *wctx = NULL;
-      uint32_t sip = src_ip;
-      uint16_t sport = src_port;
-      hml_status st =
-          hml_roce_wire_backend->open(mode, c->dest.ipv4, c->port, &sip, &sport, &wctx);
-      if (st != HML_OK) return st;
-      c->wire_ops = hml_roce_wire_backend;
-      c->wire_ctx = wctx;
-      c->wire_mode = mode;
-      c->src_ip = sip;
-      c->src_port = sport ? sport : c->port;
-      return HML_OK;
-    }
-    if (mode == HML_ROCE_WIRE_UDP_PAYLOAD) {
-      c->wire_mode = mode;
-      c->src_ip = src_ip;
-      c->src_port = src_port ? src_port : c->port;
-      return HML_OK;
-    }
-    return HML_ERR_NOTSUP;
+  if (hml_roce_wire_backend && hml_roce_wire_backend->open) {
+    void *wctx = NULL;
+    uint32_t sip = src_ip;
+    uint16_t sport = src_port;
+    hml_status st =
+        hml_roce_wire_backend->open(mode, c->dest.ipv4, c->port, &sip, &sport, &wctx);
+    if (st != HML_OK) return st;
+    roce_close_wire_ctx(c);
+    c->wire_ops = hml_roce_wire_backend;
+    c->wire_ctx = wctx;
+    c->wire_mode = mode;
+    c->src_ip = sip;
+    c->src_port = sport ? sport : c->port;
+    return HML_OK;
   }
 
-  return HML_ERR_ARG;
+  if (mode == HML_ROCE_WIRE_UDP_PAYLOAD) {
+    uint16_t want_port = src_port ? src_port : c->src_port;
+    if (want_port == 0u) return HML_ERR_ARG;
+    if (want_port != c->src_port) {
+      hml_sock_t *nsock = NULL;
+      hml_status st = hml_sock_udp_create(&nsock, 0, want_port, false);
+      if (st == HML_OK) st = hml_sock_set_dest(nsock, c->dest.ipv4, c->port);
+      if (st != HML_OK) {
+        hml_sock_close(nsock);
+        return st;
+      }
+      hml_sock_close(c->sock);
+      c->sock = nsock;
+    }
+    roce_close_wire_ctx(c);
+    c->wire_mode = mode;
+    c->src_ip = src_ip;
+    c->src_port = want_port;
+    return HML_OK;
+  }
+
+  return HML_ERR_NOTSUP;
 }

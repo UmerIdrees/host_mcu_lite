@@ -172,6 +172,9 @@ typedef struct hml_roce_ctx {
   bool meta_sent;             /* EOF metadata / Imm already emitted for this frame */
   size_t retry_sub_off;       /* bytes of current fragment already sent before HML_ERR_AGAIN */
   bool retry_data_done;       /* current fragment's data sent; only EOF meta/Imm pending retry */
+  uint32_t retry_seq;         /* seq of the fragment whose retry state is recorded */
+  uint8_t retry_flags;        /* flags of the fragment whose retry state is recorded */
+  size_t retry_len;           /* payload_len of the fragment whose retry state is recorded */
   uint8_t qp_type;            /* 0 = UC (default), 1 = RC */
   bool use_imm;               /* true = emit RDMA Write with Immediate on EOF */
   bool emit_meta;             /* true = write 20B EOF meta slot (T1a demux);

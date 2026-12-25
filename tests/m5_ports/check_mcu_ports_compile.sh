@@ -98,6 +98,7 @@ typedef long BaseType_t;
 typedef void *QueueHandle_t;
 #define pdTRUE ((BaseType_t)1)
 #define portMAX_DELAY ((TickType_t)0xFFFFFFFFu)
+#define configTICK_RATE_HZ 1000u
 #define portTICK_PERIOD_MS ((TickType_t)1u)
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 #endif
@@ -123,10 +124,29 @@ TickType_t xTaskGetTickCount(void);
 #endif
 EOF
 
+cat > "${TMP_DIR}/mock/lwip/def.h" <<'EOF'
+#ifndef MOCK_LWIP_DEF_H
+#define MOCK_LWIP_DEF_H
+#include <stdint.h>
+uint32_t lwip_htonl(uint32_t x);
+#endif
+EOF
+
+cat > "${TMP_DIR}/mock/lwip/tcpip.h" <<'EOF'
+#ifndef MOCK_LWIP_TCPIP_H
+#define MOCK_LWIP_TCPIP_H
+void sys_lock_tcpip_core(void);
+void sys_unlock_tcpip_core(void);
+#define LOCK_TCPIP_CORE()   sys_lock_tcpip_core()
+#define UNLOCK_TCPIP_CORE() sys_unlock_tcpip_core()
+#endif
+EOF
+
 cat > "${TMP_DIR}/mock/lwip/err.h" <<'EOF'
 #ifndef MOCK_LWIP_ERR_H
 #define MOCK_LWIP_ERR_H
 #include <stdint.h>
+#define LWIP_TCPIP_CORE_LOCKING 1
 typedef int8_t err_t;
 typedef uint16_t u16_t;
 #define ERR_OK 0

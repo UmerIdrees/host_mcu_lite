@@ -651,6 +651,79 @@ static void test_retry_idempotency(void) {
   T_CHECK(read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_CRC) == hml_crc32_ieee(frame, TOTAL),
           "meta CRC-32 mismatch after HML_ERR_AGAIN retries");
 
+  /* Double-open on already-open xport must fail with HML_ERR_STATE without leaking. */
+  T_CHECK(ops->open(&x, &dest, 1u) == HML_ERR_STATE, "double open must return HML_ERR_STATE");
+
+  /* Invalid wire mode must preserve existing wire_ctx so subsequent sends still work. */
+  T_CHECK(hml_roce_set_wire_mode(&x, (hml_roce_wire_mode)99, LOOPBACK, PORT) == HML_ERR_ARG,
+          "invalid wire mode rejected");
+
+  /* Oversized payload exceeding dest.frame_size must fail with HML_ERR_TOOLARGE
+   * before overwriting remote_addr + frame_size (EOF meta slot). */
+  hml_frame_hdr h_big;
+  memset(&h_big, 0, sizeof(h_big));
+  h_big.stream_id = 1u;
+  h_big.seq = 20u;
+  h_big.flags = HML_FLAG_START;
+  h_big.payload_len = 1400u;
+  T_CHECK(ops->send_frag(&x, &h_big, frame, 1400u) == HML_OK, "in-bounds frag0");
+  h_big.seq = 21u;
+  h_big.flags = HML_FLAG_END;
+  h_big.payload_len = 1000u; /* 1400 + 1000 = 2400 > frame_size (2200) */
+  T_CHECK(ops->send_frag(&x, &h_big, frame, 1000u) == HML_ERR_TOOLARGE,
+          "oversized frame exceeds frame_size");
+
+  /* Aborting a failed fragment (meta failed) and starting a NEW frame (different seq)
+   * must clear sticky retry_data_done and transmit the new frame's payload cleanly. */
+  uint8_t f_new[256];
+  for (size_t i = 0; i < sizeof(f_new); i++) f_new[i] = (uint8_t)(0xD0u ^ i);
+  g_mock_retry.calls = 0u;
+  g_mock_retry.data_pkts = 0u;
+  g_mock_retry.meta_pkts = 0u;
+  g_mock_retry.have_meta = false;
+  g_mock_retry.fail_call_a = 2u; /* fail meta write of frame A */
+  g_mock_retry.fail_call_b = 0u;
+  hml_frame_hdr ha;
+  memset(&ha, 0, sizeof(ha));
+  ha.stream_id = 1u;
+  ha.seq = 30u;
+  ha.flags = (uint8_t)(HML_FLAG_START | HML_FLAG_END);
+  ha.payload_len = 128u;
+  T_CHECK(ops->send_frag(&x, &ha, frame, 128u) == HML_ERR_AGAIN, "frame A meta fails");
+
+  /* Now send a brand-new frame B (seq=31) instead of retrying frame A. */
+  memset(g_mock_retry.win, 0, sizeof(f_new));
+  g_mock_retry.fail_call_a = 0u;
+  hml_frame_hdr hb;
+  memset(&hb, 0, sizeof(hb));
+  hb.stream_id = 1u;
+  hb.seq = 31u;
+  hb.flags = (uint8_t)(HML_FLAG_START | HML_FLAG_END);
+  hb.payload_len = sizeof(f_new);
+  T_CHECK(ops->send_frag(&x, &hb, f_new, sizeof(f_new)) == HML_OK, "frame B succeeds");
+  T_CHECK(g_mock_retry.have_meta, "frame B emitted meta");
+  T_CHECK(read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_BYTES) == sizeof(f_new),
+          "frame B meta bytes = %u, want 256",
+          read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_BYTES));
+  T_CHECK(memcmp(g_mock_retry.win, f_new, sizeof(f_new)) == 0,
+          "frame B payload written cleanly after unretried frame A failure");
+
+  /* Subsequent frame WITHOUT HML_FLAG_START after completed frame B must reset cursor to 0. */
+  uint8_t f_c[64];
+  memset(f_c, 0x5Au, sizeof(f_c));
+  g_mock_retry.have_meta = false;
+  hml_frame_hdr hc;
+  memset(&hc, 0, sizeof(hc));
+  hc.stream_id = 1u;
+  hc.seq = 32u;
+  hc.flags = HML_FLAG_END;
+  hc.payload_len = sizeof(f_c);
+  T_CHECK(ops->send_frag(&x, &hc, f_c, sizeof(f_c)) == HML_OK, "frame C (END only) succeeds");
+  T_CHECK(g_mock_retry.have_meta &&
+              read_le32(g_mock_retry.meta + HML_ROCE_OFF_META_BYTES) == sizeof(f_c),
+          "frame C reset frame_bytes to 64");
+  T_CHECK(memcmp(g_mock_retry.win, f_c, sizeof(f_c)) == 0, "frame C wrote at offset 0");
+
   ops->close(&x);
   hml_roce_set_wire_ops(NULL);
 }

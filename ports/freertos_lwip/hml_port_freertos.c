@@ -69,6 +69,7 @@ _Static_assert(HML_MAX_FRAG_SIZE + 20u + 8u <= 1500u,
 #include "queue.h"
 #include "task.h"
 
+#include "lwip/def.h"
 #include "lwip/err.h"
 #include "lwip/ip_addr.h"
 #include "lwip/pbuf.h"
@@ -78,8 +79,7 @@ _Static_assert(HML_MAX_FRAG_SIZE + 20u + 8u <= 1500u,
 #define FRT_LWIP_LOCK()   LOCK_TCPIP_CORE()
 #define FRT_LWIP_UNLOCK() UNLOCK_TCPIP_CORE()
 #else
-#define FRT_LWIP_LOCK()   ((void)0)
-#define FRT_LWIP_UNLOCK() ((void)0)
+#error "hml_port_freertos raw UDP API requires LWIP_TCPIP_CORE_LOCKING=1 (set in lwipopts.h)"
 #endif
 
 /* Queued receive item: the lwIP pbuf chain plus its total length. pbuf pointers
@@ -101,8 +101,9 @@ static void frt_rx_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                       const ip_addr_t *addr, u16_t port) {
   hml_sock_t *s = (hml_sock_t *)arg;
   (void)pcb; (void)addr; (void)port;
+  if (p == NULL) return;
   if (s == NULL || s->rxq == NULL) {
-    if (p != NULL) pbuf_free(p);
+    pbuf_free(p);
     return;
   }
   frt_rx_item item;
@@ -148,7 +149,7 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
 
   if (bind_port != 0) {
     ip_addr_t a;
-    ip_addr_set_ip4_u32(&a, htonl(bind_ip)); /* network byte order */
+    ip_addr_set_ip4_u32(&a, lwip_htonl(bind_ip)); /* network byte order */
     if (udp_bind(s->pcb, &a, bind_port) != ERR_OK) {
       udp_remove(s->pcb);
       FRT_LWIP_UNLOCK();
@@ -167,7 +168,7 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
 static hml_status frt_set_dest(hml_sock_t *s, uint32_t ip, uint16_t port) {
   if (s == NULL) return HML_ERR_ARG;
   if (s->pcb == NULL) return HML_ERR_STATE;
-  s->dest_ip.addr = htonl(ip);
+  s->dest_ip.addr = lwip_htonl(ip);
   s->dest_port = port;
   return HML_OK;
 }
@@ -232,11 +233,14 @@ static void frt_close(hml_sock_t *s) {
 }
 
 static uint64_t frt_clock_us(void) {
-  /* Tick resolution only (typically 1 ms): monotonic but not strictly
-   * increasing. portTICK_PERIOD_MS is ms per tick, so ticks * ms_per_tick * 1000
-   * converts ticks to microseconds. */
+  /* Convert FreeRTOS tick count directly via configTICK_RATE_HZ so tick rates
+   * > 1000 Hz (where portTICK_PERIOD_MS truncates to 0) remain accurate. */
   TickType_t t = xTaskGetTickCount();
+#if defined(configTICK_RATE_HZ)
+  return ((uint64_t)t * 1000000ull) / (uint64_t)configTICK_RATE_HZ;
+#else
   return (uint64_t)t * (uint64_t)portTICK_PERIOD_MS * 1000ull;
+#endif
 }
 
 #else /* stub path: no RTOS, no lwIP */

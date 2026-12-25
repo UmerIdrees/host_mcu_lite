@@ -265,21 +265,205 @@ int main(void) {
     CHECK_EQ_U32(st.gaps, gap0);
   }
 
-  /* ---- two interleaved stream slots ---- */
+  /* ---- two interleaved stream slots (verify EXACT BYTES, not just counts!) ---- */
   {
     k.n = 0;
     uint32_t calls0 = k.calls, drop0 = st.frames_dropped, gap0 = st.gaps;
-    feed_frag(r, 1, 11000, 0, HML_FLAG_START, 0, CHUNK);
-    feed_frag(r, 2, 12000, 0, HML_FLAG_START, 1, CHUNK);
-    feed_frag(r, 1, 11001, 1, 0, 2, CHUNK);
-    feed_frag(r, 2, 12001, 1, HML_FLAG_END, 3, CHUNK);
-    feed_frag(r, 1, 11001, 1, HML_FLAG_END, 2, CHUNK);
-    feed_frag(r, 2, 12001, 1, HML_FLAG_END, 3, CHUNK);
-    feed_frag(r, 1, 11001, 1, HML_FLAG_END, 4, CHUNK); /* duplicate of a delivered frame */
+    feed_frag(r, 1, 11000, 0, HML_FLAG_START, 0xAA, CHUNK);
+    feed_frag(r, 2, 12000, 0, HML_FLAG_START, 0xBB, CHUNK);
+    feed_frag(r, 1, 11001, 1, 0, 0xAA, CHUNK);
+    feed_frag(r, 2, 12001, 1, HML_FLAG_END, 0xBB, CHUNK);
+    /* Verify Stream 2 bytes are purely 0xBB, zero contamination from Stream 1 */
+    CHECK_EQ_U32(k.calls, calls0 + 1u);
+    CHECK_EQ_SIZE(k.last_bytes, 2u * CHUNK);
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(k.last[i], 0xBBu);
+
+    feed_frag(r, 1, 11001, 1, HML_FLAG_END, 0xAA, CHUNK);
+    /* Verify Stream 1 bytes are purely 0xAA, never overwritten by Stream 2 */
+    CHECK_EQ_U32(k.calls, calls0 + 2u);
+    CHECK_EQ_SIZE(k.last_bytes, 2u * CHUNK);
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(k.last[i], 0xAAu);
+
+    /* Duplicates of already-delivered frames must be ignored */
+    feed_frag(r, 2, 12001, 1, HML_FLAG_END, 0xBB, CHUNK);
+    feed_frag(r, 1, 11001, 1, HML_FLAG_END, 0xCC, CHUNK);
     hml_reasm_get_stats(r, &st);
     CHECK_EQ_U32(k.calls, calls0 + 2u);
     CHECK_EQ_U32(st.frames_dropped, drop0);
     CHECK_EQ_U32(st.gaps, gap0);
+  }
+
+  /* ---- regression 1: duplicated single-fragment datagram delivers ONCE ---- */
+  {
+    hml_reasm_ctx_t *dr = NULL;
+    sink dk;
+    memset(&dk, 0, sizeof(dk));
+    CHECK_STATUS(hml_reasm_open(&dr, 1024), HML_OK);
+    hml_reasm_set_eof_cb(dr, on_frame, &dk);
+
+    feed_frag(dr, 1, 100, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x5A, CHUNK);
+    feed_frag(dr, 1, 100, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x5A, CHUNK);
+    feed_frag(dr, 1, 100, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x5A, CHUNK);
+    hml_reasm_stats dst;
+    hml_reasm_get_stats(dr, &dst);
+    CHECK_EQ_U32(dk.calls, 1u);
+    CHECK_EQ_U32(dst.frames_ok, 1u);
+    CHECK_EQ_U32(dst.frames_dropped, 0u);
+    CHECK_EQ_U32(dst.gaps, 0u);
+    CHECK_EQ_SIZE(dk.last_bytes, CHUNK);
+    for (size_t i = 0; i < CHUNK; i++) CHECK_EQ_U32(dk.last[i], 0x5Au);
+    hml_reasm_close(dr);
+  }
+
+  /* ---- regression 2: late duplicate of frame 1 mid-frame-2 never drops frame 2 ---- */
+  {
+    hml_reasm_ctx_t *lr = NULL;
+    sink lk;
+    memset(&lk, 0, sizeof(lk));
+    CHECK_STATUS(hml_reasm_open(&lr, 1024), HML_OK);
+    hml_reasm_set_eof_cb(lr, on_frame, &lk);
+
+    /* Frame 1 completes (seq 10) */
+    feed_frag(lr, 1, 10, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x11, CHUNK);
+    CHECK_EQ_U32(lk.calls, 1u);
+    /* Frame 2 frag 0 arrives (seq 11) */
+    feed_frag(lr, 1, 11, 0, HML_FLAG_START, 0x22, CHUNK);
+    /* Late duplicate of Frame 1 arrives in the middle of Frame 2! */
+    feed_frag(lr, 1, 10, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x11, CHUNK);
+    /* Frame 2 frag 1 arrives (seq 12, END) -> Frame 2 must complete intact */
+    feed_frag(lr, 1, 12, 1, HML_FLAG_END, 0x33, CHUNK);
+    hml_reasm_stats lst;
+    hml_reasm_get_stats(lr, &lst);
+    CHECK_EQ_U32(lk.calls, 2u);
+    CHECK_EQ_U32(lst.frames_ok, 2u);
+    CHECK_EQ_U32(lst.frames_dropped, 0u);
+    CHECK_EQ_U32(lst.gaps, 0u);
+    CHECK_EQ_U32(lk.last_seq, 11u);
+    CHECK_EQ_SIZE(lk.last_bytes, 2u * CHUNK);
+    for (size_t i = 0; i < CHUNK; i++) CHECK_EQ_U32(lk.last[i], 0x22u);
+    for (size_t i = CHUNK; i < 2u * CHUNK; i++) CHECK_EQ_U32(lk.last[i], 0x33u);
+    hml_reasm_close(lr);
+  }
+
+  /* ---- regression 3: 4 interleaved streams deliver byte-exact with zero drops + LRU ---- */
+  {
+    hml_reasm_ctx_t *ir = NULL;
+    sink ik;
+    memset(&ik, 0, sizeof(ik));
+    CHECK_STATUS(hml_reasm_open(&ir, 1024), HML_OK); /* default 8 slots */
+    hml_reasm_set_eof_cb(ir, on_frame, &ik);
+
+    /* Interleave frag 0 across streams 10, 20, 30, 40 with distinct byte patterns */
+    feed_frag(ir, 10, 100, 0, HML_FLAG_START, 0xA1, CHUNK);
+    feed_frag(ir, 20, 5000, 0, HML_FLAG_START, 0xB2, CHUNK);
+    feed_frag(ir, 30, 2, 0, HML_FLAG_START, 0xC3, CHUNK);
+    feed_frag(ir, 40, 90000, 0, HML_FLAG_START, 0xD4, CHUNK);
+
+    /* Finish in shuffled order and verify EVERY byte of EVERY stream */
+    feed_frag(ir, 30, 3, 1, HML_FLAG_END, 0xC3, CHUNK);
+    CHECK_EQ_U32(ik.calls, 1u);
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(ik.last[i], 0xC3u);
+
+    feed_frag(ir, 10, 101, 1, HML_FLAG_END, 0xA1, CHUNK);
+    CHECK_EQ_U32(ik.calls, 2u);
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(ik.last[i], 0xA1u);
+
+    feed_frag(ir, 40, 90001, 1, HML_FLAG_END, 0xD4, CHUNK);
+    CHECK_EQ_U32(ik.calls, 3u);
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(ik.last[i], 0xD4u);
+
+    feed_frag(ir, 20, 5001, 1, HML_FLAG_END, 0xB2, CHUNK);
+    CHECK_EQ_U32(ik.calls, 4u);
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(ik.last[i], 0xB2u);
+
+    hml_reasm_stats ist;
+    hml_reasm_get_stats(ir, &ist);
+    CHECK_EQ_U32(ist.frames_ok, 4u);
+    CHECK_EQ_U32(ist.frames_dropped, 0u);
+    CHECK_EQ_U32(ist.gaps, 0u);
+    hml_reasm_close(ir);
+
+    /* Configurable slot cap (2 slots): LRU evicts idle slot first, never active slot */
+    CHECK_STATUS(hml_reasm_open_ex(&ir, 1024, 2u), HML_OK);
+    memset(&ik, 0, sizeof(ik));
+    hml_reasm_set_eof_cb(ir, on_frame, &ik);
+    /* Stream 1 completes (idle), Stream 2 stays in flight, Stream 3 arrives -> evicts idle Stream 1 */
+    feed_frag(ir, 1, 99999, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x11, CHUNK);
+    feed_frag(ir, 2, 1, 0, HML_FLAG_START, 0x22, CHUNK); /* smaller seq, but ACTIVE! */
+    feed_frag(ir, 3, 50, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x33, CHUNK);
+    feed_frag(ir, 2, 2, 1, HML_FLAG_END, 0x22, CHUNK);
+    hml_reasm_get_stats(ir, &ist);
+    CHECK_EQ_U32(ist.frames_ok, 3u);
+    CHECK_EQ_U32(ist.frames_dropped, 0u); /* active stream 2 was NOT evicted despite lower seq */
+    for (size_t i = 0; i < 2u * CHUNK; i++) CHECK_EQ_U32(ik.last[i], 0x22u);
+    hml_reasm_close(ir);
+  }
+
+  /* ---- regression 4: mid-frame hml_stream_flush_eof() delivers staged fragments ---- */
+  {
+    hml_reasm_ctx_t *fr = NULL;
+    sink fk;
+    memset(&fk, 0, sizeof(fk));
+    CHECK_STATUS(hml_reasm_open(&fr, 1024), HML_OK);
+    hml_reasm_set_eof_cb(fr, on_frame, &fk);
+
+    /* Two data fragments sent without END, then zero-payload EOF flush (frag_idx=0, seq=base+2) */
+    feed_frag(fr, 5, 500, 0, HML_FLAG_START, 0xE1, CHUNK);
+    feed_frag(fr, 5, 501, 1, 0, 0xE2, CHUNK);
+    feed_frag(fr, 5, 502, 0, HML_FLAG_END, 0, 0); /* matches hml_stream_flush_eof() wire bytes */
+
+    hml_reasm_stats fst;
+    hml_reasm_get_stats(fr, &fst);
+    CHECK_EQ_U32(fk.calls, 1u);
+    CHECK_EQ_U32(fst.frames_ok, 1u);
+    CHECK_EQ_U32(fst.frames_dropped, 0u);
+    CHECK_EQ_U32(fk.last_seq, 500u);
+    CHECK_EQ_SIZE(fk.last_bytes, 2u * CHUNK);
+    for (size_t i = 0; i < CHUNK; i++) CHECK_EQ_U32(fk.last[i], 0xE1u);
+    for (size_t i = CHUNK; i < 2u * CHUNK; i++) CHECK_EQ_U32(fk.last[i], 0xE2u);
+
+    /* Missing tail fragment before flush_eof -> pending (not truncated), recovers on straggler */
+    feed_frag(fr, 5, 600, 0, HML_FLAG_START, 0xF1, CHUNK);
+    /* frag 1 (seq 601) delayed */
+    feed_frag(fr, 5, 602, 0, HML_FLAG_END, 0, 0);
+    hml_reasm_get_stats(fr, &fst);
+    CHECK_EQ_U32(fk.calls, 1u); /* must NOT deliver truncated 1-frag frame */
+    feed_frag(fr, 5, 601, 1, 0, 0xF2, CHUNK); /* straggler completes frame */
+    hml_reasm_get_stats(fr, &fst);
+    CHECK_EQ_U32(fk.calls, 2u);
+    CHECK_EQ_U32(fst.frames_ok, 2u);
+    CHECK_EQ_SIZE(fk.last_bytes, 2u * CHUNK);
+    for (size_t i = 0; i < CHUNK; i++) CHECK_EQ_U32(fk.last[i], 0xF1u);
+    for (size_t i = CHUNK; i < 2u * CHUNK; i++) CHECK_EQ_U32(fk.last[i], 0xF2u);
+    hml_reasm_close(fr);
+  }
+
+  /* ---- regression 5: unsynchronized cross-machine clock never records bogus latency ---- */
+  {
+    hml_reasm_ctx_t *tr = NULL;
+    sink tk;
+    memset(&tk, 0, sizeof(tk));
+    CHECK_STATUS(hml_reasm_open(&tr, 1024), HML_OK);
+    hml_reasm_set_eof_cb(tr, on_frame, &tk);
+
+    /* Default clock_synced == false: sender stamps 1s since boot, host clock is much larger */
+    uint8_t pay[32];
+    memset(pay, 0x77, sizeof(pay));
+    build_dg(dg, 1, 1, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 1000000ull, pay, sizeof(pay));
+    CHECK_STATUS(hml_reasm_feed_datagram(tr, dg, HML_FRAME_HDR_SIZE + sizeof(pay) + 2), HML_OK);
+    hml_latency lat;
+    hml_reasm_get_latency(tr, &lat);
+    CHECK_EQ_U32(lat.n, 0u); /* must NOT record ~host_uptime bogus latency */
+    CHECK_EQ_U32(lat.skew_samples, 1u);
+
+    /* Explicit opt-in clock_synced == true records valid same-clock latency */
+    hml_reasm_set_clock_synced(tr, true);
+    build_dg(dg, 1, 2, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), hml_clock_us(), pay, sizeof(pay));
+    CHECK_STATUS(hml_reasm_feed_datagram(tr, dg, HML_FRAME_HDR_SIZE + sizeof(pay) + 2), HML_OK);
+    hml_reasm_get_latency(tr, &lat);
+    CHECK_EQ_U32(lat.n, 1u);
+    CHECK_EQ_U32(lat.skew_samples, 1u);
+    hml_reasm_close(tr);
   }
 
   /* ---- frame larger than max_frame_bytes is dropped, not delivered ---- */

@@ -264,6 +264,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   (void)hml_host_set_frame_cb(g_host, on_frame, NULL);
+  (void)hml_host_set_clock_synced(g_host, true); /* same-host loopback shares CLOCK_MONOTONIC */
 
   pthread_t rx;
   if (pthread_create(&rx, NULL, rx_thread, NULL) != 0) {

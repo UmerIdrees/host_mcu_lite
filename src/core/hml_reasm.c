@@ -7,57 +7,65 @@
 #include <string.h>
 
 /*
- * v1 reassembly: one in-flight frame window per stream_id, HML_REASM_SLOTS slots.
+ * v1 reassembly: one in-flight frame window per stream_id, up to max_slots
+ * concurrent stream slots (default HML_REASM_DEFAULT_SLOTS = 8; configurable
+ * via hml_reasm_open_ex()). Zero-heap hml_reasm_open_buffers() uses a single
+ * inline slot with caller-owned staging_buf and gather_buf.
  *
- * Fragments are staged in the frame buffer in ARRIVAL order; the fragment index of
- * every staged fragment is remembered so the frame can be laid out in index order
- * when the closing fragment arrives. Layout rule (v1, "MSS style" fragmentation):
- * all fragments but the last one carry the same payload length `chunk`, so
- * fragment i lives at i*chunk and the frame is (n-1)*chunk + len(last) bytes long.
- * A frame that does not satisfy that rule is dropped (counted, never delivered).
+ * Isolation & memory efficiency:
+ *   Each active stream slot owns its own private staging buffer (`s->buf`), so
+ *   concurrently interleaved streams can NEVER overwrite each other's bytes.
+ *   In heap mode (`hml_reasm_open` / `hml_reasm_open_ex`), slot 0 lives inline
+ *   inside `hml_reasm_ctx` and additional slots + staging buffers are allocated
+ *   lazily on demand when multiple streams are concurrently active. A single-
+ *   stream MCU therefore allocates only 2 * capacity + sizeof(hml_reasm_ctx).
  *
- * Frame identity: hml_stream hands out one sequence number per fragment, so every
- * fragment of a frame satisfies seq == base + frag_idx, where base is the sequence of
- * fragment 0. base is derived from the first fragment that arrives (base = seq -
- * frag_idx, so it works for reversed delivery and for a lost first fragment) and every
- * later fragment is checked against it. A fragment that violates the check belongs to a
- * different frame and is never merged: it starts a new frame window and the old one is
- * dropped. This is what keeps two frames from silently mixing when both of their
- * boundary markers are lost, and it wraps cleanly at 2^32.
+ * In-order fast path:
+ *   Fragments are staged in arrival order in `s->buf`. When fragments arrive
+ *   in index order (0, 1, ..., last), `s->buf` is already contiguous in index
+ *   order and is delivered directly with zero copy to `gather_buf`. Out-of-
+ *   order frames are gathered into `r->gather_buf` in index order before
+ *   delivery.
  *
- * Because a datagram that lost its END flag may still be in flight, a frame that
- * reaches HML_FLAG_END with missing indices is not dropped straight away: it becomes
- * "pending" and waits for its stragglers (this is what makes reversed delivery order
- * work). The loss is confirmed - gaps++ and frames_dropped++ - as soon as a datagram
- * proves the stragglers will not arrive, i.e. a fragment of the next frame. A frame
- * whose END never arrives is dropped the same way (frames_dropped++, plus gaps++ if it
- * had already been closed).
+ * Deduplication & stale-packet protection:
+ *   Each stream slot retains `has_done` / `last_done_base` across completed
+ *   frames (cleared only on `hml_reasm_reset()` or slot eviction). Signed
+ *   32-bit modular comparison `(int32_t)(frag_base - ref_base)` ensures:
+ *     - A repeated single-fragment or multi-fragment completed frame is
+ *       ignored (never delivered twice, never increments `frames_ok`).
+ *     - A late/stale duplicate arriving mid-frame is ignored and never
+ *       destroys the newer in-flight frame.
  *
- * Counters:
- *   frags_recv     : datagrams that parsed cleanly
- *   crc_fail       : hdr_crc16 or payload_crc16 mismatch
- *   proto_fail     : anything else rejected by hml_proto_frame_parse, plus
- *                    out-of-range frag_idx / frag_idx >= frag_cnt
- *   frames_ok      : frames delivered to the EOF callback with payload
- *   frames_dropped : frames discarded (gap, restart while in flight, overflow, layout)
- *   gaps           : frames abandoned because a fragment index never arrived
+ * Mid-frame EOF-only flush (`hml_stream_flush_eof()`):
+ *   A zero-payload `HML_FLAG_END` datagram (`!HML_FLAG_START`) received while
+ *   a frame is in flight closes that open frame if its sequence advances past
+ *   `seq_base`, finalizing the staged fragments (or marking `pending` if a
+ *   data fragment before the flush is missing). When no frame is in flight,
+ *   it delivers a zero-byte EOF-only flush without incrementing `frames_ok`.
  *
- * Delivery: exactly one callback per assembled frame. A zero-payload HML_FLAG_END
- * datagram with no frame in flight is an "EOF-only flush": the callback fires with
- * frame_bytes == 0 and frames_ok is NOT incremented (so a host can count EOF
- * without a data frame).
+ * Clock-domain latency discipline:
+ *   Latency samples (`hml_clock_us() - final_hdr.ts_us`) are ONLY recorded
+ *   when the caller explicitly declares shared/disciplined clocks via
+ *   `hml_reasm_set_clock_synced(r, true)`. Otherwise timestamps are counted in
+ *   `skew_samples` so unsynchronized MCU and host clocks never report bogus
+ *   multi-minute latencies.
  */
-#define HML_REASM_SLOTS 2
 #define HML_REASM_BITMAP_BYTES ((HML_MAX_FRAGS + 7u) / 8u)
 
 typedef struct hml_reasm_slot {
   bool used;     /* slot bound to a stream_id */
   uint16_t stream_id;
+  uint64_t last_touch; /* monotonic LRU counter */
+  bool has_done;       /* completed at least one frame on this stream_id */
+  uint32_t last_done_base; /* seq_base of the most recently completed frame */
   bool in_flight;
   bool poisoned; /* overflowed max_frame_bytes: swallow the rest of the frame */
   bool pending;  /* END seen, still waiting for missing indices */
+  bool in_order; /* true iff staged fragments arrived 0, 1, ..., n-1 contiguously */
+  uint16_t next_expected_idx;
   uint32_t seq_base; /* sequence of fragment 0 of this frame */
   hml_frame_hdr final_hdr;
+  uint8_t *buf; /* private staging buffer (cap bytes) */
   size_t bytes; /* staged payload bytes (arrival order) */
   uint16_t n_have;
   uint16_t max_idx;
@@ -72,11 +80,16 @@ struct hml_reasm_ctx {
   hml_reasm_eof_cb cb;
   void *cb_ctx;
   size_t cap;
-  uint8_t *buf; /* staging area, fragments land here in arrival order */
-  uint8_t *gather_buf; /* index-order gather buffer; frames are delivered from here */
-  hml_reasm_slot slots[HML_REASM_SLOTS];
-  hml_latency lat; /* EOF latency: hml_clock_us() - final_hdr->ts_us */
+  uint8_t *gather_buf; /* index-order gather buffer for out-of-order frames */
+  hml_reasm_slot inline_slot; /* slot 0 (keeps sizeof compact for zero-heap MCUs) */
+  hml_reasm_slot *slots;      /* points to &inline_slot or heap-allocated array */
+  unsigned n_slots;           /* number of active slots in r->slots (>= 1) */
+  unsigned max_slots;         /* upper bound on concurrent stream slots */
+  uint64_t lru_tick;          /* monotonic touch counter for LRU eviction */
+  hml_latency lat;            /* EOF latency (recorded only when clock_synced) */
+  bool clock_synced;          /* false by default: never trust cross-machine monotonic clocks */
   bool owns_bufs;
+  bool owns_slots;
   bool owns_ctx;
 };
 
@@ -84,12 +97,23 @@ static void slot_clear_frame(hml_reasm_slot *s) {
   s->in_flight = false;
   s->poisoned = false;
   s->pending = false;
+  s->in_order = true;
+  s->next_expected_idx = 0;
   s->seq_base = 0;
   s->bytes = 0;
   s->n_have = 0;
   s->max_idx = 0;
   s->frag_cnt = 0;
   memset(s->have, 0, sizeof(s->have));
+}
+
+static void slot_reset_stream(hml_reasm_slot *s) {
+  slot_clear_frame(s);
+  s->used = false;
+  s->stream_id = 0;
+  s->last_touch = 0;
+  s->has_done = false;
+  s->last_done_base = 0;
 }
 
 static void slot_begin(hml_reasm_slot *s, const hml_frame_hdr *h) {
@@ -103,6 +127,7 @@ static void slot_begin(hml_reasm_slot *s, const hml_frame_hdr *h) {
 static bool bit_get(const hml_reasm_slot *s, uint16_t i) {
   return (s->have[i >> 3] & (uint8_t)(1u << (i & 7u))) != 0u;
 }
+
 static void bit_set(hml_reasm_slot *s, uint16_t i) {
   s->have[i >> 3] |= (uint8_t)(1u << (i & 7u));
 }
@@ -110,6 +135,20 @@ static void bit_set(hml_reasm_slot *s, uint16_t i) {
 static void deliver(hml_reasm_ctx_t *r, hml_reasm_slot *s, const uint8_t *frame, size_t n,
                     const hml_frame_hdr *final_hdr) {
   if (r->cb) r->cb(r->cb_ctx, s->stream_id, s->seq_base, frame, n, final_hdr);
+}
+
+/* Record EOF latency only when clocks are explicitly synchronized. */
+static void record_eof_latency(hml_reasm_ctx_t *r, uint64_t hdr_ts_us) {
+  if (!r->clock_synced || hdr_ts_us == 0u) {
+    r->lat.skew_samples++;
+    return;
+  }
+  uint64_t now = hml_clock_us();
+  if (now < hdr_ts_us) {
+    r->lat.skew_samples++;
+  } else {
+    (void)hml_latency_record(&r->lat, now - hdr_ts_us);
+  }
 }
 
 /* Called on HML_FLAG_END and whenever a straggler lands on a pending frame. */
@@ -120,7 +159,10 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
     return;
   }
   if (s->n_have == 0) { /* nothing staged: EOF-only flush */
-    deliver(r, s, r->buf, 0, &s->final_hdr);
+    const uint8_t *empty = s->buf ? s->buf : r->gather_buf;
+    s->has_done = true;
+    s->last_done_base = s->seq_base;
+    deliver(r, s, empty, 0, &s->final_hdr);
     slot_clear_frame(s);
     return;
   }
@@ -139,12 +181,13 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
     }
   }
 
-  /* complete: lay the staged fragments out in index order */
+  /* Verify v1 uniform-chunk layout rule: all non-final fragments share `chunk`. */
   size_t chunk = 0;
-  for (uint16_t i = 0; i <= last; i++)
+  for (uint16_t i = 0; i <= last; i++) {
     if (s->frag_len[i] > chunk) chunk = s->frag_len[i];
+  }
   for (uint16_t i = 0; i < last; i++) {
-    if (s->frag_len[i] != chunk) { /* not uniformly fragmentable in v1 */
+    if (s->frag_len[i] != chunk) {
       r->st.gaps++;
       r->st.frames_dropped++;
       slot_clear_frame(s);
@@ -158,41 +201,107 @@ static void slot_finish(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
     slot_clear_frame(s);
     return;
   }
-  /* Lay the staged fragments out in index order. This is a gather, not an in-place
-     permutation: fragments may have arrived in any order, so the two buffers must
-     not be aliased. A single-fragment frame is already in index order. */
-  const uint8_t *out = r->buf;
-  if (last > 0) {
+
+  /* Fast path: single-fragment or contiguous in-order arrival is already laid
+     out in index order inside s->buf, avoiding the gather memcpy. */
+  const uint8_t *out = s->buf;
+  if (last > 0u && !s->in_order) {
     for (uint16_t i = 0; i <= last; i++) {
       uint16_t l = s->frag_len[i];
       if (l == 0) continue;
-      memcpy(r->gather_buf + (size_t)i * chunk, r->buf + s->arrive_off[i], l);
+      memcpy(r->gather_buf + (size_t)i * chunk, s->buf + s->arrive_off[i], l);
     }
     out = r->gather_buf;
   }
 
   r->st.frames_ok++;
-  /* EOF latency tap: delta = receive clock - final fragment's ts_us. A final
-     fragment with ts_us == 0 means a sender that never stamps (skip, count as
-     skew); a negative delta means the two ends do not share a clock domain
-     (unsigned wrap — count as skew, never record a fake value). */
-  uint64_t now = hml_clock_us();
-  if (s->final_hdr.ts_us == 0u || now < s->final_hdr.ts_us) {
-    r->lat.skew_samples++;
-  } else {
-    (void)hml_latency_record(&r->lat, now - s->final_hdr.ts_us);
-  }
+  s->has_done = true;
+  s->last_done_base = s->seq_base;
+  record_eof_latency(r, s->final_hdr.ts_us);
   deliver(r, s, out, total, &s->final_hdr);
   slot_clear_frame(s);
 }
 
-size_t hml_reasm_ctx_size(void) {
-  return sizeof(hml_reasm_ctx_t);
+/* Locate existing slot for stream_id, lazily grow up to max_slots, or evict LRU. */
+static hml_reasm_slot *find_or_alloc_slot(hml_reasm_ctx_t *r, uint16_t stream_id) {
+  r->lru_tick++;
+
+  for (unsigned i = 0; i < r->n_slots; i++) {
+    if (r->slots[i].used && r->slots[i].stream_id == stream_id) {
+      r->slots[i].last_touch = r->lru_tick;
+      return &r->slots[i];
+    }
+  }
+
+  /* 1. Any already-allocated unused slot. */
+  for (unsigned i = 0; i < r->n_slots; i++) {
+    if (!r->slots[i].used) {
+      hml_reasm_slot *s = &r->slots[i];
+      if (!s->buf && r->owns_bufs) {
+        s->buf = (uint8_t *)malloc(r->cap);
+        if (!s->buf) return NULL;
+      }
+      slot_reset_stream(s);
+      s->used = true;
+      s->stream_id = stream_id;
+      s->last_touch = r->lru_tick;
+      return s;
+    }
+  }
+
+  /* 2. Grow slot table lazily up to max_slots (heap-backed contexts only). */
+  if (r->n_slots < r->max_slots && r->owns_bufs) {
+    if (!r->owns_slots) {
+      hml_reasm_slot *arr = (hml_reasm_slot *)calloc(r->max_slots, sizeof(*arr));
+      if (!arr) return NULL;
+      arr[0] = r->inline_slot;
+      memset(&r->inline_slot, 0, sizeof(r->inline_slot));
+      r->slots = arr;
+      r->owns_slots = true;
+    }
+    hml_reasm_slot *s = &r->slots[r->n_slots];
+    s->buf = (uint8_t *)malloc(r->cap);
+    if (!s->buf) return NULL;
+    r->n_slots++;
+    slot_reset_stream(s);
+    s->used = true;
+    s->stream_id = stream_id;
+    s->last_touch = r->lru_tick;
+    return s;
+  }
+
+  /* 3. Evict LRU slot: prefer idle (!in_flight) slots before active ones. */
+  unsigned victim = r->n_slots;
+  for (unsigned i = 0; i < r->n_slots; i++) {
+    if (!r->slots[i].in_flight) {
+      if (victim == r->n_slots || r->slots[i].last_touch < r->slots[victim].last_touch) {
+        victim = i;
+      }
+    }
+  }
+  if (victim == r->n_slots) {
+    victim = 0;
+    for (unsigned i = 1; i < r->n_slots; i++) {
+      if (r->slots[i].last_touch < r->slots[victim].last_touch) victim = i;
+    }
+  }
+
+  hml_reasm_slot *s = &r->slots[victim];
+  if (s->in_flight) {
+    if (s->pending) r->st.gaps++;
+    r->st.frames_dropped++;
+  }
+  slot_reset_stream(s);
+  s->used = true;
+  s->stream_id = stream_id;
+  s->last_touch = r->lru_tick;
+  return s;
 }
 
+size_t hml_reasm_ctx_size(void) { return sizeof(hml_reasm_ctx_t); }
+
 hml_status hml_reasm_open_buffers(hml_reasm_ctx_t **out, void *ctx_mem, size_t ctx_mem_size,
-                                 uint8_t *staging_buf, uint8_t *gather_buf,
-                                 size_t capacity) {
+                                  uint8_t *staging_buf, uint8_t *gather_buf, size_t capacity) {
   if (!out || !staging_buf || !gather_buf || capacity == 0) return HML_ERR_ARG;
   *out = NULL;
 
@@ -212,19 +321,26 @@ hml_status hml_reasm_open_buffers(hml_reasm_ctx_t **out, void *ctx_mem, size_t c
     owns_ctx = true;
   }
 
-  r->buf = staging_buf;
-  r->gather_buf = gather_buf;
   r->cap = cap;
+  r->gather_buf = gather_buf;
+  r->inline_slot.buf = staging_buf;
+  r->slots = &r->inline_slot;
+  r->n_slots = 1u;
+  r->max_slots = 1u; /* caller supplied one staging buffer: strictly 1 concurrent slot */
   r->owns_bufs = false;
+  r->owns_slots = false;
   r->owns_ctx = owns_ctx;
+  r->clock_synced = false;
   (void)hml_latency_init(&r->lat, 0u);
   *out = r;
   return HML_OK;
 }
 
-hml_status hml_reasm_open(hml_reasm_ctx_t **out, size_t max_frame_bytes) {
+hml_status hml_reasm_open_ex(hml_reasm_ctx_t **out, size_t max_frame_bytes, unsigned max_slots) {
   if (!out) return HML_ERR_ARG;
   *out = NULL;
+  if (max_slots == 0u) max_slots = HML_REASM_DEFAULT_SLOTS;
+  if (max_slots > HML_REASM_MAX_SLOTS) max_slots = HML_REASM_MAX_SLOTS;
 
   size_t cap = max_frame_bytes;
   if (cap == 0) cap = (size_t)HML_MAX_FRAME_SIZE;
@@ -232,28 +348,48 @@ hml_status hml_reasm_open(hml_reasm_ctx_t **out, size_t max_frame_bytes) {
 
   hml_reasm_ctx_t *r = (hml_reasm_ctx_t *)calloc(1, sizeof(*r));
   if (!r) return HML_ERR_NOMEM;
-  /* note: 2 * max_frame_bytes of heap (staging + index-order gather) */
-  r->buf = (uint8_t *)malloc(cap);
+
+  /* Allocate only slot 0 staging + gather upfront (= 2 * cap). Additional
+     per-stream buffers are allocated lazily up to max_slots if needed. */
+  r->inline_slot.buf = (uint8_t *)malloc(cap);
   r->gather_buf = (uint8_t *)malloc(cap);
-  if (!r->buf || !r->gather_buf) {
-    free(r->buf);
+  if (!r->inline_slot.buf || !r->gather_buf) {
+    free(r->inline_slot.buf);
     free(r->gather_buf);
     free(r);
     return HML_ERR_NOMEM;
   }
+
   r->cap = cap;
+  r->slots = &r->inline_slot;
+  r->n_slots = 1u;
+  r->max_slots = max_slots;
   r->owns_bufs = true;
+  r->owns_slots = false;
   r->owns_ctx = true;
-  (void)hml_latency_init(&r->lat, 0u); /* default bucket width */
+  r->clock_synced = false;
+  (void)hml_latency_init(&r->lat, 0u);
   *out = r;
   return HML_OK;
+}
+
+hml_status hml_reasm_open(hml_reasm_ctx_t **out, size_t max_frame_bytes) {
+  return hml_reasm_open_ex(out, max_frame_bytes, HML_REASM_DEFAULT_SLOTS);
 }
 
 void hml_reasm_close(hml_reasm_ctx_t *r) {
   if (!r) return;
   if (r->owns_bufs) {
-    free(r->buf);
+    for (unsigned i = 0; i < r->n_slots; i++) {
+      free(r->slots[i].buf);
+      r->slots[i].buf = NULL;
+    }
     free(r->gather_buf);
+    r->gather_buf = NULL;
+  }
+  if (r->owns_slots) {
+    free(r->slots);
+    r->slots = NULL;
   }
   if (r->owns_ctx) {
     free(r);
@@ -266,9 +402,16 @@ void hml_reasm_set_eof_cb(hml_reasm_ctx_t *r, hml_reasm_eof_cb cb, void *ctx) {
   r->cb_ctx = ctx;
 }
 
+void hml_reasm_set_clock_synced(hml_reasm_ctx_t *r, bool synced) {
+  if (!r) return;
+  r->clock_synced = synced;
+}
+
 void hml_reasm_reset(hml_reasm_ctx_t *r) {
   if (!r) return;
-  for (unsigned i = 0; i < HML_REASM_SLOTS; i++) slot_clear_frame(&r->slots[i]);
+  for (unsigned i = 0; i < r->n_slots; i++) {
+    slot_reset_stream(&r->slots[i]);
+  }
 }
 
 void hml_reasm_get_stats(const hml_reasm_ctx_t *r, hml_reasm_stats *st) {
@@ -310,45 +453,58 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
 
   const bool start = (h.flags & HML_FLAG_START) != 0u;
   const bool end = (h.flags & HML_FLAG_END) != 0u;
+  const uint32_t frag_base = h.seq - (uint32_t)h.frag_idx;
 
-  hml_reasm_slot *s = NULL;
-  for (unsigned i = 0; i < HML_REASM_SLOTS; i++) {
-    if (r->slots[i].used && r->slots[i].stream_id == h.stream_id) {
-      s = &r->slots[i];
-      break;
-    }
-  }
-  if (!s) {
-    unsigned victim = HML_REASM_SLOTS;
-    for (unsigned i = 0; i < HML_REASM_SLOTS; i++) {
-      if (!r->slots[i].used) {
-        victim = i;
-        break;
+  hml_reasm_slot *s = find_or_alloc_slot(r, h.stream_id);
+  if (!s) return HML_ERR_NOMEM;
+
+  /* Zero-payload HML_FLAG_END without START: EOF-only flush (standalone OR
+     closing an open frame sent by `hml_stream_flush_eof()`). */
+  if (h.payload_len == 0u && end && !start) {
+    if (s->in_flight) {
+      int32_t adv = (int32_t)(h.seq - s->seq_base);
+      if (adv <= 0) {
+        return HML_OK; /* stale/duplicate flush: ignore without disturbing in-flight frame */
       }
+      if ((h.frag_idx == 0u || h.seq == s->seq_base + (uint32_t)h.frag_idx) &&
+          (uint32_t)adv <= (uint32_t)HML_MAX_FRAGS &&
+          (uint32_t)adv > (uint32_t)s->max_idx) {
+        /* Close the open frame cleanly after `adv` data fragments (0..adv-1). */
+        s->frag_cnt = (uint16_t)adv;
+        s->final_hdr = h;
+        slot_finish(r, s);
+        return HML_OK;
+      }
+      /* Flush does not match the open frame: abandon the open frame, deliver standalone EOF. */
+      if (s->pending) r->st.gaps++;
+      r->st.frames_dropped++;
+      slot_clear_frame(s);
     }
-    if (victim == HML_REASM_SLOTS) { /* every slot is busy: drop the oldest frame */
-      victim = 0;
-      for (unsigned i = 1; i < HML_REASM_SLOTS; i++)
-        if (r->slots[i].seq_base < r->slots[victim].seq_base) victim = i;
+
+    if (s->has_done && (int32_t)(frag_base - s->last_done_base) <= 0) {
+      return HML_OK; /* duplicate standalone EOF flush */
     }
-    s = &r->slots[victim];
-    if (s->in_flight) r->st.frames_dropped++;
-    s->used = true;
-    s->stream_id = h.stream_id;
-    slot_clear_frame(s);
+    s->seq_base = frag_base;
+    s->final_hdr = h;
+    s->has_done = true;
+    s->last_done_base = frag_base;
+    deliver(r, s, s->buf ? s->buf : r->gather_buf, 0, &h);
+    return HML_OK;
   }
 
-  if (h.payload_len == 0 && end && !start && !s->in_flight) {
-    /* EOF-only flush: wake the consumer without a data frame. */
-    s->seq_base = h.seq - (uint32_t)h.frag_idx;
-    s->final_hdr = h;
-    deliver(r, s, r->buf, 0, &h);
+  /* Ignore duplicates or stale fragments from already-completed frames. */
+  if (s->has_done && (int32_t)(frag_base - s->last_done_base) <= 0) {
     return HML_OK;
   }
 
   if (s->in_flight) {
     if (h.seq != s->seq_base + (uint32_t)h.frag_idx) {
-      /* the fragment belongs to another frame: drop-oldest, and confirm a pending gap */
+      int32_t delta = (int32_t)(frag_base - s->seq_base);
+      if (delta < 0) {
+        /* Late duplicate from an older frame: never clobber the active frame. */
+        return HML_OK;
+      }
+      /* Strictly newer frame: confirm pending gap and drop the incomplete one. */
       if (s->pending) r->st.gaps++;
       r->st.frames_dropped++;
       slot_clear_frame(s);
@@ -358,11 +514,16 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
   if (h.frag_cnt != 0) s->frag_cnt = h.frag_cnt;
 
   bool added = false;
-  if (h.payload_len > 0 && !bit_get(s, h.frag_idx)) { /* duplicates are idempotent */
+  if (h.payload_len > 0 && !bit_get(s, h.frag_idx)) { /* in-flight duplicates are idempotent */
     if ((size_t)h.payload_len > r->cap - s->bytes) {
       s->poisoned = true;
     } else {
-      memcpy(r->buf + s->bytes, pay, h.payload_len);
+      if (h.frag_idx != s->next_expected_idx) {
+        s->in_order = false;
+      } else {
+        s->next_expected_idx++;
+      }
+      memcpy(s->buf + s->bytes, pay, h.payload_len);
       s->arrive_off[h.frag_idx] = (uint32_t)s->bytes;
       s->frag_len[h.frag_idx] = h.payload_len;
       s->bytes += h.payload_len;

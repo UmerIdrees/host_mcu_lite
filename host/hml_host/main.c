@@ -42,13 +42,14 @@ static void on_frame(void *ctx, uint16_t stream_id, uint32_t frame_seq, size_t f
 static void usage(const char *argv0) {
   fprintf(stderr,
           "usage: %s [--port N] [--frames N] [--verbose] [--stats] [--max-frame BYTES]\n"
-          "            [--latency] [--budget-us N] [--dump FILE]\n"
+          "            [--latency] [--clock-synced] [--budget-us N] [--dump FILE]\n"
           "  --port N       UDP data port to bind (default %u)\n"
           "  --frames N     stop after N completed frames (default 0 = forever)\n"
           "  --verbose      print one line per completed frame\n"
           "  --stats        print a stats line every second while running\n"
           "  --max-frame N  reassembly buffer (default %u)\n"
           "  --latency      print the EOF latency histogram on every stats line\n"
+          "  --clock-synced assert sender & host share a clock domain (enables latency samples)\n"
           "  --budget-us N  p99 EOF-latency budget for the exit verdict (default unset)\n"
           "  --dump FILE    write assembled frame payloads to FILE\n",
           argv0, (unsigned)HML_DATA_PORT, (unsigned)HML_MAX_FRAME_SIZE);
@@ -134,6 +135,7 @@ int main(int argc, char **argv) {
   uint64_t want_frames = 0;
   size_t max_frame = (size_t)HML_MAX_FRAME_SIZE;
   int periodic = 0;
+  int clock_synced = 0;
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
@@ -164,6 +166,8 @@ int main(int argc, char **argv) {
       periodic = 1;
     } else if (strcmp(a, "--latency") == 0) {
       g_show_latency = 1;
+    } else if (strcmp(a, "--clock-synced") == 0) {
+      clock_synced = 1;
     } else if (strcmp(a, "--budget-us") == 0 && i + 1 < argc) {
       long v = strtol(argv[++i], NULL, 0);
       if (v < 0) {
@@ -202,6 +206,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   (void)hml_host_set_frame_cb(h, on_frame, NULL);
+  if (clock_synced) (void)hml_host_set_clock_synced(h, true);
   if (g_dump_fp) (void)hml_host_set_data_cb(h, on_data, NULL);
 
   uint64_t last_report = hml_clock_us();

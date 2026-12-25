@@ -299,6 +299,7 @@ int e2e_scene_udp(e2e_harness *h) {
   }
   e2e_case(h, "receiver_open", true);
   (void)hml_host_set_frame_cb(rx.host, on_frame, &rx);
+  (void)hml_host_set_clock_synced(rx.host, true); /* same-host loopback shares CLOCK_MONOTONIC */
 
   g_rx = &rx;
   atomic_store(&rx.run, 1);

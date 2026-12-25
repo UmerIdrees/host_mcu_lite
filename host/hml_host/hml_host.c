@@ -124,6 +124,12 @@ hml_status hml_host_set_data_cb(hml_host_t *h, hml_host_data_cb cb, void *ctx) {
   return HML_OK;
 }
 
+hml_status hml_host_set_clock_synced(hml_host_t *h, bool synced) {
+  if (!h) return HML_ERR_ARG;
+  hml_reasm_set_clock_synced(h->reasm, synced);
+  return HML_OK;
+}
+
 uint32_t hml_host_last_seq(const hml_host_t *h) { return h ? h->last_seq : 0u; }
 size_t hml_host_last_bytes(const hml_host_t *h) { return h ? h->last_bytes : 0u; }
 

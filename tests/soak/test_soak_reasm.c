@@ -195,6 +195,7 @@ int main(int argc, char **argv) {
   probe p;
   memset(&p, 0, sizeof(p));
   hml_reasm_set_eof_cb(r, on_frame, &p);
+  hml_reasm_set_clock_synced(r, true); /* same-process clock domain */
 
   soak_budget budget;
   soak_budget_init(&budget, seconds);

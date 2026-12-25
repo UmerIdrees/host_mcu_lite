@@ -40,6 +40,9 @@ void hml_host_stats(const hml_host_t *h, hml_reasm_stats *st, uint64_t *frames, 
 hml_status hml_host_set_frame_cb(hml_host_t *h, hml_host_frame_cb cb, void *ctx);
 hml_status hml_host_set_data_cb(hml_host_t *h, hml_host_data_cb cb, void *ctx);
 
+/* Opt in to EOF latency recording only when sender and receiver share a synchronized clock. */
+hml_status hml_host_set_clock_synced(hml_host_t *h, bool synced);
+
 /* seq / bytes of the most recently delivered frame (0 until the first one). */
 uint32_t hml_host_last_seq(const hml_host_t *h);
 size_t hml_host_last_bytes(const hml_host_t *h);

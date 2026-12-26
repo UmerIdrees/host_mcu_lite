@@ -77,9 +77,9 @@ install(DIRECTORY ${CMAKE_SOURCE_DIR}/include/hml
 
 # hml_control's own server/client headers are not part of the frozen 13-header
 # public API, but the control component is installed, so its headers ship with
-# it under include/hml/detail/. Only the codec entry points (hml_ctrl_fill,
-# hml_ctrl_parse, hml_beacon_fill, hml_beacon_parse) are HML_API-exported from
-# the .so; the server internals are in the .a. See docs/final_partitioning.md.
+# it under include/hml/detail/. Both the codec entry points and the public
+# hml_control_* / hml_client_* functions are HML_API-exported from
+# libhml_control.so as well as provided in libhml_control.a. See docs/final_partitioning.md.
 install(FILES
   ${CMAKE_SOURCE_DIR}/src/control/hml_control.h
   ${CMAKE_SOURCE_DIR}/src/control/hml_client.h

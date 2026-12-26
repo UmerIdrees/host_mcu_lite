@@ -167,4 +167,4 @@ else()
   endif()
 endif()
 
-message(STATUS "hml: static arm  = static=${HML_BUILD_STATIC} shared=${HML_BUILD_SHARED} posix_port=${HML_NO_POSIX}")
+message(STATUS "hml: static arm  = static=${HML_BUILD_STATIC} shared=${HML_BUILD_SHARED} no_posix=${HML_NO_POSIX}")

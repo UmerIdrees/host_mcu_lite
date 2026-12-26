@@ -450,6 +450,10 @@ class HmlReceiverEngine {
 
   bool initialize() {
     if (is_initialized_) return true;
+    if (cfg_.max_frame_bytes == 0u ||
+        (cfg_.transport == TransportKind::kUdp && cfg_.max_frame_bytes > HML_MAX_FRAME_SIZE)) {
+      return false;
+    }
 
     cpu_pool_ = std::make_shared<TensorBufferPool>(cfg_.max_frame_bytes, hml::dlpack::kDLCPU, 0);
 

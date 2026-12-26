@@ -89,8 +89,13 @@ if(HML_BUILD_SHARED)
         target_compile_definitions(${_t} PRIVATE HML_NO_POSIX)
       endif()
 
-      set_target_properties(${_t} PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${HML_ROOT}/include>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+      if(_c STREQUAL "control")
+        set_target_properties(${_t} PROPERTIES
+          INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${HML_ROOT}/include>;$<BUILD_INTERFACE:${HML_ROOT}/src/control>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/hml/detail>")
+      else()
+        set_target_properties(${_t} PROPERTIES
+          INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${HML_ROOT}/include>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+      endif()
       if(_priv)
         target_include_directories(${_t} PRIVATE ${_priv})
       endif()

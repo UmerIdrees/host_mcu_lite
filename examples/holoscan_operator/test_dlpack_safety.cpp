@@ -432,6 +432,23 @@ int main() {
     if (ready) ready->deleter(ready);
   }
 
+  /* ---- Test 9: Reject invalid max_frame_bytes (0 or UDP > HML_MAX_FRAME_SIZE) ---- */
+  {
+    ReceiverConfig cfg0;
+    cfg0.transport = TransportKind::kUdp;
+    cfg0.tier = MemoryTier::kCpu;
+    cfg0.max_frame_bytes = 0u;
+    HmlReceiverEngine e0(cfg0);
+    CHECK(!e0.initialize(), "max_frame_bytes=0 must fail initialize");
+
+    ReceiverConfig cfg_big;
+    cfg_big.transport = TransportKind::kUdp;
+    cfg_big.tier = MemoryTier::kCpu;
+    cfg_big.max_frame_bytes = static_cast<size_t>(HML_MAX_FRAME_SIZE) + 1u;
+    HmlReceiverEngine e_big(cfg_big);
+    CHECK(!e_big.initialize(), "UDP max_frame_bytes > HML_MAX_FRAME_SIZE must fail initialize");
+  }
+
   if (g_fails != 0) {
     std::fprintf(stderr, "test_dlpack_safety: %d failure(s)\n", g_fails);
     return 1;

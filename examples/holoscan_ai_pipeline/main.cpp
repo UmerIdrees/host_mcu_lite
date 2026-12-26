@@ -265,6 +265,11 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (expected_bytes > cfg.max_frame_bytes) {
+    std::cerr << "Error: --expected-bytes (" << expected_bytes
+              << ") exceeds max_frame_bytes (" << cfg.max_frame_bytes << ")\n";
+    return 2;
+  }
   const int live_target_frames = frames_explicit ? num_frames : 0;
   if (cfg.transport == TransportKind::kVerbs && expected_bytes > 0) {
     cfg.expected_frame_bytes = expected_bytes;

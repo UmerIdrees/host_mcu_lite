@@ -9,7 +9,27 @@ from .dlpack import HmlDLPackReceiver, selftest
 
 
 def _run_live(args: argparse.Namespace) -> int:
-    expect_prefix = bytes.fromhex(args.expect_hex) if args.expect_hex else b""
+    if args.frames < 0:
+        print(f"[host_mcu_lite] ERROR: --frames must be >= 0, got {args.frames}", file=sys.stderr)
+        return 2
+    if args.timeout_ms < 0:
+        print(
+            f"[host_mcu_lite] ERROR: --timeout-ms must be >= 0, got {args.timeout_ms}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.expect_bytes < 0:
+        print(
+            f"[host_mcu_lite] ERROR: --expect-bytes must be >= 0, got {args.expect_bytes}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        expect_prefix = bytes.fromhex(args.expect_hex) if args.expect_hex else b""
+    except ValueError as exc:
+        print(f"[host_mcu_lite] ERROR: invalid --expect-hex: {exc}", file=sys.stderr)
+        return 2
+
     tier = args.tier
     if tier == "auto":
         try:
@@ -17,12 +37,18 @@ def _run_live(args: argparse.Namespace) -> int:
         except ImportError:
             tier = "cpu"
 
-    with HmlDLPackReceiver(
-        port=args.port,
-        max_frame_bytes=args.max_frame_bytes,
-        tier=tier,
-        lib_path=args.lib_path or None,
-    ) as rx:
+    try:
+        rx_ctx = HmlDLPackReceiver(
+            port=args.port,
+            max_frame_bytes=args.max_frame_bytes,
+            tier=tier,
+            lib_path=args.lib_path or None,
+        )
+    except ValueError as exc:
+        print(f"[host_mcu_lite] ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    with rx_ctx as rx:
         print(
             f"[host_mcu_lite] READY port={args.port} active_tier={rx.active_tier} "
             f"is_cuda={rx.is_cuda} target_frames={args.frames}",

@@ -13,6 +13,8 @@
 #include "hml/hml_transport.h"
 #include "transports/rocev2/hml_roce_priv.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,15 +77,26 @@ static void usage(const char *argv0) {
 
 static bool parse_u32(const char *s, uint32_t *out) {
   if (!s || !*s) return false;
+  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
+  errno = 0;
   char *end = NULL;
   unsigned long v = strtoul(s, &end, 0);
-  if (!end || *end != '\0' || v > 0xffffffffu) return false;
+  if (errno != 0 || !end || end == s || *end != '\0' || v > 0xffffffffu) return false;
   *out = (uint32_t)v;
+  return true;
+}
+
+static bool parse_u16(const char *s, uint16_t *out, bool allow_zero) {
+  uint32_t v = 0;
+  if (!parse_u32(s, &v) || v > 65535u) return false;
+  if (!allow_zero && v == 0u) return false;
+  *out = (uint16_t)v;
   return true;
 }
 
 /* Dotted quad to host byte order (hml_sock_* takes host order). */
 static bool ip4_parse(const char *s, uint32_t *out) {
+  if (!s) return false;
   uint32_t v = 0;
   int i = 0;
   const char *p = s;
@@ -129,9 +142,12 @@ static void tx_ensure(dev_t *d) {
   if (d->tx) return;
   uint32_t ip = d->have_dest ? d->dest.ipv4 : HML_IP_LOOPBACK;
   uint16_t port = d->have_dest ? d->dest.udp_port : d->data_port;
-  /* hml_dest_cfg.ipv4 is network byte order, hml_sock_set_dest wants host order */
+  /* hml_dest_cfg.ipv4 is host byte order, matching hml_sock_set_dest(). */
   if (hml_sock_udp_create(&d->tx, HML_IP_ANY, 0, false) != HML_OK) return;
-  (void)hml_sock_set_dest(d->tx, ip, port);
+  if (hml_sock_set_dest(d->tx, ip, port) != HML_OK) {
+    hml_sock_close(d->tx);
+    d->tx = NULL;
+  }
 }
 
 static void on_set_dest(void *ctx, const hml_dest_cfg *cfg) {
@@ -264,10 +280,16 @@ int main(int argc, char **argv) {
       cfg.beacon_enable = true;
     } else if (strcmp(a, "--ctrl-port") == 0) {
       NEED_VAL();
-      cfg.ctrl_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &cfg.ctrl_port, false)) {
+        fprintf(stderr, "bad --ctrl-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--disc-port") == 0) {
       NEED_VAL();
-      cfg.disc_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &cfg.disc_port, true)) {
+        fprintf(stderr, "bad --disc-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--beacon-ms") == 0) {
       NEED_VAL();
       if (!parse_u32(argv[++i], &cfg.beacon_period_ms)) {
@@ -282,7 +304,10 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(a, "--reply-port") == 0) {
       NEED_VAL();
-      cfg.reply_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &cfg.reply_port, false)) {
+        fprintf(stderr, "bad --reply-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--uuid") == 0) {
       NEED_VAL();
       if (!parse_u32(argv[++i], &cfg.uuid)) return 2;
@@ -297,7 +322,10 @@ int main(int argc, char **argv) {
       if (!parse_u32(argv[++i], &d.frames_total)) return 2;
     } else if (strcmp(a, "--data-port") == 0) {
       NEED_VAL();
-      d.data_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &d.data_port, false)) {
+        fprintf(stderr, "bad --data-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--pace-us") == 0) {
       NEED_VAL();
       if (!parse_u32(argv[++i], &d.pace_us)) return 2;
@@ -306,8 +334,11 @@ int main(int argc, char **argv) {
       const char *qt = argv[++i];
       if (strcmp(qt, "rc") == 0 || strcmp(qt, "RC") == 0) {
         d.qp_type = 1;
-      } else {
+      } else if (strcmp(qt, "uc") == 0 || strcmp(qt, "UC") == 0) {
         d.qp_type = 0;
+      } else {
+        fprintf(stderr, "bad --qp-type '%s' (expected uc or rc)\n", qt);
+        return 2;
       }
     } else if (strcmp(a, "--imm") == 0) {
       d.use_imm = true;

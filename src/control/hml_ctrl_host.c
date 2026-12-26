@@ -10,6 +10,8 @@
 
 #include "hml/hml_sock.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,18 +73,30 @@ static void usage(const char *argv0) {
 
 static bool parse_u32(const char *s, uint32_t *out) {
   if (!s || !*s) return false;
+  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
+  errno = 0;
   char *end = NULL;
   unsigned long v = strtoul(s, &end, 0);
-  if (!end || *end != '\0' || v > 0xffffffffu) return false;
+  if (errno != 0 || !end || end == s || *end != '\0' || v > 0xffffffffu) return false;
   *out = (uint32_t)v;
+  return true;
+}
+
+static bool parse_u16(const char *s, uint16_t *out, bool allow_zero) {
+  uint32_t v = 0;
+  if (!parse_u32(s, &v) || v > 65535u) return false;
+  if (!allow_zero && v == 0u) return false;
+  *out = (uint16_t)v;
   return true;
 }
 
 static bool parse_u64(const char *s, uint64_t *out) {
   if (!s || !*s) return false;
+  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
+  errno = 0;
   char *end = NULL;
   unsigned long long v = strtoull(s, &end, 0);
-  if (!end || *end != '\0') return false;
+  if (errno != 0 || !end || end == s || *end != '\0') return false;
   *out = (uint64_t)v;
   return true;
 }
@@ -134,7 +148,8 @@ static const char *st_name(hml_status s) {
 static hml_status step_discover(host_t *h) {
   uint32_t uuid = 0, caps = 0, fw = 0;
   uint64_t ts = 0;
-  hml_status st = hml_client_discover(h->cli, (int)h->rx_ms, &uuid, &caps, &fw, &ts);
+  int wait_ms = (h->rx_ms > (uint32_t)INT_MAX) ? INT_MAX : (int)h->rx_ms;
+  hml_status st = hml_client_discover(h->cli, wait_ms, &uuid, &caps, &fw, &ts);
   if (st != HML_OK) return st;
   printf("step discover ok uuid=0x%08x caps=0x%08x fw=0x%08x ts_us=%llu\n", uuid, caps, fw,
          (unsigned long long)ts);
@@ -157,7 +172,7 @@ static hml_status step_set_dest(host_t *h) {
   hml_dest_cfg cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.kind = h->kind;
-  cfg.ipv4 = h->dest_ip; /* hml_dest_cfg.ipv4 is network byte order */
+  cfg.ipv4 = h->dest_ip; /* hml_dest_cfg.ipv4 is host byte order */
   cfg.udp_port = h->dest_port;
   cfg.frame_size = h->frame_size;
   cfg.window_len = (uint16_t)h->window_len;
@@ -391,13 +406,22 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(a, "--ctrl-port") == 0) {
       NEED_VAL();
-      ctrl_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &ctrl_port, false)) {
+        fprintf(stderr, "bad --ctrl-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--disc-port") == 0) {
       NEED_VAL();
-      disc_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &disc_port, true)) {
+        fprintf(stderr, "bad --disc-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--local-port") == 0) {
       NEED_VAL();
-      local_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &local_port, true)) {
+        fprintf(stderr, "bad --local-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--timeout-ms") == 0) {
       NEED_VAL();
       if (!parse_u32(argv[++i], &timeout_ms)) return 2;
@@ -409,7 +433,10 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(a, "--data-port") == 0) {
       NEED_VAL();
-      h.dest_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &h.dest_port, false)) {
+        fprintf(stderr, "bad --data-port\n");
+        return 2;
+      }
       data_port_set = true;
     } else if (strcmp(a, "--transport") == 0) {
       NEED_VAL();
@@ -448,7 +475,10 @@ int main(int argc, char **argv) {
       if (!parse_u32(argv[++i], &h.frame_size)) return 2;
     } else if (strcmp(a, "--window-len") == 0) {
       NEED_VAL();
-      if (!parse_u32(argv[++i], &h.window_len)) return 2;
+      if (!parse_u32(argv[++i], &h.window_len) || h.window_len > UINT16_MAX) {
+        fprintf(stderr, "bad --window-len (expected 0..65535)\n");
+        return 2;
+      }
     } else if (strcmp(a, "--rx-ms") == 0) {
       NEED_VAL();
       if (!parse_u32(argv[++i], &h.rx_ms)) return 2;

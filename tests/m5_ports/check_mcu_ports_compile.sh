@@ -230,13 +230,17 @@ done
 "${SIZE_TOOL}" -t "${TMP_DIR}/obj/"*.o
 
 echo "=== [2/3] Cross-compiling real ESP-IDF port path (HML_PORT_HAVE_ESP_IDF=1) ==="
-"${CC}" "${COMMON_FLAGS[@]}" -DHML_PORT_HAVE_ESP_IDF=1 "-I${TMP_DIR}/mock" \
-  -c "${ROOT_DIR}/ports/esp_idf/hml_port_esp.c" -o "${TMP_DIR}/obj/hml_port_esp_real.o"
-"${SIZE_TOOL}" "${TMP_DIR}/obj/hml_port_esp_real.o"
+"${CC}" "${COMMON_FLAGS[@]}" -DHML_PORT_HAVE_ESP_IDF=1 "-I${TMP_DIR}/mock" "-I${ROOT_DIR}/ports/esp_idf" \
+  -c "${ROOT_DIR}/ports/esp_idf/hml_port_esp.c" -o "${TMP_DIR}/obj/hml_port_esp.o"
+"${CC}" "${COMMON_FLAGS[@]}" -DHML_PORT_HAVE_ESP_IDF=1 "-I${TMP_DIR}/mock" "-I${ROOT_DIR}/ports/esp_idf" \
+  -c "${ROOT_DIR}/ports/esp_idf/hml_port_esp_real.c" -o "${TMP_DIR}/obj/hml_port_esp_real.o"
+"${SIZE_TOOL}" -t "${TMP_DIR}/obj/hml_port_esp.o" "${TMP_DIR}/obj/hml_port_esp_real.o"
 
 echo "=== [3/3] Cross-compiling real FreeRTOS+lwIP port path (HML_PORT_HAVE_FREERTOS=1) ==="
-"${CC}" "${COMMON_FLAGS[@]}" -DHML_PORT_HAVE_FREERTOS=1 "-I${TMP_DIR}/mock" \
-  -c "${ROOT_DIR}/ports/freertos_lwip/hml_port_freertos.c" -o "${TMP_DIR}/obj/hml_port_freertos_real.o"
-"${SIZE_TOOL}" "${TMP_DIR}/obj/hml_port_freertos_real.o"
+"${CC}" "${COMMON_FLAGS[@]}" -DHML_PORT_HAVE_FREERTOS=1 "-I${TMP_DIR}/mock" "-I${ROOT_DIR}/ports/freertos_lwip" \
+  -c "${ROOT_DIR}/ports/freertos_lwip/hml_port_freertos.c" -o "${TMP_DIR}/obj/hml_port_freertos.o"
+"${CC}" "${COMMON_FLAGS[@]}" -DHML_PORT_HAVE_FREERTOS=1 "-I${TMP_DIR}/mock" "-I${ROOT_DIR}/ports/freertos_lwip" \
+  -c "${ROOT_DIR}/ports/freertos_lwip/hml_port_freertos_real.c" -o "${TMP_DIR}/obj/hml_port_freertos_real.o"
+"${SIZE_TOOL}" -t "${TMP_DIR}/obj/hml_port_freertos.o" "${TMP_DIR}/obj/hml_port_freertos_real.o"
 
 echo "PASS: Embedded core + real ESP-IDF & FreeRTOS ports cross-compiled cleanly with -Werror."

@@ -8,6 +8,7 @@ if(ESP_PLATFORM)
   idf_component_register(
     SRCS
       "${CMAKE_CURRENT_LIST_DIR}/hml_port_esp.c"
+      "${CMAKE_CURRENT_LIST_DIR}/hml_port_esp_real.c"
       "${HML_ROOT}/src/protocol/hml_crc.c"
       "${HML_ROOT}/src/protocol/hml_protocol.c"
       "${HML_ROOT}/src/core/hml_stream.c"
@@ -29,7 +30,9 @@ if(ESP_PLATFORM)
   target_compile_definitions(${COMPONENT_LIB} PUBLIC HML_NO_POSIX=1)
   target_compile_definitions(${COMPONENT_LIB} PRIVATE HML_PORT_HAVE_ESP_IDF=1)
 else()
-  file(GLOB HML_PORT_ESP_SRCS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.c)
-  add_library(hml_port_esp STATIC ${HML_PORT_ESP_SRCS})
+  add_library(hml_port_esp STATIC
+    hml_port_esp.c
+    hml_port_esp_stub.c
+  )
   target_link_libraries(hml_port_esp PUBLIC hml_protocol hml_port_posix)
 endif()

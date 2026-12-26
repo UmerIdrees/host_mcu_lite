@@ -4,6 +4,7 @@ get_filename_component(HML_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE
 idf_component_register(
   SRCS
     "${HML_ROOT}/ports/esp_idf/hml_port_esp.c"
+    "${HML_ROOT}/ports/esp_idf/hml_port_esp_real.c"
     "${HML_ROOT}/src/protocol/hml_crc.c"
     "${HML_ROOT}/src/protocol/hml_protocol.c"
     "${HML_ROOT}/src/core/hml_stream.c"

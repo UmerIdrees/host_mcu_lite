@@ -13,9 +13,15 @@ else()
   set(HML_ENABLE_IBVERBS 0)
 endif()
 
-add_library(hml_verbs_rx STATIC
+set(HML_VERBS_RX_SRCS
   hml_verbs_rx.c
+  hml_verbs_rx_emu.c
 )
+if(HML_ENABLE_IBVERBS)
+  list(APPEND HML_VERBS_RX_SRCS hml_verbs_rx_ibv.c)
+endif()
+
+add_library(hml_verbs_rx STATIC ${HML_VERBS_RX_SRCS})
 set_target_properties(hml_verbs_rx PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(hml_verbs_rx PUBLIC

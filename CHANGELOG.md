@@ -88,6 +88,12 @@ The project uses semantic versioning; `0.x` releases have a pre-1.0 ABI.
     - Switched `hml_sock_send()` in `renode/vendors/stm32f767zi/firmware/net/hml_sock_lwip.c` from `PBUF_RAW`/`PBUF_POOL` to `PBUF_TRANSPORT`/`PBUF_RAM` to reserve header headroom in a single contiguous pbuf.
     - Rejected `max_frame_bytes == 0` and UDP `max_frame_bytes > HML_MAX_FRAME_SIZE` in `HmlReceiverEngine::initialize()` (`Test 9` in `test_dlpack_safety.cpp`), rejected `--expected-bytes > max_frame_bytes` in `examples/holoscan_ai_pipeline/main.cpp`, and validated `--frames`/`--timeout-ms`/`--expect-bytes`/`--expect-hex`/`HmlDLPackReceiver` errors cleanly (exit `2`, no tracebacks) in `python/host_mcu_lite/__main__.py`.
     - Exported `src/control` (`BUILD_INTERFACE`) and `include/hml/detail` (`INSTALL_INTERFACE`) on `hml_control_shared` in `cmake/hml_shared.cmake`, fixed `no_posix=` log spelling in `cmake/hml_static.cmake`, and updated `cmake/install.cmake` export comment.
+  - **Code readability & modularity refactor (no wire/API changes):**
+    - Added `.clang-format`, `.editorconfig`, and `[tool.ruff]` configuration in `pyproject.toml`.
+    - Split monolithic `examples/holoscan_operator/hml_receiver_op.hpp` (1,114 lines) into `hml_tensor_pool.hpp`, `hml_receiver_engine.hpp`, `hml_receiver_engine.cpp`, and slim `hml_receiver_op.hpp`; consolidated duplicate `examples/holoscan_ai_ingest/hml_receiver_op.hpp` into a forwarding compatibility header.
+    - Extracted shared `host/common/hml_cli_common.h` across all 6 control, bridge, adapter, and AI-ingest CLIs to remove duplicated integer/IPv4/sleep helpers.
+    - Decomposed `hml_reasm_feed_datagram()` (`src/core/hml_reasm.c`) and `roce_send_frag()` (`src/transports/rocev2/hml_rocev2.c`) into focused static helpers with descriptive names and invariant comments (zero `#ifdef` in `src/`).
+    - Separated real hardware backends from software stubs in `host/verbs_rx/` (`_ibv.c` / `_emu.c`), `ports/esp_idf/` (`_real.c` / `_stub.c`), and `ports/freertos_lwip/` (`_real.c` / `_stub.c`).
 
 ## [0.2.0] - 2026-12-24
 

@@ -54,3 +54,10 @@ Repository = "https://github.com/UmerIdrees/host_mcu_lite"
 Issues = "https://github.com/UmerIdrees/host_mcu_lite/issues"
 Documentation = "https://github.com/UmerIdrees/host_mcu_lite/tree/main/docs"
 Changelog = "https://github.com/UmerIdrees/host_mcu_lite/blob/main/CHANGELOG.md"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]

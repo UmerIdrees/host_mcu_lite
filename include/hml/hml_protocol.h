@@ -91,7 +91,7 @@ typedef enum hml_xport_kind {
  */
 typedef struct hml_dest_cfg {
   hml_xport_kind kind;
-  uint32_t ipv4;          /* network-byte-order dest address */
+  uint32_t ipv4;          /* host-byte-order dest address (serialized big-endian on wire) */
   uint16_t udp_port;      /* data port (UDP T0) or 4791 for RoCEv2 */
   uint16_t pad;
   uint32_t qp;            /* RoCEv2 Queue Pair number */

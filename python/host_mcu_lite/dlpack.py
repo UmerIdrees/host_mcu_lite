@@ -23,6 +23,7 @@ HML_PROTO_VERSION = 1
 HML_FLAG_START = 0x01
 HML_FLAG_END = 0x02
 HML_MAX_FRAG_PAYLOAD = 1428
+HML_MAX_FRAME_SIZE = 1 << 20  # 1 MiB (matches include/hml/hml_protocol.h)
 
 _TIER_MAP = {"auto": 0, "cpu": 1, "gpu_indirect": 2, "gpu_direct": 3}
 _TIER_NAMES = {0: "unknown", 1: "cpu", 2: "gpu_indirect", 3: "gpu_direct"}
@@ -89,7 +90,11 @@ class _DLPackTensor:
             raise BufferError(f"Requested dl_device {dl_device} does not match {self._device}")
         if copy is True:
             raise BufferError("Zero-copy DLPack producer does not allocate copies")
-        return self._capsule
+        if self._capsule is None or not _PyCapsule_IsValid(id(self._capsule), b"dltensor"):
+            raise RuntimeError("DLPack capsule has already been consumed")
+        cap = self._capsule
+        self._capsule = None
+        return cap
 
     def __dlpack_device__(self) -> Tuple[int, int]:
         return self._device
@@ -108,6 +113,16 @@ def crc16_ccitt(data: bytes) -> int:
     return crc
 
 
+def _torch_tensor_to_bytes(tensor) -> bytes:
+    """Convert a PyTorch tensor to host bytes without requiring NumPy."""
+    t_cpu = tensor.detach().cpu().contiguous()
+    try:
+        return t_cpu.numpy().tobytes()
+    except (ImportError, RuntimeError):
+        nbytes = t_cpu.numel() * t_cpu.element_size()
+        return ctypes.string_at(t_cpu.data_ptr(), nbytes) if nbytes > 0 else b""
+
+
 def send_hml_udp_frame(
     sock: socket.socket,
     dest: Tuple[str, int],
@@ -120,9 +135,16 @@ def send_hml_udp_frame(
 
     Returns the next sequence number after the emitted fragments.
     """
+    if isinstance(stream_id, bool) or not isinstance(stream_id, int) or not (0 <= stream_id <= 0xFFFF):
+        raise ValueError(f"stream_id must be in 0..65535, got {stream_id!r}")
     if ts_us is None:
         ts_us = time.monotonic_ns() // 1000
     n = len(payload)
+    num_frags = 1 if n == 0 else (n + HML_MAX_FRAG_PAYLOAD - 1) // HML_MAX_FRAG_PAYLOAD
+    if num_frags > 0x10000:
+        raise ValueError(
+            f"payload of {n} bytes requires {num_frags} fragments, exceeding 16-bit frag_idx limit (65536)"
+        )
     seq = seq_start
     frag_idx = 0
     off = 0
@@ -200,9 +222,11 @@ class HmlDLPackReceiver:
         if (
             isinstance(max_frame_bytes, bool)
             or not isinstance(max_frame_bytes, int)
-            or max_frame_bytes <= 0
+            or not (1 <= max_frame_bytes <= HML_MAX_FRAME_SIZE)
         ):
-            raise ValueError(f"max_frame_bytes must be a positive int, got {max_frame_bytes!r}")
+            raise ValueError(
+                f"max_frame_bytes must be an int in 1..{HML_MAX_FRAME_SIZE}, got {max_frame_bytes!r}"
+            )
         if tier not in _TIER_MAP:
             raise ValueError(f"unknown tier {tier!r}; expected one of {tuple(_TIER_MAP)}")
 
@@ -340,7 +364,7 @@ class HmlDLPackReceiver:
                 return None
             dev = dl_obj.__dlpack_device__()
             t = torch.from_dlpack(dl_obj)
-            return t.cpu().numpy().tobytes(), dev
+            return _torch_tensor_to_bytes(t), dev
         except ImportError:
             pass
 
@@ -397,11 +421,28 @@ def selftest() -> int:
         {"port": 70000},
         {"max_frame_bytes": 0},
         {"max_frame_bytes": -16},
+        {"max_frame_bytes": HML_MAX_FRAME_SIZE + 1},
         {"tier": "bogus_tier"},
     ):
         try:
             HmlDLPackReceiver(**bad_kwargs)
             raise AssertionError(f"expected ValueError for {bad_kwargs!r}")
+        except ValueError:
+            pass
+
+    # Verify send_hml_udp_frame validates stream_id and 16-bit frag_idx limit before sending.
+    class _BigPayload:
+        def __len__(self) -> int:
+            return 0x10001 * HML_MAX_FRAG_PAYLOAD
+
+    for bad_send in (
+        {"payload": b"ok", "stream_id": 0x10000},
+        {"payload": b"ok", "stream_id": -1},
+        {"payload": _BigPayload(), "stream_id": 1},
+    ):
+        try:
+            send_hml_udp_frame(None, ("127.0.0.1", 1), **bad_send)  # type: ignore[arg-type]
+            raise AssertionError(f"expected ValueError for send_hml_udp_frame({bad_send!r})")
         except ValueError:
             pass
 
@@ -427,7 +468,7 @@ def selftest() -> int:
                 if has_torch:
                     t = rx.poll_torch(timeout_ms=1000, copy=True)
                     assert t is not None, f"timeout on frame {f}"
-                    got = t.cpu().numpy().tobytes()
+                    got = _torch_tensor_to_bytes(t)
                 else:
                     try:
                         import numpy as np  # type: ignore  # noqa: F401
@@ -471,6 +512,19 @@ def selftest() -> int:
             unconsumed = rx.poll_capsule(timeout_ms=1000)
             assert unconsumed is not None, "timeout on unconsumed capsule check"
             del unconsumed
+
+            # Verify _DLPackTensor rejects double consumption of __dlpack__().
+            seq = send_hml_udp_frame(s, ("127.0.0.1", port), tx_payload, stream_id=1, seq_start=seq)
+            dl_once = rx.poll_dlpack(timeout_ms=1000)
+            assert dl_once is not None, "timeout on double-consume check"
+            cap_first = dl_once.__dlpack__()
+            assert cap_first is not None
+            try:
+                dl_once.__dlpack__()
+                raise AssertionError("second __dlpack__() call must raise RuntimeError")
+            except RuntimeError:
+                pass
+            del cap_first, dl_once
             gc.collect()
         finally:
             s.close()
@@ -479,7 +533,7 @@ def selftest() -> int:
     # After `with` exits (rx.close() called): held tensors MUST still be valid & distinct!
     for idx, (obj, want) in enumerate(zip(held, (p_a, p_b, p_c))):
         if has_torch:
-            got = obj.cpu().numpy().tobytes()
+            got = _torch_tensor_to_bytes(obj)
         elif hasattr(obj, "tobytes"):
             got = obj.tobytes()
         else:

@@ -2,16 +2,19 @@
 #define HML_RECEIVER_OP_HPP
 
 /*
- * hml_receiver_op.hpp -- Reference NVIDIA Holoscan Operator for HML sensor streaming.
+ * hml_receiver_op.hpp -- Minimal single-file UDP Reference NVIDIA Holoscan
+ * Operator for HML sensor streaming.
  *
- * This operator bridges Host MCU Lite (hml) UDP / RoCEv2 sensor data into
- * an NVIDIA Holoscan execution graph.
+ * NOTE: This header is a lightweight UDP-only teaching reference. For the full
+ * pooled dual-transport (UDP + libibverbs RoCEv2) three-tier (CPU / GPU-Indirect
+ * / GPU-Direct) operator and engine, see:
+ *   examples/holoscan_operator/hml_receiver_op.hpp
  *
  * Architecture:
- *   MCU (Sensor) ---> UDP / RoCEv2 (T0/T1a)
+ *   MCU (Sensor) ---> UDP (T0)
  *       ---> HmlReceiverOp::compute()
- *       ---> hml_reasm / hml_host (reassembly + CRC verification)
- *       ---> cudaMemcpyAsync (Host buffer -> Pinned CUDA device memory)
+ *       ---> hml_reasm (reassembly + CRC verification)
+ *       ---> cudaMemcpyAsync (Host buffer -> CUDA device memory)
  *       ---> op_output.emit(holoscan::Tensor, "out_tensor")
  *       ---> Downstream Holoscan AI Operators (e.g. TensorRtInferenceOp)
  *
@@ -113,7 +116,10 @@ class HmlReceiverOp : public Operator {
         break;
       }
 
-      hml_reasm_feed_datagram(reasm_, rx_buf, rx_bytes);
+      if (hml_reasm_feed_datagram(reasm_, rx_buf, rx_bytes) != HML_OK) {
+        reasm_errors_++;
+        continue;
+      }
 
       if (frame_ready_ && last_frame_size_ > 0 && last_frame_data_ != nullptr) {
         // Allocate a dedicated per-frame GPU buffer owned by the emitted DLPack tensor
@@ -169,7 +175,7 @@ class HmlReceiverOp : public Operator {
          * destructor does not call tensor.deleter. Using auto& + version SFINAE
          * keeps this compatible with both Holoscan 2.x (DLManagedTensor) and
          * Holoscan 3.x+ (DLManagedTensorVersioned). */
-        auto* raw_ctx = new DLManagedTensorContext();
+        auto raw_ctx = std::make_unique<DLManagedTensorContext>();
         auto& dmt = raw_ctx->tensor;
         init_dlpack_version(dmt);
         dmt.dl_tensor.data = frame_owner->ptr;
@@ -184,7 +190,7 @@ class HmlReceiverOp : public Operator {
 
         OwnedCudaFrame* owned_raw = frame_owner.release();
         std::shared_ptr<DLManagedTensorContext> dl_ctx(
-            raw_ctx, [owned_raw](DLManagedTensorContext* ctx) {
+            raw_ctx.release(), [owned_raw](DLManagedTensorContext* ctx) {
               delete ctx;
               delete owned_raw;
             });
@@ -203,6 +209,8 @@ class HmlReceiverOp : public Operator {
   void stop() override {
     cleanup_resources();
   }
+
+  uint64_t reasm_errors() const { return reasm_errors_; }
 
  private:
   template <typename T, typename = void>
@@ -258,6 +266,7 @@ class HmlReceiverOp : public Operator {
   cudaStream_t cu_stream_{nullptr};
 
   const uint8_t* last_frame_data_{nullptr};
+  uint64_t reasm_errors_{0};
   size_t last_frame_size_{0};
   bool frame_ready_{false};
 };

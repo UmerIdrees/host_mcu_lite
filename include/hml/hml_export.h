@@ -2,28 +2,6 @@
 #define HML_EXPORT_H
 
 /*
- * Attribute-noise suppression, declared before anything else in this header.
- *
- * HML_API puts a visibility attribute on a declaration. Where it lands on a
- * `static` function -- hml_port.h's byte-order helpers, and the private
- * hml_bridge.h helpers in src/bridge/ -- the compiler is right to ignore the
- * attribute, but it still warns ("'visibility' attribute ignored"), and
- * -Werror turns that into a build failure for code this header did not touch.
- * The attribute and the diagnostic are both introduced here, so this header
- * also neutralises the diagnostic. -Wno-attributes / -Wno-ignored-attributes
- * respectively; the rest of the project's warning set is untouched.
- *
- * Define HML_NO_VISIBILITY to get the pre-0.2.1 behaviour: HML_API expands to
- * nothing and the warning stays enabled, at the cost of a .so that exports
- * whatever the object files happen to contain.
- */
-#if defined(__clang__)
-#pragma clang diagnostic ignored "-Wignored-attributes"
-#elif defined(__GNUC__)
-#pragma GCC diagnostic ignored "-Wattributes"
-#endif
-
-/*
  * Symbol visibility for the hml partitions (see docs/final_partitioning.md).
  *
  * hml ships as a set of independent components, each of which is produced twice:

@@ -36,6 +36,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -265,7 +266,7 @@ inline std::shared_ptr<DlCtxT> make_holoscan_dl_context(
   };
   RawGuard guard{dl_tensor};
 
-  DlCtxT *raw_ctx = new DlCtxT();
+  auto raw_ctx = std::make_unique<DlCtxT>();
   auto &dst = raw_ctx->tensor;
   init_managed_version_fields(dst);
   dst.dl_tensor.data = dl_tensor->dl_tensor.data;
@@ -283,9 +284,11 @@ inline std::shared_ptr<DlCtxT> make_holoscan_dl_context(
   dst.manager_ctx = nullptr;
   dst.deleter = nullptr;
 
+  /* std::shared_ptr(raw, deleter) guarantees deleter(raw) runs even if control
+   * block allocation throws, preventing leaks of either raw_ctx or owned. */
   hml::dlpack::DLManagedTensor *owned = guard.ptr;
   guard.ptr = nullptr;
-  return std::shared_ptr<DlCtxT>(raw_ctx, [owned](DlCtxT *ctx) {
+  return std::shared_ptr<DlCtxT>(raw_ctx.release(), [owned](DlCtxT *ctx) {
     delete ctx;
     if (owned && owned->deleter) {
       owned->deleter(owned);
@@ -494,6 +497,7 @@ class HmlReceiverEngine {
           } else {
             std::cout << "[HmlReceiver] GPU-Direct verbs registration failed; falling back to Tier 2 (GPU-Indirect)\n";
           }
+          if (d_gpu_buffer_) { cudaFree(d_gpu_buffer_); d_gpu_buffer_ = nullptr; }
         } else {
           if (d_gpu_buffer_) { cudaFree(d_gpu_buffer_); d_gpu_buffer_ = nullptr; }
           if (cu_stream_) { cudaStreamDestroy(cu_stream_); cu_stream_ = nullptr; }
@@ -512,21 +516,21 @@ class HmlReceiverEngine {
     if (try_indirect) {
 #if HML_HAVE_CUDA
       if (cuda_available_) {
+        /* GPU-Indirect copies from host_buffer_ directly into gpu_pool_ blocks
+         * and does not need a persistent d_gpu_buffer_ MR; only cu_stream_ is
+         * required here. */
+        if (d_gpu_buffer_) {
+          cudaFree(d_gpu_buffer_);
+          d_gpu_buffer_ = nullptr;
+        }
         if (cudaSetDevice(cfg_.cuda_device_id) == cudaSuccess) {
-          if (!d_gpu_buffer_) {
-            if (cudaMalloc(&d_gpu_buffer_, cfg_.max_frame_bytes) != cudaSuccess) {
-              d_gpu_buffer_ = nullptr;
-            }
-          }
-          if (d_gpu_buffer_ && !cu_stream_) {
+          if (!cu_stream_) {
             if (cudaStreamCreate(&cu_stream_) != cudaSuccess) {
               cu_stream_ = nullptr;
-              cudaFree(d_gpu_buffer_);
-              d_gpu_buffer_ = nullptr;
             }
           }
         }
-        if (d_gpu_buffer_ && cu_stream_) {
+        if (cu_stream_) {
           if (!host_buffer_) {
             void *pinned = nullptr;
             if (cudaHostAlloc(&pinned, cfg_.max_frame_bytes, cudaHostAllocDefault) == cudaSuccess && pinned) {
@@ -555,7 +559,6 @@ class HmlReceiverEngine {
           }
         }
         /* Release unused CUDA resources before falling back to CPU-only tier. */
-        if (d_gpu_buffer_) { cudaFree(d_gpu_buffer_); d_gpu_buffer_ = nullptr; }
         if (cu_stream_) { cudaStreamDestroy(cu_stream_); cu_stream_ = nullptr; }
       }
       std::cout << "[HmlReceiver] GPU-Indirect fallback failed (CUDA/device unavailable); falling back to Tier 1 (CPU-Only)\n";
@@ -647,37 +650,57 @@ class HmlReceiverEngine {
     auto t0 = std::chrono::steady_clock::now();
 
     if (cfg_.transport == TransportKind::kVerbs) {
-      hml_verbs_wc wc{};
-      int n = hml_verbs_poll_cq(verbs_rx_, 1, &wc);
-      if (n > 0 && wc.status == HML_VERBS_WC_SUCCESS) {
-        size_t frame_bytes = 0;
-        if (cfg_.expected_frame_bytes > 0u) {
-          frame_bytes = std::min(cfg_.expected_frame_bytes, cfg_.max_frame_bytes);
-        } else if (cfg_.imm_is_frame_bytes && wc.imm_data > 0u) {
-          frame_bytes = std::min(static_cast<size_t>(wc.imm_data), cfg_.max_frame_bytes);
-        } else if (wc.byte_len > 0u) {
-          frame_bytes = std::min(static_cast<size_t>(wc.byte_len), cfg_.max_frame_bytes);
-        } else {
-          stats_.errors++;
-          return nullptr;
-        }
-        auto *tensor = package_tensor(hml_verbs_rx_get_buffer(verbs_rx_), frame_bytes);
-        if (!tensor) {
-          stats_.errors++;
-          return nullptr;
-        }
-        stats_.frames_received++;
-        stats_.bytes_received += frame_bytes;
+      const auto deadline = (timeout_ms > 0)
+                                ? (t0 + std::chrono::milliseconds(timeout_ms))
+                                : t0;
+      for (;;) {
+        hml_verbs_wc wc{};
+        int n = hml_verbs_poll_cq(verbs_rx_, 1, &wc);
+        if (n > 0 && wc.status == HML_VERBS_WC_SUCCESS) {
+          size_t frame_bytes = 0;
+          if (cfg_.expected_frame_bytes > 0u) {
+            frame_bytes = std::min(cfg_.expected_frame_bytes, cfg_.max_frame_bytes);
+          } else if (cfg_.imm_is_frame_bytes && wc.imm_data > 0u) {
+            frame_bytes = std::min(static_cast<size_t>(wc.imm_data), cfg_.max_frame_bytes);
+          } else if (wc.byte_len > 0u) {
+            frame_bytes = std::min(static_cast<size_t>(wc.byte_len), cfg_.max_frame_bytes);
+          } else {
+            stats_.errors++;
+            return nullptr;
+          }
+          auto *tensor = package_tensor(hml_verbs_rx_get_buffer(verbs_rx_), frame_bytes);
+          if (!tensor) {
+            stats_.errors++;
+            return nullptr;
+          }
+          stats_.frames_received++;
+          stats_.bytes_received += frame_bytes;
 
-        auto t1 = std::chrono::steady_clock::now();
-        stats_.last_latency_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
-        return tensor;
-      } else if (n < 0 || (n > 0 && wc.status != HML_VERBS_WC_SUCCESS)) {
-        stats_.errors++;
-      } else {
-        stats_.timeouts++;
+          auto t1 = std::chrono::steady_clock::now();
+          stats_.last_latency_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+          return tensor;
+        }
+        if (n < 0 || (n > 0 && wc.status != HML_VERBS_WC_SUCCESS)) {
+          stats_.errors++;
+          return nullptr;
+        }
+        if (timeout_ms == 0) {
+          stats_.timeouts++;
+          return nullptr;
+        }
+        if (timeout_ms > 0) {
+          auto now = std::chrono::steady_clock::now();
+          if (now >= deadline) {
+            stats_.timeouts++;
+            return nullptr;
+          }
+          auto rem = deadline - now;
+          const auto nap = std::chrono::microseconds(200);
+          std::this_thread::sleep_for(rem < nap ? rem : nap);
+        } else {
+          std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
       }
-      return nullptr;
     }
 
     // UDP Transport: drain fragments within timeout_ms until a complete EOF frame arrives

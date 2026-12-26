@@ -58,27 +58,27 @@ typedef struct hml_control_cfg {
   uint16_t reply_port;         /* 0 => responses are built but not sent */
 } hml_control_cfg;
 
-hml_status hml_control_open(hml_control_t **out, const hml_control_cfg *cfg);
-hml_status hml_control_set_cbs(hml_control_t *c, hml_ctrl_set_dest_cb on_set_dest,
-                               hml_ctrl_start_cb on_start, hml_ctrl_stop_cb on_stop,
-                               hml_ctrl_poke_cb on_poke, void *ctx);
-hml_status hml_control_set_read_cb(hml_control_t *c, hml_ctrl_read_cb on_read, void *ctx);
-hml_status hml_control_set_beacon(hml_control_t *c, bool enable);
-hml_status hml_control_set_reply(hml_control_t *c, uint32_t ip, uint16_t port);
+HML_API hml_status hml_control_open(hml_control_t **out, const hml_control_cfg *cfg);
+HML_API hml_status hml_control_set_cbs(hml_control_t *c, hml_ctrl_set_dest_cb on_set_dest,
+                                       hml_ctrl_start_cb on_start, hml_ctrl_stop_cb on_stop,
+                                       hml_ctrl_poke_cb on_poke, void *ctx);
+HML_API hml_status hml_control_set_read_cb(hml_control_t *c, hml_ctrl_read_cb on_read, void *ctx);
+HML_API hml_status hml_control_set_beacon(hml_control_t *c, bool enable);
+HML_API hml_status hml_control_set_reply(hml_control_t *c, uint32_t ip, uint16_t port);
 /* timeout_ms < 0: block until one control datagram arrives. >= 0: serve at most
  * one datagram; HML_ERR_AGAIN when the budget expired with nothing received.
  * Beacons are emitted while waiting. */
-hml_status hml_control_poll(hml_control_t *c, int timeout_ms);
-bool hml_control_get_dest(const hml_control_t *c, hml_dest_cfg *out);
-void hml_control_close(hml_control_t *c);
+HML_API hml_status hml_control_poll(hml_control_t *c, int timeout_ms);
+HML_API bool hml_control_get_dest(const hml_control_t *c, hml_dest_cfg *out);
+HML_API void hml_control_close(hml_control_t *c);
 
 /* Introspection for CLIs / tests. */
-bool hml_control_streaming(const hml_control_t *c);
-uint32_t hml_control_bad_count(const hml_control_t *c);
-uint32_t hml_control_rx_count(const hml_control_t *c);
+HML_API bool hml_control_streaming(const hml_control_t *c);
+HML_API uint32_t hml_control_bad_count(const hml_control_t *c);
+HML_API uint32_t hml_control_rx_count(const hml_control_t *c);
 /* Details of the datagram served by the last hml_control_poll, if it parsed. */
-bool hml_control_last_req(const hml_control_t *c, uint8_t *op, uint16_t *flags,
-                          uint16_t *payload_len);
+HML_API bool hml_control_last_req(const hml_control_t *c, uint8_t *op, uint16_t *flags,
+                                  uint16_t *payload_len);
 
 #ifdef __cplusplus
 }

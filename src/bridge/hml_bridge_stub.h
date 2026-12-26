@@ -48,14 +48,14 @@
 #define HML_STUB_PKTZ_REG_QP 2u   /* 0x808 queue pair */
 #define HML_STUB_PKTZ_REG_RKEY 3u /* 0x80c remote rkey */
 
-static HML_API inline uint32_t hml_bridge_stub_gpio_addr(uint32_t reg) {
+HML_INLINE uint32_t hml_bridge_stub_gpio_addr(uint32_t reg) {
   return HML_STUB_GPIO_BASE + reg * 4u;
 }
-static HML_API inline uint32_t hml_bridge_stub_i2c_addr(uint32_t reg) {
+HML_INLINE uint32_t hml_bridge_stub_i2c_addr(uint32_t reg) {
   return HML_STUB_I2C_BASE + reg * 4u;
 }
-static HML_API inline uint32_t hml_bridge_stub_uart_addr(void) { return HML_STUB_UART_BASE; }
-static HML_API inline uint32_t hml_bridge_stub_pktz_addr(uint32_t reg) {
+HML_INLINE uint32_t hml_bridge_stub_uart_addr(void) { return HML_STUB_UART_BASE; }
+HML_INLINE uint32_t hml_bridge_stub_pktz_addr(uint32_t reg) {
   return HML_STUB_PKTZ_BASE + reg * 4u;
 }
 

@@ -396,6 +396,42 @@ int main() {
     CHECK(!hml::holoscan_bridge::parse_gid_string("fe80::1::2", gid), "double :: rejected");
   }
 
+  /* ---- Test 8: Verbs poll_frame(timeout_ms) honours timeout instead of busy-returning ---- */
+  {
+    ReceiverConfig cfg;
+    cfg.transport = TransportKind::kVerbs;
+    cfg.tier = MemoryTier::kCpu;
+    cfg.force_emulation = true;
+    cfg.max_frame_bytes = 4096;
+
+    HmlReceiverEngine engine(cfg);
+    CHECK(engine.initialize(), "verbs timeout test initialize");
+
+    const auto t0 = std::chrono::steady_clock::now();
+    DLManagedTensor *empty = engine.poll_frame(20);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0)
+                                .count();
+    CHECK(empty == nullptr, "empty CQ returns nullptr after timeout");
+    CHECK(elapsed_ms >= 15, "poll_frame(20) must wait ~20 ms instead of returning immediately");
+    CHECK(engine.stats().timeouts == 1u, "poll_frame(20) records exactly 1 timeout");
+
+    CHECK(engine.poll_frame(0) == nullptr, "non-blocking poll_frame(0) returns nullptr");
+    CHECK(engine.stats().timeouts == 2u, "poll_frame(0) increments timeout count");
+
+    const uint8_t payload[64] = {0x42};
+    CHECK(engine.simulate_verbs_rdma_chunk(0, payload, sizeof(payload), true, 0x99u),
+          "post ready CQE");
+    const auto t1 = std::chrono::steady_clock::now();
+    DLManagedTensor *ready = engine.poll_frame(200);
+    const auto ready_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t1)
+                              .count();
+    CHECK(ready != nullptr, "ready CQE returned immediately");
+    CHECK(ready_ms < 50, "ready CQE must not sleep for full timeout");
+    if (ready) ready->deleter(ready);
+  }
+
   if (g_fails != 0) {
     std::fprintf(stderr, "test_dlpack_safety: %d failure(s)\n", g_fails);
     return 1;

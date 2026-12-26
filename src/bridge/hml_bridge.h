@@ -99,17 +99,17 @@ typedef enum hml_bridge_phase {
 } hml_bridge_phase;
 
 /* Little-endian helpers: the register map of the bridge is little-endian. */
-static HML_API inline void hml_bridge_put_le16(uint8_t *p, uint16_t v) {
+HML_INLINE void hml_bridge_put_le16(uint8_t *p, uint16_t v) {
   p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
 }
-static HML_API inline uint16_t hml_bridge_get_le16(const uint8_t *p) {
+HML_INLINE uint16_t hml_bridge_get_le16(const uint8_t *p) {
   return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
-static HML_API inline void hml_bridge_put_le32(uint8_t *p, uint32_t v) {
+HML_INLINE void hml_bridge_put_le32(uint8_t *p, uint32_t v) {
   p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
   p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
 }
-static HML_API inline uint32_t hml_bridge_get_le32(const uint8_t *p) {
+HML_INLINE uint32_t hml_bridge_get_le32(const uint8_t *p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 

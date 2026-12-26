@@ -17,6 +17,7 @@
 extern "C" {
 
 HML_PY_EXPORT void *hml_py_open(uint16_t udp_port, size_t max_frame_bytes, int tier_mode) {
+  if (max_frame_bytes > HML_MAX_FRAME_SIZE) return nullptr;
   hml::holoscan_bridge::ReceiverConfig cfg;
   cfg.transport = hml::holoscan_bridge::TransportKind::kUdp;
   cfg.udp_port = udp_port ? udp_port : static_cast<uint16_t>(HML_DATA_PORT);

@@ -279,7 +279,7 @@ Say this out loud whenever the result is quoted.
 * **Not a real FreeRTOS runtime test.** The real `HML_PORT_HAVE_FREERTOS` path
   in `ports/freertos_lwip/hml_port_freertos.c` is cross-compiled with
   `arm-none-eabi-gcc -Os -Werror` in CI (`tests/m5_ports/check_mcu_ports_compile.sh`,
-  616 B Flash), but it is **not** linked into this stub demo and has not been
+  844 B Flash), but it is **not** linked into this stub demo and has not been
   benchmarked on physical silicon ([capability_matrix.md](capability_matrix.md)).
 
 ## 5.1 `renode_demo_native_selftest` -- the one test that is easy to misread
@@ -309,7 +309,7 @@ as one. `renode_smoke` is the Cortex-M one.
 | `platform/main_host_selftest.c` | **HOST-ONLY** runner, not Cortex-M | same directory |
 | `stub_freertos/*` | **STUB. NOT FreeRTOS.** | `renode/firmware/freertos_demo/stub_freertos/` |
 | lwIP | **ABSENT.** Not vendored, not stubbed. | -- |
-| `ports/freertos_lwip/hml_port_freertos.c` | Cross-compiled in CI (`check_mcu_ports_compile.sh`, 616 B Flash); **not linked here and not yet run on physical silicon** | `ports/freertos_lwip/` |
+| `ports/freertos_lwip/hml_port_freertos.c` | Cross-compiled in CI (`check_mcu_ports_compile.sh`, 844 B Flash); **not linked here and not yet run on physical silicon** | `ports/freertos_lwip/` |
 
 The stub's `FreeRTOS.h` says `THIS IS NOT FreeRTOS` in its first line, and
 `renode_selfcheck` fails the build if that sentence is ever removed. The

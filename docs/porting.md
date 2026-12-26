@@ -109,9 +109,12 @@ wrong is the most common way to port this badly:
 
 * **A bounded receive queue (raw lwIP ports).** lwIP's raw UDP callback runs on
   the tcpip thread and must not block. `ports/freertos_lwip` hands off to a
-  fixed-depth FreeRTOS queue (8 items) and **drops with `pbuf_free` when it is
-  full**, with no counter (see [backpressure.md](backpressure.md) §2.4). Size
-  this deliberately; the hardcoded 8 is a starting point, not a recommendation.
+  configurable FreeRTOS queue (`HML_PORT_FREERTOS_RXQ_LEN`, default 8 items),
+  **drops with `pbuf_free` when full**, and counts overflows explicitly via
+  `hml_port_freertos_sock_rx_drops()` and `hml_port_freertos_total_rx_drops()`
+  (see [backpressure.md](backpressure.md) §2.4). Size `HML_PORT_FREERTOS_RXQ_LEN`
+  deliberately; 8 is a starting point, not a recommendation. All `pbuf` and
+  drop-counter operations synchronize under `LOCK_TCPIP_CORE`.
   (`ports/esp_idf` uses thread-safe `lwip/sockets.h` BSD sockets instead of raw
   PCBs, and `ports/posix` relies on the kernel UDP receive buffer.)
 * **`SO_RCVBUF` sizing.** `ports/posix/hml_port_posix.c` now requests a 2 MiB
@@ -156,8 +159,8 @@ FreeRTOS, so the two share a tag and differ by build rules, not by tag.
 | Port | Directory | Tag | Status |
 | --- | --- | --- | --- |
 | POSIX host | `ports/posix` | `HML_PORT_POSIX` | **fully built and tested** on Linux |
-| FreeRTOS/lwIP | `ports/freertos_lwip` | `HML_PORT_FREERTOS` | **real path cross-compiled (`arm-none-eabi-gcc -Os -Werror`, 616 B Flash); not yet run on physical silicon** |
-| ESP-IDF | `ports/esp_idf` | `HML_PORT_FREERTOS` | **real BSD lwIP + `esp_timer` path cross-compiled (`-Os -Werror`, 640 B Flash) + `examples/esp32_sender/`; not yet run on physical silicon** |
+| FreeRTOS/lwIP | `ports/freertos_lwip` | `HML_PORT_FREERTOS` | **real path cross-compiled (`arm-none-eabi-gcc -Os -Werror`, 844 B Flash, 16 B `.bss`); not yet run on physical silicon** |
+| ESP-IDF | `ports/esp_idf` | `HML_PORT_FREERTOS` | **real BSD lwIP + `esp_timer` path cross-compiled (`-Os -Werror`, 756 B Flash) + `examples/esp32_sender/`; not yet run on physical silicon** |
 
 **The honest caveat:** only the POSIX port has been executed end-to-end on real
 sockets here. The real paths of `ports/freertos_lwip` and `ports/esp_idf` are

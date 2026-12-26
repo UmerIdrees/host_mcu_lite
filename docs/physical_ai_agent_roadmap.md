@@ -148,7 +148,7 @@ on physical silicon.
 ### Phase 4 — Wired Ethernet Industrial & RDMA Fan-In (STM32 + Holoscan SDK)
 - **Deliverables:**
   1. Bring up `ports/freertos_lwip/hml_port_freertos.c` on a physical **STM32F7 / STM32H7 Nucleo** over wired 100 Mbps RMII Ethernet (validating Cortex-M7 D-Cache coherency, ETH DMA, `HML_PORT_FREERTOS_RXQ_LEN` / drop counters, and 24–72h overnight soak).
-  2. Validate physical-switch **STM32 Ethernet `hml_rocev2` (`--wire udp`, port 4791) -> Linux `rdma_rxe` / ConnectX NIC** to prove the multi-MCU fan-in RDMA path on real hardware.
+  2. Validate physical-switch **STM32 Ethernet `hml_rocev2` (via a raw IP/MAC `hml_roce_wire_ops` backend emitting `ip_id=0, DF=1` to port 4791) -> Linux `rdma_rxe` / ConnectX NIC** to prove the multi-MCU fan-in RDMA path on real hardware.
   3. Compile and run `HmlReceiverOp` inside an official **NVIDIA Holoscan SDK container** (verifying real SDK headers beyond the unit-tested 2.x/3.x mocks).
 
 ---

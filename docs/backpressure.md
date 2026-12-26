@@ -237,20 +237,23 @@ Two consequences worth stating plainly:
 the tcpip thread and pushes a `pbuf*` with a **zero wait**:
 
 ```c
-/* No wait: the tcpip thread must not block. A full queue means "drop now" and
- * is accounted by the caller's gap/frame_gap counters. */
-if (xQueueSend(s->rxq, &item, 0) != pdTRUE) pbuf_free(p);
+/* No wait: the tcpip thread must not block. Count queue overflows explicitly
+ * so callers can distinguish local MCU queue pressure from wire loss. */
+if (xQueueSend(s->rxq, &item, 0) != pdTRUE) {
+  s->rx_drops++;
+  g_frt_rx_drops++;
+  pbuf_free(p);
+}
 ```
 
 The pbuf is freed and the datagram is gone. **8 datagrams is about 11 KiB of
-payload** at 1458 bytes per datagram. Overflowing it is easy on any real
-link-rate input, and the 8-deep queue is a hardcoded constant in
-`ports/freertos_lwip/hml_port_freertos.c`.
+payload** at 1458 bytes per datagram (`HML_PORT_FREERTOS_RXQ_LEN` is
+compile-time configurable, defaulting to 8 in
+`ports/freertos_lwip/hml_port_freertos.c`).
 
-The comment's claim that this "is accounted by the caller's gap/frame_gap
-counters" is only true indirectly: the queue overflow produces no counter of its
-own, so it surfaces only as a reassembly `gaps` / `frames_dropped` on the frame
-that lost a fragment. There is no `rxq_overflow` counter.
+Queue overflows are counted explicitly via `hml_port_freertos_sock_rx_drops()`
+and `hml_port_freertos_total_rx_drops()` (synchronized under `LOCK_TCPIP_CORE`),
+so firmware telemetry can separate local MCU RX queue pressure from wire loss.
 
 By contrast, `ports/esp_idf` uses ESP-IDF's thread-safe BSD socket layer
 (`<lwip/sockets.h>`) rather than raw UDP PCBs, so its receive buffering is
@@ -276,11 +279,11 @@ circular FIFO. A read larger than what is buffered returns `HML_ERR_AGAIN` with
 | RoCEv2 send | kernel `sndbuf` | identical, plus `psn`/`ip_id` preserved for a byte-identical retry | no counter |
 | Socket receive | kernel `rcvbuf` | **kernel drops silently**; library sees a gap much later | only `gaps` / `frames_dropped`, indistinguishable from wire loss |
 | Reassembly buffer | `cap` bytes | mark frame `poisoned`, swallow the rest, `frames_dropped++` on END | `frames_dropped` |
-| Reassembly slots (2) | 3rd stream | drop-oldest by lowest `seq_base` | `frames_dropped` |
+| Reassembly slots (default 8, up to 64) | 9th+ stream | evict LRU slot (preferring idle slots) | `frames_dropped` |
 | Reassembly gap | missing `frag_idx` | hold `pending` until the next frame's fragment proves the loss; **no timer** | `gaps` + `frames_dropped`, delayed |
 | RoCEv2 window | bad meta or CRC | wipe the entire window, drop the frame | `meta_drops` |
 | RoCEv2 PSN | forward discontinuity | count, keep going | `psn_gaps` |
-| MCU rx queue | 8 items | `pbuf_free`, datagram lost, no counter | nothing |
+| MCU rx queue | `HML_PORT_FREERTOS_RXQ_LEN` (default 8) | `pbuf_free`, datagram lost, increment drop counters | `hml_port_freertos_sock_rx_drops()` / `hml_port_freertos_total_rx_drops()` |
 | Control server | `HML_CTRL_MAX_MSG` receive buffer (526 B) | a datagram longer than 526 bytes cannot parse (length must be exact) and is silently dropped, `bad_count++` | `hml_control_bad_count()` |
 | Discovery | client window shorter than the beacon period | **structurally guaranteed to miss** — see below | `HML_ERR_TIMEOUT` |
 

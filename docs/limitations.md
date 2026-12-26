@@ -61,6 +61,13 @@ Remaining hardware gaps:
   `libibverbs-dev` + root (`modprobe rdma_rxe`, `ip netns`), so GitHub Actions
   CI compiles `VERBS_NATIVE=1` with `libibverbs-dev` and runs the skip/mock
   paths only.
+* **MCU RoCEv2 requires raw IP/MAC `wire_ops`.** IBTA Annex A17 ICRC covers IPv4
+  `ip_id` and flags/`frag_off`. On Linux hosts, `hml_roce_wire_posix.c` sets
+  `IP_PMTUDISC_DO` (`DF=1`, `ip_id=0`) and `SO_NO_CHECK`, so `--wire udp` works
+  unprivileged against `rdma_rxe`. Embedded stacks such as stock lwIP emit
+  `DF=0` or incrementing `ip_id` on `udp_sendto()`, so an MCU targeting live
+  `rdma_rxe` / ConnectX interop must register a raw IP/MAC `hml_roce_wire_ops`
+  backend via `hml_roce_set_wire_ops()`.
 * **No GPU Direct RDMA (`nvidia-peermem`).** GPU ingestion on non-ConnectX hosts
   uses pinned host RAM + `cudaMemcpyAsync` -> DLPack (`gpu_indirect`).
 
@@ -99,9 +106,11 @@ host-buildable stub:
   exist for any MCU port.**
 
 Also: the FreeRTOS raw-PCB RX queue defaults to **8 datagrams** (~11 KiB,
-configurable at compile time via `HML_PORT_FREERTOS_RXQ_LEN`), and overflows
-are now explicitly counted via `hml_port_freertos_sock_rx_drops()` and
-`hml_port_freertos_total_rx_drops()`.
+configurable at compile time via `HML_PORT_FREERTOS_RXQ_LEN`), locks all
+`pbuf_alloc`/`pbuf_free`/drop-counter operations under `LOCK_TCPIP_CORE`,
+extends 16/32-bit `TickType_t` across rollovers in `hml_clock_us()`, and
+explicitly counts RX queue overflows via `hml_port_freertos_sock_rx_drops()`
+and `hml_port_freertos_total_rx_drops()`.
 
 See [porting.md](porting.md) §7 and [backpressure.md](backpressure.md) §2.4.
 

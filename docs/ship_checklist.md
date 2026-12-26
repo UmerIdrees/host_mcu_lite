@@ -19,7 +19,7 @@ Version: `0.2.0` (from `include/hml/hml_types.h`). Protocol version: `1`
 | **Holoscan AI** | Multi-tier receiver (`HmlReceiverEngine` / `HmlReceiverOp` -> DLPack -> Python/AI Bridge) | **DONE & VERIFIED** (Dual-transport, 3-tier fallback, `test_6way_matrix` [5 in-process + 1 loopback control], `test_live_udp_pipeline` [live UDP -> C++ & Python DLPack], `hml_dlpack_receiver.py --selftest`) |
 | **Renode E2E** | Live STM32F767ZI -> `tap0` -> Host DLPack bridge + 4-stage E2E harness | **DONE & VERIFIED LIVE** (Renode 1.17.0 + lwIP 2.2.1 over `tap0`: `4/4` C++ frames `0xa3a2a1a0` + `4/4` Python DLPack tensors `a0a1a2a3`; `test_renode_tap_e2e_selfcheck` passes in CI; `test_renode_tap_live_e2e` & `test_renode_holoscan_e2e` skip with 77 when Renode/`liblwip.a`/`tap0` absent) |
 | **Sanitizers** | AddressSanitizer (ASan) + UndefinedBehaviorSanitizer (UBSan) + LeakSanitizer | **DONE & VERIFIED** (51 non-Renode CTest entries; ASan/UBSan/LSan zero defects) |
-| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 12,060 B full [3,635 B RoCEv2] / 1,780 B sender-only Flash [excludes RTOS/lwIP]; 628 B ESP-IDF / 708 B FreeRTOS; not yet run on physical silicon) |
+| **MCU Cross-Compile** | ARM Cortex-M4 (`-Os -Werror`) core + real ESP-IDF & FreeRTOS port paths | **DONE & VERIFIED** (`check_mcu_ports_compile.sh`: 12,256 B full [3,635 B RoCEv2] / 1,780 B sender-only Flash [excludes RTOS/lwIP]; 756 B ESP-IDF / 844 B FreeRTOS; not yet run on physical silicon) |
 | **M6a** | Real ConnectX NIC + GPU Direct (`nvidia-peermem`) | **DEFERRED** — requires physical ConnectX silicon |
 | **M6b** | hololink / Emulator control interop (BOOTP + ECB + DataChannel) | **NOT IMPLEMENTED** — out of scope by user decision |
 
@@ -50,8 +50,8 @@ receiver, and the sensor HAL.
 | 1.7 | Sensor HAL (synthetic adapter) | **VERIFIED** | `adapters/synthetic`; `test_ports_api` |
 | 1.8 | Latency histogram + percentiles | **VERIFIED (loopback only)** | `test_latency`; see §5 and [latency.md](latency.md) |
 | 1.9 | Sustained stream, loss under load | **PARTIAL** | works; the loss-under-load *measurement* is not in evidence — see §4 |
-| 1.10 | T0 on FreeRTOS/lwIP | **CROSS-COMPILED (not silicon)** | `tests/m5_ports/check_mcu_ports_compile.sh` (`arm-none-eabi-gcc -Os -Werror`, 616 B Flash, 0 B RAM); not yet run on physical silicon |
-| 1.11 | T0 on ESP-IDF | **CROSS-COMPILED (not silicon)** | `tests/m5_ports/check_mcu_ports_compile.sh` (`arm-none-eabi-gcc -Os -Werror`, 640 B Flash, 0 B RAM) + `examples/esp32_sender/`; not yet run on physical silicon |
+| 1.10 | T0 on FreeRTOS/lwIP | **CROSS-COMPILED (not silicon)** | `tests/m5_ports/check_mcu_ports_compile.sh` (`arm-none-eabi-gcc -Os -Werror`, 844 B Flash, 16 B `.bss`); not yet run on physical silicon |
+| 1.11 | T0 on ESP-IDF | **CROSS-COMPILED (not silicon)** | `tests/m5_ports/check_mcu_ports_compile.sh` (`arm-none-eabi-gcc -Os -Werror`, 756 B Flash, 0 B RAM) + `examples/esp32_sender/`; not yet run on physical silicon |
 | 1.12 | Dual-host / netns T0 | **NOT RUN** | no second host or netns setup in this environment |
 
 **Reproduce:**

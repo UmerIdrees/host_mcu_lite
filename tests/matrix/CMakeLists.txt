@@ -6,6 +6,14 @@ add_test(
 )
 set_tests_properties(test_6way_matrix PROPERTIES LABELS "matrix;e2e;holoscan")
 
+# Negative CLI validation & Soft-RoCE env probe regression suite
+add_test(
+  NAME test_cli_validation
+  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_validation.sh ${CMAKE_BINARY_DIR}
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(test_cli_validation PROPERTIES LABELS "matrix;cli")
+
 # Live Linux UDP socket -> hml_reasm -> Holoscan C++ & Python DLPack E2E Test
 add_test(
   NAME test_live_udp_pipeline

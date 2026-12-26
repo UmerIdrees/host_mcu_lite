@@ -462,5 +462,9 @@ int main(int argc, char **argv) {
   printf("  total %llu ms, %u frames, %llu bytes\n", (unsigned long long)total_ms,
          (unsigned)N_FRAMES, (unsigned long long)((uint64_t)N_FRAMES * FRAME_BYTES));
 
+  /* NULL-safety regression for FNV-1a helper. */
+  CHECK_EQ_U32(hml_fnv1a32(NULL, 0u), 2166136261u);
+  CHECK_EQ_U32(hml_fnv1a32(NULL, 16u), 2166136261u);
+
   TEST_DONE();
 }

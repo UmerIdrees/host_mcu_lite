@@ -9,11 +9,11 @@
  *   4. Measuring end-to-end pipeline latency (sensor timestamp -> AI verdict).
  */
 
+#include "hml_cli_common.h"
 #include "hml_host.h"
 #include <hml/hml_port.h>
 #include <hml/hml_protocol.h>
 
-#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <signal.h>
@@ -22,13 +22,7 @@
 #include <string.h>
 
 static int parse_u64_arg(const char *s, uint64_t *out) {
-  if (!s || s[0] == '\0' || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t') return -1;
-  errno = 0;
-  char *end = NULL;
-  unsigned long long v = strtoull(s, &end, 0);
-  if (errno != 0 || end == s || *end != '\0') return -1;
-  *out = (uint64_t)v;
-  return 0;
+  return hml_cli_parse_u64(s, out) ? 0 : -1;
 }
 
 static volatile sig_atomic_t g_stop = 0;

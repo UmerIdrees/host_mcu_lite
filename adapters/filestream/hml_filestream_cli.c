@@ -23,26 +23,18 @@
 #include "hml/hml_reasm.h"
 #include "hml/hml_sock.h"
 #include "hml/hml_stream.h"
+#include "hml_cli_common.h"
 #include "hml_filestream.h"
 #include "hml_synth_priv.h" /* hml_fnv1a32 (hml_synth is linked into this target) */
 #include "hml_udp_priv.h"
 
-#include <errno.h>
-#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 static int parse_u64_arg(const char *s, uint64_t *out) {
-  if (!s || s[0] == '\0' || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t') return -1;
-  errno = 0;
-  char *end = NULL;
-  unsigned long long v = strtoull(s, &end, 0);
-  if (errno != 0 || end == s || *end != '\0') return -1;
-  *out = (uint64_t)v;
-  return 0;
+  return hml_cli_parse_u64(s, out) ? 0 : -1;
 }
 
 static volatile sig_atomic_t g_stop = 0;
@@ -52,34 +44,10 @@ static void on_signal(int sig) {
   g_stop = 1;
 }
 
-static void sleep_us(uint64_t us) {
-  struct timespec ts;
-  ts.tv_sec = (time_t)(us / 1000000ull);
-  ts.tv_nsec = (long)((us % 1000000ull) * 1000ull);
-  (void)nanosleep(&ts, NULL);
-}
+static void sleep_us(uint64_t us) { hml_cli_sleep_us(us); }
 
 static int parse_ipv4(const char *s, uint32_t *out_ne) {
-  if (!s) return -1;
-  uint32_t v = 0;
-  const char *p = s;
-  for (int i = 0; i < 4; i++) {
-    if (*p < '0' || *p > '9') return -1;
-    uint32_t o = 0;
-    while (*p >= '0' && *p <= '9') {
-      o = o * 10u + (uint32_t)(*p - '0');
-      if (o > 255u) return -1;
-      p++;
-    }
-    v = (v << 8) | o;
-    if (i < 3) {
-      if (*p != '.') return -1;
-      p++;
-    }
-  }
-  if (*p != '\0') return -1;
-  *out_ne = v; /* already network byte order */
-  return 0;
+  return hml_cli_parse_ipv4(s, out_ne) ? 0 : -1;
 }
 
 static void usage(const char *argv0) {

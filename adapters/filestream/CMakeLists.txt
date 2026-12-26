@@ -24,6 +24,7 @@ target_link_libraries(hml_filestream PUBLIC hml_core)
 add_executable(hml_filestream_cli hml_filestream_cli.c)
 set_target_properties(hml_filestream_cli PROPERTIES OUTPUT_NAME hml_filestream)
 target_include_directories(hml_filestream_cli PRIVATE ${CMAKE_SOURCE_DIR}/src/transports/udp
-                                                      ${CMAKE_SOURCE_DIR}/adapters/synthetic)
+                                                      ${CMAKE_SOURCE_DIR}/adapters/synthetic
+                                                      ${CMAKE_SOURCE_DIR}/host/common)
 target_link_libraries(hml_filestream_cli PRIVATE hml_filestream hml_udp hml_synth hml_core
                                                      hml_protocol hml_port_posix)

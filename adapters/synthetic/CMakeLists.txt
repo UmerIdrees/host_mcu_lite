@@ -16,5 +16,6 @@ add_executable(hml_gen hml_gen.c)
 # the transport and fill the RDMA window fields. The BTH/RETH/ICRC bytes
 # themselves are still built only in src/transports/rocev2.
 target_include_directories(hml_gen PRIVATE ${CMAKE_SOURCE_DIR}/src/transports/udp
-                                            ${CMAKE_SOURCE_DIR}/src/transports/rocev2)
+                                            ${CMAKE_SOURCE_DIR}/src/transports/rocev2
+                                            ${CMAKE_SOURCE_DIR}/host/common)
 target_link_libraries(hml_gen PRIVATE hml_synth hml_udp hml_rocev2 hml_core hml_port_posix)

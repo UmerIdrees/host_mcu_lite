@@ -5,12 +5,12 @@
  * scripted control steps. Exit code is 0 only when every step returned HML_OK.
  */
 
+#include "hml_cli_common.h"
 #include "hml_client.h"
 #include "hml_control.h"
 
 #include "hml/hml_sock.h"
 
-#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,58 +71,15 @@ static void usage(const char *argv0) {
           argv0);
 }
 
-static bool parse_u32(const char *s, uint32_t *out) {
-  if (!s || !*s) return false;
-  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
-  errno = 0;
-  char *end = NULL;
-  unsigned long v = strtoul(s, &end, 0);
-  if (errno != 0 || !end || end == s || *end != '\0' || v > 0xffffffffu) return false;
-  *out = (uint32_t)v;
-  return true;
-}
+static bool parse_u32(const char *s, uint32_t *out) { return hml_cli_parse_u32(s, out); }
 
 static bool parse_u16(const char *s, uint16_t *out, bool allow_zero) {
-  uint32_t v = 0;
-  if (!parse_u32(s, &v) || v > 65535u) return false;
-  if (!allow_zero && v == 0u) return false;
-  *out = (uint16_t)v;
-  return true;
+  return hml_cli_parse_u16(s, out, allow_zero);
 }
 
-static bool parse_u64(const char *s, uint64_t *out) {
-  if (!s || !*s) return false;
-  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
-  errno = 0;
-  char *end = NULL;
-  unsigned long long v = strtoull(s, &end, 0);
-  if (errno != 0 || !end || end == s || *end != '\0') return false;
-  *out = (uint64_t)v;
-  return true;
-}
+static bool parse_u64(const char *s, uint64_t *out) { return hml_cli_parse_u64(s, out); }
 
-static bool ip4_parse(const char *s, uint32_t *out) {
-  if (!s) return false;
-  uint32_t v = 0;
-  const char *p = s;
-  for (int i = 0; i < 4; i++) {
-    if (*p < '0' || *p > '9') return false;
-    uint32_t o = 0;
-    while (*p >= '0' && *p <= '9') {
-      o = o * 10u + (uint32_t)(*p - '0');
-      if (o > 255u) return false;
-      p++;
-    }
-    v = (v << 8) | o;
-    if (i < 3) {
-      if (*p != '.') return false;
-      p++;
-    }
-  }
-  if (*p != '\0') return false;
-  *out = v;
-  return true;
-}
+static bool ip4_parse(const char *s, uint32_t *out) { return hml_cli_parse_ipv4(s, out); }
 
 static const char *st_name(hml_status s) {
   switch (s) {

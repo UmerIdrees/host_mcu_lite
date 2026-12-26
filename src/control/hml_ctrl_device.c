@@ -7,14 +7,13 @@
  * after a START, so the host can observe the data path.
  */
 
+#include "hml_cli_common.h"
 #include "hml_control.h"
 
 #include "hml/hml_sock.h"
 #include "hml/hml_transport.h"
 #include "transports/rocev2/hml_roce_priv.h"
 
-#include <errno.h>
-#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,49 +74,13 @@ static void usage(const char *argv0) {
           argv0);
 }
 
-static bool parse_u32(const char *s, uint32_t *out) {
-  if (!s || !*s) return false;
-  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
-  errno = 0;
-  char *end = NULL;
-  unsigned long v = strtoul(s, &end, 0);
-  if (errno != 0 || !end || end == s || *end != '\0' || v > 0xffffffffu) return false;
-  *out = (uint32_t)v;
-  return true;
-}
+static bool parse_u32(const char *s, uint32_t *out) { return hml_cli_parse_u32(s, out); }
 
 static bool parse_u16(const char *s, uint16_t *out, bool allow_zero) {
-  uint32_t v = 0;
-  if (!parse_u32(s, &v) || v > 65535u) return false;
-  if (!allow_zero && v == 0u) return false;
-  *out = (uint16_t)v;
-  return true;
+  return hml_cli_parse_u16(s, out, allow_zero);
 }
 
-/* Dotted quad to host byte order (hml_sock_* takes host order). */
-static bool ip4_parse(const char *s, uint32_t *out) {
-  if (!s) return false;
-  uint32_t v = 0;
-  int i = 0;
-  const char *p = s;
-  for (i = 0; i < 4; i++) {
-    if (*p < '0' || *p > '9') return false;
-    uint32_t o = 0;
-    while (*p >= '0' && *p <= '9') {
-      o = o * 10u + (uint32_t)(*p - '0');
-      if (o > 255u) return false;
-      p++;
-    }
-    v = (v << 8) | o;
-    if (i < 3) {
-      if (*p != '.') return false;
-      p++;
-    }
-  }
-  if (*p != '\0') return false;
-  *out = v;
-  return true;
-}
+static bool ip4_parse(const char *s, uint32_t *out) { return hml_cli_parse_ipv4(s, out); }
 
 /* ---- device callbacks -------------------------------------------------- */
 
@@ -211,12 +174,7 @@ static uint32_t on_read(void *ctx, uint32_t addr, bool *ok) {
   return d->regs[addr];
 }
 
-static void sleep_us(uint32_t us) {
-  struct timespec ts;
-  ts.tv_sec = (time_t)(us / 1000000u);
-  ts.tv_nsec = (long)(us % 1000000u) * 1000L;
-  (void)nanosleep(&ts, NULL);
-}
+static void sleep_us(uint32_t us) { hml_cli_sleep_us(us); }
 
 /* 64-byte synthetic payload: counter u32 BE then an incrementing pattern. */
 static void stream_one(dev_t *d) {

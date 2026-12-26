@@ -12,4 +12,5 @@ target_include_directories(hml_bridge PUBLIC
 target_link_libraries(hml_bridge PUBLIC hml_control hml_protocol hml_core hml_port_posix)
 
 add_executable(hml_bridge_demo hml_bridge_demo.c)
+target_include_directories(hml_bridge_demo PRIVATE ${CMAKE_SOURCE_DIR}/host/common)
 target_link_libraries(hml_bridge_demo PRIVATE hml_bridge hml_control hml_core Threads::Threads)

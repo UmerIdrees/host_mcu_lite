@@ -32,11 +32,10 @@
 #include "hml/hml_stream.h"
 #include "hml/hml_transport.h"
 
+#include "hml_cli_common.h"
 #include "hml_client.h"
 #include "hml_control.h"
 
-#include <errno.h>
-#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -182,12 +181,7 @@ static void on_sigint(int sig) {
   g_stop = 1;
 }
 
-static void sleep_us(uint32_t us) {
-  struct timespec ts;
-  ts.tv_sec = (time_t)(us / 1000000u);
-  ts.tv_nsec = (long)(us % 1000000u) * 1000L;
-  (void)nanosleep(&ts, NULL);
-}
+static void sleep_us(uint32_t us) { hml_cli_sleep_us(us); }
 
 /* The bridge glue is wired with the bridge as context; the device needs its own
  * context for the data path, so the two are composed here. */
@@ -648,23 +642,10 @@ static void usage(const char *argv0) {
           (unsigned)DEMO_CLIENT_PORT);
 }
 
-static bool parse_u32(const char *s, uint32_t *out) {
-  if (!s || !*s) return false;
-  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
-  errno = 0;
-  char *end = NULL;
-  unsigned long v = strtoul(s, &end, 0);
-  if (errno != 0 || !end || end == s || *end != '\0' || v > 0xffffffffu) return false;
-  *out = (uint32_t)v;
-  return true;
-}
+static bool parse_u32(const char *s, uint32_t *out) { return hml_cli_parse_u32(s, out); }
 
 static bool parse_u16(const char *s, uint16_t *out, bool allow_zero) {
-  uint32_t v = 0;
-  if (!parse_u32(s, &v) || v > 65535u) return false;
-  if (!allow_zero && v == 0u) return false;
-  *out = (uint16_t)v;
-  return true;
+  return hml_cli_parse_u16(s, out, allow_zero);
 }
 
 int main(int argc, char **argv) {

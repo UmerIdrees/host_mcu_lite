@@ -199,7 +199,7 @@ hml_status hml_sock_send(hml_sock_t *s, const void *buf, size_t n) {
     return HML_ERR_STATE; /* set_dest has not been called */
   }
 
-  struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
+  struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
   if (p == NULL) {
     /* Out of pbufs is a real failure, not "try again later": on NO_SYS nothing
      * else is running that would free one. Reporting HML_ERR_AGAIN here would

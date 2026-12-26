@@ -74,10 +74,13 @@ static void wifi_init_sta(void) {
 }
 
 static uint32_t parse_ipv4_be(const char *ip_str) {
+  if (!ip_str) return 0u;
   struct in_addr a;
-  if (inet_aton(ip_str, &a) == 0) return 0u;
-  /* hml_dest_cfg.ipv4 is stored in big-endian (host uint32 with MSB = first octet). */
-  return ntohl(a.s_addr);
+  if (inet_pton(AF_INET, ip_str, &a) != 1) return 0u;
+  /* hml_dest_cfg.ipv4 is stored in host-order uint32 with MSB = first octet. */
+  uint32_t ip = ntohl(a.s_addr);
+  if (ip == 0u || ip == 0xFFFFFFFFu) return 0u;
+  return ip;
 }
 
 void app_main(void) {
@@ -107,6 +110,11 @@ void app_main(void) {
   }
 
   const size_t frame_bytes = (size_t)CONFIG_HML_FRAME_SAMPLES * sizeof(float);
+  if (frame_bytes == 0u || frame_bytes > HML_MAX_FRAME_SIZE) {
+    ESP_LOGE(TAG, "Invalid frame_bytes %zu (expected 1..%u)", frame_bytes,
+             (unsigned)HML_MAX_FRAME_SIZE);
+    return;
+  }
   hml_dest_cfg dest;
   memset(&dest, 0, sizeof(dest));
   dest.kind = HML_XPORT_UDP;
@@ -153,6 +161,10 @@ void app_main(void) {
 
   uint32_t frame_no = 0u;
   for (;;) {
+    if ((xEventGroupGetBits(s_wifi_events) & WIFI_CONNECTED_BIT) == 0) {
+      ESP_LOGW(TAG, "Waiting for Wi-Fi reconnection before streaming...");
+      xEventGroupWaitBits(s_wifi_events, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+    }
     bool anomaly = (frame_no % 10u) == 9u;
     for (int i = 0; i < CONFIG_HML_FRAME_SAMPLES; i++) {
       float t = (float)i / (float)CONFIG_HML_FRAME_SAMPLES;

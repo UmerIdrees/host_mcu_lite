@@ -170,11 +170,13 @@ int main(int argc, char **argv) {
           (unsigned)cfg.udp_port, cfg.window_base, cfg.window_len_bytes, cfg.frame_size, cfg.rkey,
           cfg.verify_icrc ? "on" : "off");
 
+  int poll_err = 0;
   while (!g_stop) {
     st = hml_roce_rx_poll(hc.rx, 200);
     if (want_frames && hc.seen >= want_frames) break;
     if (st != HML_OK && st != HML_ERR_AGAIN && st != HML_ERR_TIMEOUT) {
       fprintf(stderr, "hml_host_roce: poll error %d\n", (int)st);
+      poll_err = 1;
       break;
     }
   }
@@ -191,5 +193,5 @@ int main(int argc, char **argv) {
   fflush(stdout);
 
   hml_roce_rx_close(hc.rx);
-  return (hc.bad_crc || hc.bad_len) ? 1 : 0;
+  return (poll_err || hc.bad_crc || hc.bad_len) ? 1 : 0;
 }

@@ -454,7 +454,8 @@ int main(int argc, char **argv) {
     if (!g_pcap_fp) {
       fprintf(stderr, "hml_gen_roce: cannot open pcap '%s'\n", pcap_path);
       hml_stream_close(stream);
-      hml_roce_gen_xport_close(&gx);
+      gx.ops = NULL;
+      memset(&gx.xport, 0, sizeof(gx.xport));
       return 1;
     }
   }
@@ -473,9 +474,14 @@ int main(int argc, char **argv) {
   uint8_t *frame = (uint8_t *)malloc(size);
   if (!frame) {
     fprintf(stderr, "hml_gen_roce: out of memory\n");
-    if (g_pcap_fp) (void)fclose(g_pcap_fp);
+    if (!gx.fallback) hml_roce_set_fault_hook(NULL, NULL);
+    if (g_pcap_fp) {
+      (void)fclose(g_pcap_fp);
+      g_pcap_fp = NULL;
+    }
     hml_stream_close(stream);
-    hml_roce_gen_xport_close(&gx);
+    gx.ops = NULL;
+    memset(&gx.xport, 0, sizeof(gx.xport));
     return 1;
   }
 
@@ -537,6 +543,7 @@ int main(int argc, char **argv) {
 
   free(frame);
   hml_stream_close(stream);
-  hml_roce_gen_xport_close(&gx);
+  gx.ops = NULL;
+  memset(&gx.xport, 0, sizeof(gx.xport));
   return rc;
 }

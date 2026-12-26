@@ -333,6 +333,11 @@ static int run_tx(const interop_opts *o) {
     fprintf(stderr, "hml_rxe_interop: invalid --size/--frames overflow\n");
     return 1;
   }
+  const uint64_t total_mr_span = (uint64_t)stride * (uint64_t)o->frames;
+  if (o->va > UINT64_MAX - total_mr_span) {
+    fprintf(stderr, "hml_rxe_interop: invalid --va + frames*stride 64-bit overflow\n");
+    return 1;
+  }
   const size_t win_pages = ((stride * (size_t)o->frames) + 4095u) / 4096u;
   hml_dest_cfg dest;
   memset(&dest, 0, sizeof(dest));
@@ -392,7 +397,6 @@ static int run_tx(const interop_opts *o) {
   uint8_t *buf = (uint8_t *)malloc(o->size);
   if (!buf) {
     (void)hml_stream_close(stream);
-    x.ops->close(&x);
     return 1;
   }
 
@@ -426,7 +430,6 @@ static int run_tx(const interop_opts *o) {
         fprintf(stderr, "hml_rxe_interop: FAIL tx frame=%u off=%zu status=%d\n", f, off, (int)st);
         free(buf);
         (void)hml_stream_close(stream);
-        x.ops->close(&x);
         return 1;
       }
       off += take;
@@ -438,7 +441,6 @@ static int run_tx(const interop_opts *o) {
   const unsigned pkts_sent = rctx->dg_index;
   free(buf);
   (void)hml_stream_close(stream);
-  x.ops->close(&x);
 
   printf("RXE_TX_DONE wire=%s frames=%u pkts=%u psn_next=0x%06" PRIx32 "\n", wire_name, o->frames,
          pkts_sent, final_psn);

@@ -5,19 +5,19 @@
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/UmerIdrees/host_mcu_lite)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Stream microcontroller sensor frames (~1.8 KB Flash, zero dependencies, pure C11) straight into GPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via DLPack) over framed UDP with dual CRC-16 checks and exact loss/gap counters.**
+**Stream microcontroller sensor frames (`1,780 B` Flash, zero dependencies, pure C11) straight into GPU/CPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via ref-counted DLPack) over framed UDP — with dual CRC-16 checks, exact loss/gap counters, automatic reboot recovery, and an experimental Annex A17 RoCEv2 path for wired Ethernet MCU fleets.**
 
 <p align="center">
-  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite (hml): Why MCU-to-GPU AI pipelines break, how the 28-byte HML v1 wire protocol solves it in 1.8 KB Flash, animated data flow, and live Renode TAP + Linux rdma_rxe proof" width="900" />
+  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite (hml): Problem, 28-byte HML v1 wire protocol in 1,780 B Flash, ref-counted DLPack pipeline, live Renode TAP + Linux rdma_rxe verification, planned Physical AI roadmap, and quickstart" width="900" />
 </p>
 
 ```mermaid
 flowchart LR
-    MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1.8 KB Flash)"]
-    WIRE["T0 Framed UDP (port 55101)\n1500 B MTU · 1428 B Payload · Dual CRC-16 · In-Band EOF"]
-    REASM["C11 Core Reassembler\n(Zero #ifdef · Out-of-Order Safe)"]
-    DMA["Pinned Host RAM to CUDA VRAM\n(cudaHostAlloc + cudaMemcpyAsync)"]
-    AI["Zero-Copy DLPack Tensor\nPyTorch (kDLCUDA / kDLCPU) · NumPy (kDLCPU) · Holoscan"]
+    MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1,780 B Flash)"]
+    WIRE["T0 Framed UDP (Wi-Fi / 5G / Eth)\nor Exp. T1a RoCEv2 (Wired LAN)"]
+    REASM["C11 Core Reassembler\n(Zero #ifdef · Isolated Slots · Reboot-Safe)"]
+    DMA["Ref-Counted Host/CUDA Pool\n(cudaHostAlloc + cudaMemcpyAsync)"]
+    AI["Zero-Copy DLPack Tensor\nPyTorch (kDLCUDA / kDLCPU) · NumPy · Holoscan"]
     MCU --> WIRE --> REASM --> DMA --> AI
 ```
 
@@ -380,6 +380,7 @@ run and its result recorded.
 | [docs/control_security.md](docs/control_security.md) | The control/discovery surface, its trust assumptions, and the authentication and authorization gaps |
 | [docs/porting.md](docs/porting.md) | Bringing up a new MCU port, the frozen port contract, and what is still stubbed |
 | [docs/host_mcu_lite_Plan.md](docs/host_mcu_lite_Plan.md) | The approved plan, plus implementation status per milestone |
+| [docs/physical_ai_agent_roadmap.md](docs/physical_ai_agent_roadmap.md) | **Planned roadmap (not implemented in `v0.2.0`):** Physical AI closed-loop architecture (ESP32/STM32 bring-up, AI-agent fast parameter control, sandboxed modules, signed A/B OTA rollback, and wired Ethernet RDMA fan-in) |
 | [docs/protocol_v1.md](docs/protocol_v1.md) | Normative byte-level wire spec: frame, config, control, beacon, RoCEv2, CRC, and what each parser rejects |
 | [docs/latency.md](docs/latency.md) | Latency definition, the clock-domain caveat, measurements, and the 40 ms loopback budget |
 | [docs/testing.md](docs/testing.md) | Build, the test inventory, CLI reference, worked examples, fault injection, metrics, hardware gaps |
@@ -467,18 +468,14 @@ by a 4-byte `ImmDt` on opcode `0x2B`/`0x0B` (`--imm --no-meta`, for native
 
 ---
 
-## Commercial Support, Custom Porting & Enterprise Add-Ons
+## Roadmap & Next Milestones (Planned — Not Yet Implemented in `v0.2.0`)
 
-The core C11 library, IBTA Annex A17 RoCEv2 packetizer, and Python DLPack bridge in this repository are **MIT-licensed and free to use**.
+The core C11 library, Python DLPack bridge, and experimental Annex A17 RoCEv2 packetizer in this repository are **MIT-licensed and open source**. The planned progression from `v0.2.0` into a **closed-loop Physical AI runtime for field MCUs** is documented in full in [**docs/physical_ai_agent_roadmap.md**](docs/physical_ai_agent_roadmap.md):
 
-For teams deploying microcontroller sensors into production PyTorch, Jetson, or NVIDIA Holoscan pipelines without investing in $3,000+ FPGA sensor bridges, commercial services and enterprise add-ons are available:
-
-- **Fixed-Scope MCU-to-GPU Bring-Up:** Custom porting and zero-copy ETH/Wi-Fi DMA drivers for STM32H7/F7, ESP32-S3, NXP i.MX RT1180/1170, TI AM243x, or Zephyr RTOS.
-- **Production Security Pack:** Authenticated and encrypted control/data planes (DTLS / ChaCha20-Poly1305 / replay protection) for untrusted networks.
-- **Stock Holoscan `hololink` Interop & GPUDirect Tuning:** Custom `DataChannel`/BOOTP/ECB bridges, ConnectX + `nvidia-peermem` tuning, and multi-MCU PTP-synchronized ingestion.
-- **Commercial Support SLA & ABI-Frozen Builds:** Dedicated engineering support, compliance/MISRA-C hardening, and long-term ABI maintenance.
-
-To inquire, open a [Commercial Inquiry issue](https://github.com/UmerIdrees/host_mcu_lite/issues/new?template=commercial_inquiry.md) or sponsor the project via [GitHub Sponsors](https://github.com/sponsors/UmerIdrees).
+1. **Phase 1 — Physical ESP32 & STM32 Silicon Benchmarks (Next):** Flash [examples/esp32_sender/](examples/esp32_sender/README.md) on real ESP32 Wi-Fi hardware (and `hml_port_freertos` on wired STM32 Ethernet), publish real throughput/loss/CPU/RAM/stack numbers, and benchmark directly against plain UDP and `zenoh-pico`.
+2. **Phase 2 — Closed-Loop Physical AI PoC:** Connect live `HmlDLPackReceiver` PyTorch tensors to a server-side AI agent that reconfigures MCU sampling/DSP/audio in milliseconds (fast loop) or pushes **Renode-verified, Ed25519-signed dual-bank A/B OTA updates** with automatic watchdog rollback (and `hml_reasm` automatic reboot resync).
+3. **Phase 3 — Production Security, Sandbox & Packaging:** Authenticated/encrypted control (DTLS / ChaCha20-Poly1305 + transaction IDs & replay protection), unbrickable on-device sandboxed logic (WAMR WebAssembly / bytecode), pending-frame timeout, dataset capture (`.npy`/HDF5), and PyPI / ESP-IDF Component Registry packages.
+4. **Phase 4 — Wired Ethernet RDMA Fan-In & Holoscan Container:** Validate physical-switch STM32 Ethernet `hml_rocev2` (`--wire udp`) fan-in into Linux `rdma_rxe` / ConnectX GPUDirect, 24–72h hardware soak, and official NVIDIA Holoscan SDK container builds.
 
 ---
 

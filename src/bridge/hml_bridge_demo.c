@@ -35,6 +35,8 @@
 #include "hml_client.h"
 #include "hml_control.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -68,6 +70,7 @@ typedef struct {
 
 static hml_status xport_open(hml_xport_t *x, const hml_dest_cfg *dest, uint16_t stream_id) {
   (void)stream_id;
+  if (!x || !dest) return HML_ERR_ARG;
   xport_impl_t *im = (xport_impl_t *)calloc(1, sizeof(*im));
   if (!im) return HML_ERR_NOMEM;
   /* hml_sock_set_dest takes the address in the very form hml_dest_cfg.ipv4
@@ -209,6 +212,10 @@ static void dev_set_dest(void *ctx, const hml_dest_cfg *cfg) {
   pthread_mutex_lock(&d->bridge_lock);
   hml_bridge_control_set_dest_cb(d->bridge, cfg); /* phase + packetizer words */
   pthread_mutex_unlock(&d->bridge_lock);
+  if (d->st) {
+    (void)hml_stream_close(d->st);
+    d->st = NULL;
+  }
   d->dest = *cfg;
   d->have_dest = true;
   printf("device: dest kind=%u ipv4=%u.%u.%u.%u port=%u frame_size=%u\n", (unsigned)cfg->kind,
@@ -641,6 +648,25 @@ static void usage(const char *argv0) {
           (unsigned)DEMO_CLIENT_PORT);
 }
 
+static bool parse_u32(const char *s, uint32_t *out) {
+  if (!s || !*s) return false;
+  if (*s == '-' || *s == '+' || *s == ' ' || *s == '\t') return false;
+  errno = 0;
+  char *end = NULL;
+  unsigned long v = strtoul(s, &end, 0);
+  if (errno != 0 || !end || end == s || *end != '\0' || v > 0xffffffffu) return false;
+  *out = (uint32_t)v;
+  return true;
+}
+
+static bool parse_u16(const char *s, uint16_t *out, bool allow_zero) {
+  uint32_t v = 0;
+  if (!parse_u32(s, &v) || v > 65535u) return false;
+  if (!allow_zero && v == 0u) return false;
+  *out = (uint16_t)v;
+  return true;
+}
+
 int main(int argc, char **argv) {
   bool serve = false;
   uint16_t ctrl_port = DEMO_CTRL_PORT;
@@ -672,22 +698,40 @@ int main(int argc, char **argv) {
       beacon = false;
     } else if (strcmp(a, "--ctrl-port") == 0) {
       NEED_VAL();
-      ctrl_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &ctrl_port, false)) {
+        fprintf(stderr, "bad --ctrl-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--data-port") == 0) {
       NEED_VAL();
-      data_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &data_port, false)) {
+        fprintf(stderr, "bad --data-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--disc-port") == 0) {
       NEED_VAL();
-      disc_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &disc_port, true)) {
+        fprintf(stderr, "bad --disc-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--client-port") == 0) {
       NEED_VAL();
-      client_port = (uint16_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u16(argv[++i], &client_port, false)) {
+        fprintf(stderr, "bad --client-port\n");
+        return 2;
+      }
     } else if (strcmp(a, "--frames") == 0) {
       NEED_VAL();
-      frames = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u32(argv[++i], &frames)) {
+        fprintf(stderr, "bad --frames\n");
+        return 2;
+      }
     } else if (strcmp(a, "--pace-us") == 0) {
       NEED_VAL();
-      pace_us = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (!parse_u32(argv[++i], &pace_us)) {
+        fprintf(stderr, "bad --pace-us\n");
+        return 2;
+      }
     } else {
       fprintf(stderr, "unknown option %s\n", a);
       usage(argv[0]);

@@ -13,12 +13,23 @@
 #include <hml/hml_port.h>
 #include <hml/hml_protocol.h>
 
+#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int parse_u64_arg(const char *s, uint64_t *out) {
+  if (!s || s[0] == '\0' || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t') return -1;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long v = strtoull(s, &end, 0);
+  if (errno != 0 || end == s || *end != '\0') return -1;
+  *out = (uint64_t)v;
+  return 0;
+}
 
 static volatile sig_atomic_t g_stop = 0;
 static uint64_t g_ai_inferences = 0;
@@ -107,13 +118,35 @@ int main(int argc, char **argv) {
   uint64_t max_frames = 0;
 
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-      port = (uint16_t)atoi(argv[++i]);
-    } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-      max_frames = (uint64_t)atoll(argv[++i]);
-    } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+    const char *a = argv[i];
+    uint64_t v = 0;
+    if (strcmp(a, "--port") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "hml_ai_ingest_demo: missing value for %s\n", a);
+        return 2;
+      }
+      if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > 65535u) {
+        fprintf(stderr, "hml_ai_ingest_demo: bad value for --port (expected 1..65535)\n");
+        return 2;
+      }
+      port = (uint16_t)v;
+    } else if (strcmp(a, "--frames") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "hml_ai_ingest_demo: missing value for %s\n", a);
+        return 2;
+      }
+      if (parse_u64_arg(argv[++i], &v) != 0) {
+        fprintf(stderr, "hml_ai_ingest_demo: bad value for --frames\n");
+        return 2;
+      }
+      max_frames = v;
+    } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
       printf("Usage: %s [--port PORT] [--frames N]\n", argv[0]);
       return 0;
+    } else {
+      fprintf(stderr, "hml_ai_ingest_demo: unknown argument '%s'\n", a);
+      fprintf(stderr, "Usage: %s [--port PORT] [--frames N]\n", argv[0]);
+      return 2;
     }
   }
 
@@ -138,9 +171,14 @@ int main(int argc, char **argv) {
   // Register raw frame data callback
   hml_host_set_data_cb(host, on_frame_data, NULL);
 
+  int rc = 0;
   while (!g_stop) {
     st = hml_host_poll(host, 200);
-    if (st == HML_ERR_IO) break;
+    if (st == HML_ERR_IO) {
+      fprintf(stderr, "hml_ai_ingest_demo: fatal socket I/O error\n");
+      rc = 1;
+      break;
+    }
 
     if (max_frames > 0 && g_ai_inferences >= max_frames) {
       break;
@@ -152,5 +190,5 @@ int main(int argc, char **argv) {
   printf("Anomalies:        %" PRIu64 "\n", g_anomalies_detected);
 
   hml_host_close(host);
-  return 0;
+  return rc;
 }

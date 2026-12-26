@@ -306,6 +306,11 @@ static uint32_t hml_eth_rx_desc_len(const hml_eth_desc_t *d) {
   return (*(volatile const uint32_t *)&d->desc[0] >> 16) & 0x3FFFu; /* FrameLength, word 0 bit 16 width 14 */
 }
 
+static bool hml_eth_rx_desc_error(const hml_eth_desc_t *d) {
+  /* ErrorSummary (word 0 bit 15) or DescriptorError (word 0 bit 14). */
+  return (*(volatile const uint32_t *)&d->desc[0] & ((1u << 15) | (1u << 14))) != 0u;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Public API.                                                                 */
 /* ------------------------------------------------------------------------- */
@@ -477,8 +482,9 @@ hml_eth_status_t hml_eth_recv(void *out, size_t cap, size_t *out_len, int timeou
     if (!hml_eth_rx_desc_owned(d)) {
       __asm__ volatile("" ::: "memory");
       hml_eth_wr(REG_DMARPDR, 1u);
+      const bool has_err = hml_eth_rx_desc_error(d);
       const uint32_t len = hml_eth_rx_desc_len(d);
-      if (len != 0u) {
+      if (!has_err && len != 0u) {
         hml_eth_status_t result = HML_ETH_OK;
 
         if (len > cap || len > HML_ETH_FRAME_STRIDE) {

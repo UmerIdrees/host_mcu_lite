@@ -138,35 +138,56 @@ static hml_status esp_send(hml_sock_t *s, const void *buf, size_t n) {
   return HML_OK;
 }
 
+static uint64_t esp_clock_us(void) {
+  /* esp_timer_get_time() already returns monotonic microseconds since boot. */
+  int64_t t = esp_timer_get_time();
+  return (t > 0) ? (uint64_t)t : 0ull;
+}
+
 static hml_status esp_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int timeout_ms) {
   if (s == NULL || buf == NULL || n == NULL) return HML_ERR_ARG;
   *n = 0;
   if (s->fd < 0) return HML_ERR_STATE;
 
-  if (timeout_ms != 0) {
-    if (s->fd >= FD_SETSIZE) return HML_ERR_IO;
+  if (timeout_ms == 0) {
+    ssize_t r = lwip_recvfrom(s->fd, buf, cap, 0, NULL, NULL);
+    if (r < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return HML_ERR_AGAIN;
+      return HML_ERR_IO;
+    }
+    *n = (size_t)r;
+    return HML_OK;
+  }
+
+  if (s->fd >= FD_SETSIZE) return HML_ERR_IO;
+  uint64_t deadline = (timeout_ms > 0) ? (esp_clock_us() + (uint64_t)timeout_ms * 1000ull) : 0ull;
+  for (;;) {
     fd_set rfds;
     FD_ZERO(&rfds);
     FD_SET(s->fd, &rfds);
     struct timeval tv;
     struct timeval *tvp = NULL;
     if (timeout_ms > 0) {
-      tv.tv_sec = timeout_ms / 1000;
-      tv.tv_usec = (timeout_ms % 1000) * 1000;
+      uint64_t now = esp_clock_us();
+      if (now >= deadline) return HML_ERR_TIMEOUT;
+      uint64_t rem_us = deadline - now;
+      tv.tv_sec = (long)(rem_us / 1000000ull);
+      tv.tv_usec = (long)(rem_us % 1000000ull);
       tvp = &tv;
     }
     int pr = lwip_select(s->fd + 1, &rfds, NULL, NULL, tvp);
     if (pr == 0) return HML_ERR_TIMEOUT;
     if (pr < 0) return (errno == EINTR) ? HML_ERR_AGAIN : HML_ERR_IO;
-  }
 
-  ssize_t r = lwip_recvfrom(s->fd, buf, cap, 0, NULL, NULL);
-  if (r < 0) {
-    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return HML_ERR_AGAIN;
+    ssize_t r = lwip_recvfrom(s->fd, buf, cap, 0, NULL, NULL);
+    if (r >= 0) {
+      *n = (size_t)r;
+      return HML_OK;
+    }
+    if (errno == EINTR) return HML_ERR_AGAIN;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) continue; /* spurious select wakeup */
     return HML_ERR_IO;
   }
-  *n = (size_t)r;
-  return HML_OK;
 }
 
 static void esp_close(hml_sock_t *s) {
@@ -176,12 +197,6 @@ static void esp_close(hml_sock_t *s) {
     s->fd = -1;
   }
   free(s);
-}
-
-static uint64_t esp_clock_us(void) {
-  /* esp_timer_get_time() already returns monotonic microseconds since boot. */
-  int64_t t = esp_timer_get_time();
-  return (t > 0) ? (uint64_t)t : 0ull;
 }
 
 #else /* stub path: no ESP-IDF, no lwIP */

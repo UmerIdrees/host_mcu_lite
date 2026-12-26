@@ -104,6 +104,8 @@ struct hml_sock {
 };
 
 static volatile uint32_t g_frt_rx_drops = 0u;
+static TickType_t g_frt_last_tick = 0u;
+static uint64_t g_frt_tick_high = 0ull;
 
 static void frt_rx_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                       const ip_addr_t *addr, u16_t port) {
@@ -181,8 +183,10 @@ static hml_status frt_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bi
 static hml_status frt_set_dest(hml_sock_t *s, uint32_t ip, uint16_t port) {
   if (s == NULL) return HML_ERR_ARG;
   if (s->pcb == NULL) return HML_ERR_STATE;
+  FRT_LWIP_LOCK();
   s->dest_ip.addr = lwip_htonl(ip);
   s->dest_port = port;
+  FRT_LWIP_UNLOCK();
   return HML_OK;
 }
 
@@ -192,20 +196,26 @@ static hml_status frt_send(hml_sock_t *s, const void *buf, size_t n) {
   if (n > 0xffffu) return HML_ERR_TOOLARGE;
   if (n == 0) return HML_OK;
 
+  /* lwIP pbuf_alloc / pbuf_free and udp_sendto must execute under the tcpip
+   * core lock so memp/pbuf pools are never corrupted from application tasks. */
+  FRT_LWIP_LOCK();
   struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
-  if (p == NULL) return HML_ERR_NOMEM;
+  if (p == NULL) {
+    FRT_LWIP_UNLOCK();
+    return HML_ERR_NOMEM;
+  }
   if (pbuf_take(p, buf, (u16_t)n) != ERR_OK) {
     pbuf_free(p);
+    FRT_LWIP_UNLOCK();
     return HML_ERR_IO;
   }
   /* udp_sendto() uses the caller's pbuf without freeing it, so always release
    * our reference once udp_sendto() returns. */
   ip_addr_t dip;
   ip_addr_set_ip4_u32(&dip, s->dest_ip.addr);
-  FRT_LWIP_LOCK();
   err_t e = udp_sendto(s->pcb, p, &dip, s->dest_port);
-  FRT_LWIP_UNLOCK();
   pbuf_free(p);
+  FRT_LWIP_UNLOCK();
   if (e == ERR_OK) return HML_OK;
   if (e == ERR_MEM || e == ERR_RTE) return HML_ERR_AGAIN;
   return HML_ERR_IO;
@@ -223,7 +233,9 @@ static hml_status frt_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int 
   size_t total = (size_t)item.len;
   size_t copy = (total < cap) ? total : cap;
   if (copy > 0) pbuf_copy_partial(item.p, buf, (u16_t)copy, 0);
+  FRT_LWIP_LOCK();
   pbuf_free(item.p);
+  FRT_LWIP_UNLOCK();
   *n = copy;
   return HML_OK;
 }
@@ -238,7 +250,11 @@ static void frt_close(hml_sock_t *s) {
   if (s->rxq != NULL) {
     frt_rx_item item;
     while (xQueueReceive(s->rxq, &item, 0) == pdTRUE) {
-      if (item.p != NULL) pbuf_free(item.p);
+      if (item.p != NULL) {
+        FRT_LWIP_LOCK();
+        pbuf_free(item.p);
+        FRT_LWIP_UNLOCK();
+      }
     }
     vQueueDelete(s->rxq);
   }
@@ -246,13 +262,23 @@ static void frt_close(hml_sock_t *s) {
 }
 
 static uint64_t frt_clock_us(void) {
-  /* Convert FreeRTOS tick count directly via configTICK_RATE_HZ so tick rates
-   * > 1000 Hz (where portTICK_PERIOD_MS truncates to 0) remain accurate. */
-  TickType_t t = xTaskGetTickCount();
+  /* Extend 16/32-bit TickType_t across rollovers (~49.7 days at 1 kHz on
+   * 32-bit MCUs) and split quotient/remainder so converting to microseconds
+   * cannot overflow uint64_t even at > 1 kHz tick rates. */
+  FRT_LWIP_LOCK();
+  TickType_t now = xTaskGetTickCount();
+  if (now < g_frt_last_tick) {
+    g_frt_tick_high += (uint64_t)((TickType_t)~(TickType_t)0) + 1ull;
+  }
+  g_frt_last_tick = now;
+  uint64_t total_ticks = g_frt_tick_high + (uint64_t)now;
+  FRT_LWIP_UNLOCK();
+
 #if defined(configTICK_RATE_HZ)
-  return ((uint64_t)t * 1000000ull) / (uint64_t)configTICK_RATE_HZ;
+  const uint64_t rate = (uint64_t)configTICK_RATE_HZ;
+  return (total_ticks / rate) * 1000000ull + ((total_ticks % rate) * 1000000ull) / rate;
 #else
-  return (uint64_t)t * (uint64_t)portTICK_PERIOD_MS * 1000ull;
+  return total_ticks * (uint64_t)portTICK_PERIOD_MS * 1000ull;
 #endif
 }
 
@@ -362,7 +388,11 @@ uint64_t hml_port_freertos_clock_us(void) {
 
 uint32_t hml_port_freertos_sock_rx_drops(const hml_sock_t *s) {
 #if defined(HML_PORT_HAVE_FREERTOS)
-  return (s != NULL) ? s->rx_drops : 0u;
+  if (s == NULL) return 0u;
+  FRT_LWIP_LOCK();
+  uint32_t drops = s->rx_drops;
+  FRT_LWIP_UNLOCK();
+  return drops;
 #else
   (void)s;
   return 0u;
@@ -371,7 +401,10 @@ uint32_t hml_port_freertos_sock_rx_drops(const hml_sock_t *s) {
 
 uint32_t hml_port_freertos_total_rx_drops(void) {
 #if defined(HML_PORT_HAVE_FREERTOS)
-  return g_frt_rx_drops;
+  FRT_LWIP_LOCK();
+  uint32_t drops = g_frt_rx_drops;
+  FRT_LWIP_UNLOCK();
+  return drops;
 #else
   return 0u;
 #endif

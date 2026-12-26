@@ -56,6 +56,17 @@ class CMakeBuild(build_ext):
             inplace_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(built_lib, inplace_dir / "libhml_py_bridge.so")
 
+    def get_outputs(self) -> list[str]:
+        outputs: list[str] = []
+        for ext in self.extensions:
+            ext_dest = pathlib.Path(self.get_ext_fullpath(ext.name)).resolve()
+            outputs.append(str(ext_dest.parent / "_lib" / "libhml_py_bridge.so"))
+        return outputs
+
+    def copy_extensions_to_source(self) -> None:
+        # Handled explicitly in build_extension() when self.inplace is True.
+        return
+
 
 if sys.platform != "linux":
     # Pure Python helpers (send_hml_udp_frame, crc16_ccitt) still install;

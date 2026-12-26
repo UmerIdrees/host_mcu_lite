@@ -4,7 +4,7 @@
 #
 # Orchestrates:
 #   1. Cross-compilation of STM32F767ZI network firmware with arm-none-eabi-gcc and lwIP.
-#   2. Full Verbs Receiver lifecycle & QP state machine validation (97 checks).
+#   2. Full Verbs Receiver lifecycle & QP state machine validation (114 checks).
 #   3. Holoscan multi-tier AI pipeline execution across transports and tiers.
 #   4. Renode Cortex-M7 emulation with Synopsys Ethernet MAC and wire packet validation.
 #
@@ -21,7 +21,7 @@ if [ -n "${HML_VENV_BIN:-}" ] && [ -d "${HML_VENV_BIN}" ]; then
   export PATH="${HML_VENV_BIN}:${PATH}"
 fi
 
-BUILD_DIR="${ROOT_DIR}/build"
+BUILD_DIR="${1:-${HML_BUILD_DIR:-${ROOT_DIR}/build}}"
 VERBS_RX_DEMO="${BUILD_DIR}/host/verbs_rx/hml_verbs_rx_demo"
 PIPELINE_BIN="${BUILD_DIR}/examples/holoscan_ai_pipeline/holoscan_ai_pipeline"
 
@@ -37,7 +37,7 @@ echo "======================================================================"
 echo -e "\n[Step 1/4] Building STM32F767ZI Network Firmware (lwIP + MAC Driver)..."
 "${ROOT_DIR}/renode/scripts/build_vendor_net.sh" stm32f767zi
 
-# Step 2: Validate Server Verbs Receiver Engine (All 97 checks)
+# Step 2: Validate Server Verbs Receiver Engine (All 114 checks)
 echo -e "\n[Step 2/4] Validating Server Verbs Receiver Engine (libibverbs Lifecycle)..."
 "${VERBS_RX_DEMO}"
 
@@ -54,7 +54,7 @@ echo "                    ALL VERIFICATION STAGES PASSED!                   "
 echo "======================================================================"
 echo "Summary:"
 echo "  1. MCU Network Firmware       : BUILT (Flash: ~23KB, RAM: ~184KB)"
-echo "  2. Verbs Receiver Lifecycle   : 97/97 CHECKS PASSED (QP, MR, CQ, Imm)"
+echo "  2. Verbs Receiver Lifecycle   : 114/114 CHECKS PASSED (QP, MR, CQ, Imm)"
 echo "  3. Holoscan AI Pipeline       : 10/10 FRAMES INGESTED (Zero-Drop)"
 echo "  4. Renode Wire Simulation     : REAL ETHERNET/IP/UDP DATAGRAM VERIFIED"
 echo "======================================================================"

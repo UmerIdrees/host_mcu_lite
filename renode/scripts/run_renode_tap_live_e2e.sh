@@ -277,28 +277,55 @@ run_renode_stage "C++ holoscan_ai_pipeline --live" \
 echo "  [PASS] C++ holoscan_ai_pipeline received ${HML_TAP_FRAMES}/${HML_TAP_FRAMES} live CRC-verified frames off ${HML_TAP_DEV}"
 
 # ---- Stage 3: Live Renode -> TAP -> Python HmlDLPackReceiver --live ---------
-echo "[Stage 3/3] Live Renode (10.0.0.1) -> ${HML_TAP_DEV} (10.0.0.2:${HML_TAP_PORT}) -> Python HmlDLPackReceiver --live..."
-run_renode_stage "Python HmlDLPackReceiver --live" \
-  "${WORK_DIR}/py_rx.log" \
-  "${WORK_DIR}/py_renode.log" \
-  "READY port=${HML_TAP_PORT}" \
-  env PYTHONPATH="${REPO_ROOT}/python" HML_PY_BRIDGE_LIB="${PY_BRIDGE_LIB}" \
-    python3 -m host_mcu_lite \
-      --live \
-      --port "${HML_TAP_PORT}" \
-      --frames "${HML_TAP_FRAMES}" \
-      --tier "${HML_TAP_TIER}" \
-      --expect-bytes 16 \
-      --expect-hex a0a1a2a3 \
-      --timeout-ms "${TIMEOUT_MS}"
-echo "  [PASS] Python HmlDLPackReceiver received ${HML_TAP_FRAMES}/${HML_TAP_FRAMES} live DLPack tensors off ${HML_TAP_DEV}"
+# Avoid `cmd | grep -q` under `set -o pipefail`: grep -q closes stdin on first
+# match, sending SIGPIPE (141) to readelf/ldd/nm and returning false.
+is_asan_instrumented() {
+  local lib="$1"
+  local info=""
+  if command -v readelf >/dev/null 2>&1; then
+    info="$(readelf -d "${lib}" 2>/dev/null || true)"
+    case "${info}" in *libasan*) return 0 ;; esac
+  fi
+  if command -v ldd >/dev/null 2>&1; then
+    info="$(ldd "${lib}" 2>/dev/null || true)"
+    case "${info}" in *libasan*) return 0 ;; esac
+  fi
+  if command -v nm >/dev/null 2>&1; then
+    info="$(nm -D "${lib}" 2>/dev/null || true)"
+    case "${info}" in *__asan_*) return 0 ;; esac
+  fi
+  return 1
+}
+
+PY_STAGE_STATUS="PASS (${HML_TAP_FRAMES}/${HML_TAP_FRAMES} tensors, 16 B, a0a1a2a3)"
+if is_asan_instrumented "${PY_BRIDGE_LIB}" && \
+   case "${LD_PRELOAD:-}" in *asan*) false ;; *) true ;; esac; then
+  echo "[Stage 3/3] [SKIP] ASan-instrumented libhml_py_bridge.so cannot dlopen in non-ASan python3 without LD_PRELOAD"
+  PY_STAGE_STATUS="SKIPPED (ASan-instrumented libhml_py_bridge.so without LD_PRELOAD)"
+else
+  echo "[Stage 3/3] Live Renode (10.0.0.1) -> ${HML_TAP_DEV} (10.0.0.2:${HML_TAP_PORT}) -> Python HmlDLPackReceiver --live..."
+  run_renode_stage "Python HmlDLPackReceiver --live" \
+    "${WORK_DIR}/py_rx.log" \
+    "${WORK_DIR}/py_renode.log" \
+    "READY port=${HML_TAP_PORT}" \
+    env PYTHONPATH="${REPO_ROOT}/python" HML_PY_BRIDGE_LIB="${PY_BRIDGE_LIB}" \
+      python3 -m host_mcu_lite \
+        --live \
+        --port "${HML_TAP_PORT}" \
+        --frames "${HML_TAP_FRAMES}" \
+        --tier "${HML_TAP_TIER}" \
+        --expect-bytes 16 \
+        --expect-hex a0a1a2a3 \
+        --timeout-ms "${TIMEOUT_MS}"
+  echo "  [PASS] Python HmlDLPackReceiver received ${HML_TAP_FRAMES}/${HML_TAP_FRAMES} live DLPack tensors off ${HML_TAP_DEV}"
+fi
 
 echo "======================================================================"
 echo "  LIVE RENODE -> TAP -> HOST DLPACK E2E: PASS"
 echo "    Emulated MCU : STM32F767ZI (10.0.0.1, Synopsys MAC + lwIP 2.2.1)"
 echo "    Linux TAP    : ${HML_TAP_DEV} (${HML_TAP_HOST_IP}:${HML_TAP_PORT})"
 echo "    C++ Pipeline : ${HML_TAP_FRAMES}/${HML_TAP_FRAMES} frames (16 B, 0xa3a2a1a0)"
-echo "    Py DLPack    : ${HML_TAP_FRAMES}/${HML_TAP_FRAMES} tensors (16 B, a0a1a2a3)"
+echo "    Py DLPack    : ${PY_STAGE_STATUS}"
 echo "======================================================================"
 if [ "${HML_TAP_KEEP_LOG}" = "1" ]; then
   echo "  Logs kept at: ${WORK_DIR}"

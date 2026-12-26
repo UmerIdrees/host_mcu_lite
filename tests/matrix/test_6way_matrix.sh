@@ -24,6 +24,23 @@ PASSED=0
 FAILED=0
 TOTAL=6
 
+WORK_DIR="$(mktemp -d /tmp/hml_6way_matrix.XXXXXX)"
+DEV_PID=""
+
+cleanup() {
+  if [ -n "${DEV_PID}" ] && kill -0 "${DEV_PID}" 2>/dev/null; then
+    kill -INT "${DEV_PID}" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+      kill -0 "${DEV_PID}" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "${DEV_PID}" 2>/dev/null || true
+    wait "${DEV_PID}" 2>/dev/null || true
+  fi
+  rm -rf "${WORK_DIR}"
+}
+trap cleanup EXIT INT TERM
+
 echo "======================================================================"
 echo "    NVIDIA Holoscan Multi-Tier Ingestion Bridge: 6-Way Matrix Test"
 echo "======================================================================"
@@ -33,12 +50,12 @@ run_test() {
   local name="$2"
   shift 2
   echo -n "[Test ${num}/${TOTAL}] ${name} ... "
-  if "$@" > /tmp/hml_matrix_test_${num}.log 2>&1; then
+  if "$@" > "${WORK_DIR}/test_${num}.log" 2>&1; then
     echo "PASSED"
     PASSED=$((PASSED + 1))
   else
     echo "FAILED"
-    cat /tmp/hml_matrix_test_${num}.log
+    cat "${WORK_DIR}/test_${num}.log"
     FAILED=$((FAILED + 1))
   fi
 }
@@ -67,17 +84,24 @@ run_test 5 "T1a RoCEv2 (RC) -> Tier 3 (GPU-Direct Tensor / Probe)" \
 test_control_handshake() {
   local dev_port=55188
   local reply_port=45588
-  "${CTRL_DEV_BIN}" --ctrl-port "${dev_port}" --reply-port "${reply_port}" --frames 5 > /tmp/hml_ctrl_dev.log 2>&1 &
-  local dev_pid=$!
+  "${CTRL_DEV_BIN}" --ctrl-port "${dev_port}" --reply-port "${reply_port}" --frames 5 > "${WORK_DIR}/ctrl_dev.log" 2>&1 &
+  DEV_PID=$!
   sleep 0.4
-  
+
   local status=0
   "${CTRL_HOST_BIN}" --ctrl-port "${dev_port}" --local-port "${reply_port}" \
     --roce --qp 0x100 --rkey 0xdeadbeef --remote-addr 0x100000 --frame-size 4096 \
-    --script "ping,set_dest,get_dest,start,status,stop,reset" > /tmp/hml_ctrl_host.log 2>&1 || status=$?
+    --script "ping,set_dest,get_dest,start,status,stop,reset" > "${WORK_DIR}/ctrl_host.log" 2>&1 || status=$?
 
-  kill -INT "${dev_pid}" 2>/dev/null || true
-  wait "${dev_pid}" 2>/dev/null || true
+  kill -INT "${DEV_PID}" 2>/dev/null || true
+  wait "${DEV_PID}" 2>/dev/null || true
+  DEV_PID=""
+  if [ "${status}" -ne 0 ]; then
+    echo "--- hml_ctrl_host log ---"
+    cat "${WORK_DIR}/ctrl_host.log"
+    echo "--- hml_ctrl_device log ---"
+    cat "${WORK_DIR}/ctrl_dev.log"
+  fi
   return "${status}"
 }
 

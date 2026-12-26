@@ -5,19 +5,19 @@
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/UmerIdrees/host_mcu_lite)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Stream microcontroller sensor frames (`1,780 B` Flash, zero dependencies, pure C11) straight into GPU/CPU tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via ref-counted DLPack) over framed UDP — with dual CRC-16 checks, exact loss/gap counters, automatic reboot recovery, and an experimental Annex A17 RoCEv2 path for wired Ethernet MCU fleets.**
+**Stream microcontroller sensor frames (`1,804 B` Flash, zero dependencies, pure C11) straight into CPU/CUDA-optional tensors (`PyTorch` / `NumPy` / NVIDIA Holoscan via ref-counted DLPack) over framed UDP — with dual CRC-16 checks, exact loss/gap counters, automatic reboot recovery, and an experimental Annex A17 RoCEv2 path for wired Ethernet MCU fleets.**
 
 <p align="center">
-  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite (hml): Problem, 28-byte HML v1 wire protocol in 1,780 B Flash, ref-counted DLPack pipeline, live Renode TAP + Linux rdma_rxe verification, planned Physical AI roadmap, and quickstart" width="900" />
+  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite (hml): Problem, 28-byte HML v1 wire protocol in 1,804 B Flash, ref-counted DLPack pipeline, live Renode TAP + Linux rdma_rxe verification, planned Physical AI roadmap, and quickstart" width="900" />
 </p>
 
 ```mermaid
 flowchart LR
-    MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1,780 B Flash)"]
+    MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1,804 B Flash)"]
     WIRE["T0 Framed UDP (Wi-Fi / 5G / Eth)\nor Exp. T1a RoCEv2 (Wired LAN)"]
     REASM["C11 Core Reassembler\n(Zero #ifdef · Isolated Slots · Reboot-Safe)"]
-    DMA["Ref-Counted Host/CUDA Pool\n(cudaHostAlloc + cudaMemcpyAsync)"]
-    AI["Zero-Copy DLPack Tensor\nPyTorch (kDLCUDA / kDLCPU) · NumPy · Holoscan"]
+    DMA["Ref-Counted Host Pool\n(Optional CUDA cudaHostAlloc + cudaMemcpyAsync)"]
+    AI["DLPack Tensor Exchange\nPyTorch (kDLCPU; optional kDLCUDA) · NumPy · Holoscan"]
     MCU --> WIRE --> REASM --> DMA --> AI
 ```
 
@@ -25,13 +25,13 @@ flowchart LR
 
 | Metric | Verified Value | How to Reproduce |
 | :--- | :--- | :--- |
-| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,780 B Flash** / **32 B `.bss`** (HML sender core only; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
-| **Full Embedded Library + Ports (`-Os`)** | **12,256 B core+RoCEv2** (3,635 B RoCEv2) + **756 B ESP-IDF** / **844 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **MCU Sender Flash (`-Os`, Cortex-M4)** | **1,804 B Flash** / **32 B `.bss`** (HML sender core only; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **Full Embedded Library + Ports (`-Os`)** | **12,404 B core+RoCEv2** (3,691 B RoCEv2) + **756 B ESP-IDF** / **844 B FreeRTOS** | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Dependencies** | **None** for C11 core (default repo build also uses C++17 + CMake; optional CUDA / `libibverbs`) | `cmake -S . -B build -DHML_WARNINGS_AS_ERRORS=ON` |
 | **RoCEv2 Wire Interop (Linux 6.18 `rdma_rxe`)** | **VERIFIED LIVE** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) | `sudo ./host/soft_roce/run_lab.sh` |
 | **Live Renode MCU -> `tap0` -> DLPack E2E** | **VERIFIED LIVE** (STM32F767ZI + lwIP -> `tap0` -> `4/4` C++ & `4/4` Py DLPack) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
 | **Test & Memory Safety Suite** | **72 CTest** (`64 pass, 8 Renode skip`) · **ASan+UBSan+LSan 100% pass** | `ctest --test-dir build --output-on-failure` |
-| **1-Click Cloud GPU Demo** | Live UDP -> CUDA VRAM -> DLPack -> PyTorch 1D-CNN | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
+| **Cloud GPU Demo Notebook (manual, untested in CI)** | Live UDP -> optional CUDA `kDLCUDA` -> DLPack -> PyTorch 1D-CNN (automated CI is CPU-only) | [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb) |
 
 > **Scope & Transparency (v0.2.0, pre-1.0 ABI):** `hml` provides sensor-agnostic
 > framing with a real EOF model, a UDP control plane, a zero-dependency C++/Python
@@ -135,7 +135,7 @@ sleep 0.2
   --frames 2 --size 2501 --pmtu 1024 --imm --no-meta --pcap /tmp/hml_roce.pcap
 ```
 
-`src/transports/rocev2/hml_rocev2.c` (3,635 B Flash on ARM Cortex-M4 `-Os`)
+`src/transports/rocev2/hml_rocev2.c` (3,691 B Flash on ARM Cortex-M4 `-Os`)
 emits standard IBTA Volume 1 + Annex A17 packets (12-byte BTH with
 `P_Key`/`DestQP`/`PadCnt`/`PSN`, 16-byte RETH, optional 4-byte `ImmDt`,
 4-byte alignment zero-padding, and spec-exact Annex A17 ICRC matching Linux
@@ -201,7 +201,7 @@ Expect 100% pass across all 51 non-Renode unit, example, fuzz, soak, live-UDP, D
 
 ### 9. Python DLPack Bridge (`pip install` / `PyTorch` / `NumPy`) & Free Colab T4 GPU Demo
 
-`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) backed by a thread-safe reference-counted buffer pool (zero aliasing across polls and safe after `close()`) with zero third-party Python runtime dependencies (builds with `setuptools`, `cmake`, and a C11/C++17 compiler; optional `torch` / `numpy` at runtime) — delivering pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` tensors on CUDA hosts or zero-copy CPU (`kDLCPU`) tensors otherwise:
+`python/host_mcu_lite/` (`pyproject.toml`) + `libhml_py_bridge.so` expose live HML UDP frames to Python via standard DLPack (`__dlpack__` / `PyCapsule("dltensor")`) backed by a thread-safe reference-counted buffer pool (zero aliasing across polls and safe after `close()`) with zero third-party Python runtime dependencies (builds with `setuptools`, `cmake`, and a C11/C++17 compiler; optional `torch` / `numpy` at runtime) — delivering zero-copy CPU (`kDLCPU`) tensors on all hosts, and conditionally compiling a pinned-RAM -> `cudaMemcpyAsync` -> `kDLCUDA` path when `<cuda_runtime.h>` is installed (no GPU was present on any local or CI test machine):
 
 ```sh
 # Install directly from source (builds libhml_py_bridge.so via CMake):
@@ -217,7 +217,7 @@ PYTHONPATH=python python3 -m host_mcu_lite --live --port 55101 --frames 10 --tim
 from host_mcu_lite import HmlDLPackReceiver
 
 with HmlDLPackReceiver(port=55101, tier="auto") as rx:
-    tensor = rx.poll_torch(timeout_ms=1000)  # zero-copy kDLCUDA (or kDLCPU) torch.Tensor
+    tensor = rx.poll_torch(timeout_ms=1000)  # kDLCPU (or optional kDLCUDA if built with CUDA) torch.Tensor
 ```
 
 To run end-to-end live UDP ingestion into a **free NVIDIA T4 GPU** running a PyTorch 1D-CNN anomaly detector, open [`notebooks/hml_colab_gpu_demo.ipynb`](notebooks/hml_colab_gpu_demo.ipynb) in Google Colab (or open this repo directly in GitHub Codespaces via [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json)).
@@ -231,9 +231,9 @@ bash tests/m5_ports/check_mcu_ports_compile.sh
 ```
 
 Measured ARM Cortex-M4 (`-Os`, `-Werror`) footprints:
-- **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,780 B Flash**, **32 B `.bss`** (0 B `.data`)
-- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,635 B Flash**, **12 B `.bss`** (0 B `.data`)
-- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **12,256 B Flash**, **44 B `.bss`** (0 B `.data`)
+- **Sender-only T0 profile** (`crc` + `protocol` + `stream` + `transport` + `udp`): **1,804 B Flash**, **32 B `.bss`** (0 B `.data`)
+- **IBTA Annex A17 RoCEv2 packetizer** (`hml_rocev2.c`): **3,691 B Flash**, **12 B `.bss`** (0 B `.data`)
+- **Full embedded library** (protocol + core + reasm + udp + rocev2 + control + discovery + bridge): **12,404 B Flash**, **44 B `.bss`** (0 B `.data`)
 - **Real ESP-IDF port** (`HML_PORT_HAVE_ESP_IDF=1`, thread-safe `lwip/sockets.h` + `esp_timer`): **756 B Flash**, **0 B RAM**
 - **Real FreeRTOS+lwIP port** (`HML_PORT_HAVE_FREERTOS=1`, raw UDP PCB + `LOCK_TCPIP_CORE` + 64-bit tick clock + drop counters): **844 B Flash**, **16 B `.bss`**
 
@@ -320,8 +320,13 @@ Do not claim any of the following for this project.
   `7,503/7,503` DMA-written bytes with `0` byte errors). However, physical
   ConnectX NIC + `nvidia-peermem` GPUDirect hardware testing has not been run
   (and unprivileged GitHub CI runs only the Soft-RoCE skip/mock paths).
-* **T2 (real RoCE NIC, GPU Direct, peermem) is deferred.** The capability probe
-  has found no RoCE NIC and no GPU-Direct peermem peer on CI machines here.
+* **No GPU was present on any local or CI test machine (T2 deferred).** The
+  capability probe reports no RoCE NIC and no GPU/peermem peer on local or CI
+  machines here. The Tier 2 CUDA GPU-Indirect path (`cudaHostAlloc` +
+  `cudaMemcpyAsync` -> `kDLCUDA`) compiles conditionally when `<cuda_runtime.h>`
+  is installed and is packaged in `notebooks/hml_colab_gpu_demo.ipynb` for
+  manual runs, while all automated CTest and ASan/UBSan runs execute on CPU
+  (`kDLCPU`).
 * **MCU ports are cross-compiled, not yet hardware-benchmarked on silicon.** The
   real `HML_PORT_HAVE_ESP_IDF` (BSD lwIP sockets + `esp_timer`) and
   `HML_PORT_HAVE_FREERTOS` (raw lwIP UDP PCB + `LOCK_TCPIP_CORE`) paths now
@@ -475,7 +480,7 @@ The core C11 library, Python DLPack bridge, and experimental Annex A17 RoCEv2 pa
 1. **Phase 1 — Physical ESP32 & STM32 Silicon Benchmarks (Next):** Flash [examples/esp32_sender/](examples/esp32_sender/README.md) on real ESP32 Wi-Fi hardware (and `hml_port_freertos` on wired STM32 Ethernet), publish real throughput/loss/CPU/RAM/stack numbers, and benchmark directly against plain UDP and `zenoh-pico`.
 2. **Phase 2 — Closed-Loop Physical AI PoC:** Connect live `HmlDLPackReceiver` PyTorch tensors to a server-side AI agent that reconfigures MCU sampling/DSP/audio in milliseconds (fast loop) or pushes **Renode-verified, Ed25519-signed dual-bank A/B OTA updates** with automatic watchdog rollback (and `hml_reasm` automatic reboot resync).
 3. **Phase 3 — Production Security, Sandbox & Packaging:** Authenticated/encrypted control (DTLS / ChaCha20-Poly1305 + transaction IDs & replay protection), unbrickable on-device sandboxed logic (WAMR WebAssembly / bytecode), pending-frame timeout, dataset capture (`.npy`/HDF5), and PyPI / ESP-IDF Component Registry packages.
-4. **Phase 4 — Wired Ethernet RDMA Fan-In & Holoscan Container:** Validate physical-switch STM32 Ethernet `hml_rocev2` (`--wire udp`) fan-in into Linux `rdma_rxe` / ConnectX GPUDirect, 24–72h hardware soak, and official NVIDIA Holoscan SDK container builds.
+4. **Phase 4 — Wired Ethernet RDMA Fan-In & Holoscan Container:** Validate physical-switch STM32 Ethernet `hml_rocev2` (via a raw IP/MAC `hml_roce_wire_ops` backend emitting `ip_id=0, DF=1` to port 4791) fan-in into Linux `rdma_rxe` / ConnectX GPUDirect, 24–72h hardware soak, and official NVIDIA Holoscan SDK container builds.
 
 ---
 

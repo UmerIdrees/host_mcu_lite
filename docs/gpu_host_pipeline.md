@@ -1,11 +1,13 @@
 # From a sensor to a GPU: what hml actually gives you
 
-**Status (v0.2.0): CPU ingestion (`hml_host`, `hml_reasm`) and CUDA
-GPU-Indirect ingestion (`HmlReceiverEngine` / `libhml_py_bridge.so` ->
-`cudaHostAlloc` pinned RAM -> `cudaMemcpyAsync` -> DLPack `kDLCUDA`) are
-implemented and verified on Google Colab NVIDIA T4 GPUs. GPUDirect RDMA
-(`nvidia-peermem` + physical ConnectX BAR1) remains hardware-deferred and
-unbenchmarked.**
+**Status (v0.2.0): CPU ingestion (`hml_host`, `hml_reasm`, `kDLCPU` DLPack) is
+implemented and tested on CPU-only local/CI hosts. CUDA GPU-Indirect ingestion
+(`HmlReceiverEngine` / `libhml_py_bridge.so` -> `cudaHostAlloc` pinned RAM ->
+`cudaMemcpyAsync` -> DLPack `kDLCUDA`) is implemented behind conditional
+`__has_include(<cuda_runtime.h>)` compilation and packaged in
+`notebooks/hml_colab_gpu_demo.ipynb` for manual runs, but no GPU was present on
+any local or CI test machine. GPUDirect RDMA (`nvidia-peermem` + physical
+ConnectX BAR1) remains hardware-deferred and unbenchmarked.**
 
 ## 1. The claim being made, and the one not being made
 
@@ -23,7 +25,7 @@ What is **and is not** claimed:
 |---|---|
 | Core C11 library (`src/`) | **Zero GPU/CUDA dependencies.** `src/accel/` only probes capabilities and opens `HML_ACCEL_HOST_MR`; `hml_accel_open(HML_ACCEL_GPU)` still returns `HML_ERR_NOTSUP` because the C core never links the CUDA driver API. |
 | `host/hml_host` | **CPU receiver & monitor.** Exposes both the original hash callback (`hml_host_set_frame_cb`) and a raw-bytes callback (`hml_host_set_data_cb`, plus `--dump FILE` on the CLI; see §3). |
-| `examples/holoscan_operator/` (`HmlReceiverEngine` + `libhml_py_bridge.so`) | **Implemented (Tier 1 CPU + Tier 2 GPU-Indirect).** Uses `hml_reasm` directly to receive raw frame bytes, copies into pinned host memory (`cudaHostAlloc`), transfers to VRAM (`cudaMemcpyAsync`), and exports standard DLPack (`kDLCUDA` / `kDLCPU`) tensors. Verified end-to-end with PyTorch on a Google Colab NVIDIA T4 GPU (`notebooks/hml_colab_gpu_demo.ipynb`). |
+| `examples/holoscan_operator/` (`HmlReceiverEngine` + `libhml_py_bridge.so`) | **Implemented (Tier 1 CPU tested; Tier 2 GPU-Indirect conditional/untested in CI).** Uses `hml_reasm` directly to receive raw frame bytes, copies into pinned host memory (`cudaHostAlloc`), transfers to VRAM (`cudaMemcpyAsync`), and exports standard DLPack (`kDLCUDA` / `kDLCPU`) tensors. Automated local/CI runs execute on CPU (`kDLCPU`) because no GPU was present; `notebooks/hml_colab_gpu_demo.ipynb` is provided for manual Colab T4 runs. |
 | GPUDirect RDMA (Tier 3 / `nvidia-peermem` + ConnectX) | **Hardware-deferred / unbenchmarked.** Auto-fallback drops cleanly to GPU-Indirect or CPU when `nvidia-peermem` or a ConnectX NIC is absent. No physical ConnectX or GPUDirect benchmark exists in this repo yet. |
 
 ## 2. The path that exists today
@@ -124,7 +126,7 @@ Three options, none of them free:
 
 | Approach | Status in `v0.2.0` | Note |
 |---|---|---|
-| `cudaHostAlloc` pinned staging + `cudaMemcpyAsync` (**Tier 2 GPU-Indirect**) | **Implemented** (`examples/holoscan_operator/hml_receiver_op.hpp` + `libhml_py_bridge.so`) | Reassembles frame via `hml_reasm`, copies to pinned host buffer, transfers asynchronously to VRAM, exports zero-copy DLPack (`kDLCUDA`) to PyTorch / Holoscan. Verified on Colab T4 GPU. |
+| `cudaHostAlloc` pinned staging + `cudaMemcpyAsync` (**Tier 2 GPU-Indirect**) | **Implemented (untested in CPU-only CI)** (`examples/holoscan_operator/hml_receiver_op.hpp` + `libhml_py_bridge.so`) | Reassembles frame via `hml_reasm`, copies to pinned host buffer, transfers asynchronously to VRAM when built with CUDA, and falls back to `kDLCPU` otherwise. No GPU was present on any local or CI test machine; `notebooks/hml_colab_gpu_demo.ipynb` provides a manual Colab run path. |
 | `cudaMemcpy` from pageable memory | Superseded by Tier 2 pinned buffer | Fallback only if `cudaHostAlloc` fails. |
 | GPUDirect RDMA (**Tier 3**) | **Hardware-deferred** | Requires physical ConnectX NIC + `nvidia-peermem` + PCIe BAR1. Code path probes and automatically falls back to Tier 2/Tier 1; no physical GPUDirect hardware benchmark exists yet. |
 

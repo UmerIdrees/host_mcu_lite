@@ -383,7 +383,7 @@ fw=0x00010000, ts_us=0x000001000002`.
 
 The T1a emitter is `src/transports/rocev2/hml_rocev2.c`. It crafts **IBTA
 Volume 1 + Annex A17 wire-compliant IPv4 RoCEv2** RDMA WRITE datagrams with zero
-`libibverbs` dependency on the sender (3,635 B Flash on ARM Cortex-M4 `-Os`).
+`libibverbs` dependency on the sender (3,691 B Flash on ARM Cortex-M4 `-Os`).
 Payload length is capped at `HML_ROCE_MAX_PAYLOAD` = 1440 bytes (or
 `HML_ROCE_MAX_PAYLOAD_IMM` = 1436 bytes when Immediate Data is present), and
 all payloads are zero-padded to a 4-byte boundary (`pad_len = (4 - (len & 3)) & 3`),

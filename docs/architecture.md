@@ -521,7 +521,7 @@ sequenceDiagram
 | Tier | Requirement | Status | What exists |
 |---|---|---|---|
 | 1. CPU only | frames reassembled and consumed on host | **Implemented, tested** | `hml_reasm`, `host/hml_host`, `host/verbs_rx`, `HmlReceiverEngine` / `HmlReceiverOp` (`kDLCPU`) |
-| 2. Indirect GPU | CPU frames copied to GPU, inference runs | **Implemented, verified on Colab T4** | `examples/holoscan_operator` (`kDLCUDA` via `cudaHostAlloc` + `cudaMemcpyAsync`), `libhml_py_bridge.so`, `notebooks/hml_colab_gpu_demo.ipynb` (falls back to Tier 1 CPU when CUDA is absent) |
+| 2. Indirect GPU | CPU frames copied to GPU, inference runs | **Implemented (untested in CPU-only CI)** | `examples/holoscan_operator` (conditional `kDLCUDA` via `cudaHostAlloc` + `cudaMemcpyAsync`), `libhml_py_bridge.so`, `notebooks/hml_colab_gpu_demo.ipynb` (falls back to Tier 1 CPU when CUDA is absent; no GPU was present on any local or CI test machine) |
 | 3. True GPU Direct | frame lands in GPU memory, zero host bounce | **Probe / fallback only — hardware-deferred** | `HmlReceiverEngine` probes `ibv_reg_mr` on a CUDA buffer and falls back cleanly to Tier 2/1 when `nvidia-peermem` / ConnectX P2P is absent; **not yet hardware-validated on physical ConnectX silicon** |
 
 ### Verbs Receiver Implementation (`host/verbs_rx/`)
@@ -848,7 +848,7 @@ hardware-deferred).*
 - Discovery beacon and host-side discovery (with offline loopback fallback).
 - Zero-heap static-buffer reassembly API (`hml_reasm_open_buffers()`) and `hml_host_set_data_cb()` raw frame delivery.
 - Renode multi-vendor selfcheck (6 boards in `renode/boards/index`, 5 registered in CTest) and STM32F767ZI network wire assertions.
-- Multi-tier C++/Python DLPack receiver (`HmlReceiverEngine` / `libhml_py_bridge.so`, verified on Colab T4 GPU).
+- Multi-tier C++/Python DLPack receiver (`HmlReceiverEngine` / `libhml_py_bridge.so`; tested on CPU `kDLCPU` — no GPU was present on any local or CI test machine).
 - Capability probing with clean fallback and ASan/UBSan clean test suite (51 non-Renode tests).
 
 ### Implemented and Verified
@@ -859,7 +859,7 @@ hardware-deferred).*
 | Socket-crafted RoCEv2 (T1a) | Verified | 65,000 pkts, zero drop, ICRC and PSN continuity validated |
 | Soft-RoCE (`rdma_rxe` / `rxe0`) over TAP (`tap0`) | Verified | Linux kernel Soft-RoCE module + TAP bridge (`setup_tap_soft_roce.sh`, `--udp-only` supported) |
 | NVIDIA Holoscan Custom Operator (`HmlReceiverOp`) | Verified | Dual transport, 3 memory tiers, DLPack Tensor conversion (`hml_receiver_op.hpp`) |
-| Holoscan & Python DLPack Pipeline | Verified | `test_6way_matrix` (6/6), `test_live_udp_pipeline` (live UDP -> C++ & Python DLPack), `hml_dlpack_receiver.py --selftest`, Colab T4 PyTorch 1D-CNN notebook |
+| Holoscan & Python DLPack Pipeline | Verified (CPU-only) | `test_6way_matrix` (6/6), `test_live_udp_pipeline` (live UDP -> C++ & Python DLPack `kDLCPU`), `hml_dlpack_receiver.py --selftest`; `notebooks/hml_colab_gpu_demo.ipynb` provided for manual GPU runs |
 | Renode STM32F767ZI -> `tap0` -> Host DLPack E2E | Verified Live | `run_renode_tap_live_e2e.sh` (Renode 1.17.0 + lwIP 2.2.1 -> `tap0`: `4/4` C++ frames + `4/4` Py DLPack tensors), `test_renode_tap_e2e_selfcheck`, `test_renode_holoscan_e2e.sh` |
 | Memory Safety Sanitizers (ASan + UBSan) | Verified | GCC 15 AddressSanitizer & UBSan clean across 100% of test suite |
 | Multi-vendor Renode Consistency | Verified | 6/6 vendors pass selfcheck |

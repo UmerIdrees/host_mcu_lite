@@ -256,7 +256,7 @@ Before you start, confirm which profile your target needs:
 
 * **MCU sender-only profile** (typical sensor node, e.g. `examples/esp32_sender/`):
   does **not** link `hml_reasm.c` at all. Measured ARM Cortex-M4 (`-Os`) Flash
-  footprint is **1,780 B** (`crc` + `protocol` + `stream` + `transport` + `udp`)
+  footprint is **1,804 B** (`crc` + `protocol` + `stream` + `transport` + `udp`)
   plus **628–708 B** for the ESP-IDF/FreeRTOS port, with **32 B `.bss`** and a
   single 1,458-byte datagram buffer.
 * **MCU receiver / reassembler**:

@@ -1143,7 +1143,7 @@ class HmlReceiverOp : public Operator {
       </thead>
       <tbody>
         <tr><td><strong>Path 1</strong></td><td>T0 Framed UDP</td><td>Tier 1: CPU-Only</td><td><code>kDLCPU</code></td><td>In-process pipeline self-test (POSIX host)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
-        <tr><td><strong>Path 2</strong></td><td>T0 Framed UDP</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code> (or CPU fallback)</td><td>Pinned Host RAM + <code>cudaMemcpyAsync</code> (verified on Colab T4)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
+        <tr><td><strong>Path 2</strong></td><td>T0 Framed UDP</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code> (or CPU fallback)</td><td>Pinned Host RAM + <code>cudaMemcpyAsync</code> (untested in CPU-only CI; manual Colab T4 notebook)</td><td><span class="badge badge-amber">CPU FALLBACK</span></td></tr>
         <tr><td><strong>Path 3</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 1: CPU-Only</td><td><code>kDLCPU</code></td><td>Verbs (Soft-RoCE / emulated in self-test)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
         <tr><td><strong>Path 4</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 2: GPU-Indirect</td><td><code>kDLCUDA</code> (or CPU fallback)</td><td>Verbs + CUDA stream sync (falls back to CPU if no CUDA)</td><td><span class="badge badge-green">VERIFIED</span></td></tr>
         <tr><td><strong>Path 5</strong></td><td>T1a RoCEv2 (RC)</td><td>Tier 3: GPU-Direct</td><td><code>kDLCUDA</code> (probe fallback)</td><td>Direct VRAM BAR1 (probe + fallback; hardware ConnectX deferred)</td><td><span class="badge badge-amber">FALLBACK ONLY</span></td></tr>

@@ -71,7 +71,7 @@ flowchart TB
 ```
 
 ### What `host_mcu_lite` (`v0.2.0`) Already Contributes
-- **1,780 B Flash** pure C11 T0 sender core (zero `#ifdef` in `src/`, zero-heap static reassembly option).
+- **1,804 B Flash** pure C11 T0 sender core (zero `#ifdef` in `src/`, zero-heap static reassembly option).
 - **Automatic sender-reboot recovery** in `hml_reasm.c` — when a field MCU reboots after an OTA update or watchdog reset and restarts sequence numbering at `0`, the host receiver automatically resyncs instead of dropping post-reboot frames.
 - **Zero-alias, post-close-safe DLPack bridge** (`HmlReceiverEngine`, `HmlDLPackReceiver`, Holoscan 2.x/3.x+ `DLManagedTensorContext` compatibility, pure-Python zero-deps fallback).
 - **Renode Cortex-M / RISC-V emulation harness** (`renode/`) — directly reusable as a pre-flight automated verification gate before pushing AI-generated firmware to physical field devices.

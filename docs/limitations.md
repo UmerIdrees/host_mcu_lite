@@ -84,7 +84,7 @@ Remaining hardware gaps:
   MCU.
 * **`hml_reasm_open_buffers()`** provides a zero-heap, caller-supplied
   static-buffer reassembly API (verified in `examples/hello/hello_hml.c`), and
-  an MCU **sender** does not need the reassembler at all (**1,780 B Flash**
+  an MCU **sender** does not need the reassembler at all (**1,804 B Flash**
   sender-only core on ARM Cortex-M4 `-Os`, excluding RTOS/lwIP/Wi-Fi stack).
 * Note that `capacity` is a hard ceiling: a frame larger than `capacity` is
   **poisoned and dropped whole** (`frames_dropped++`), never delivered. Pair it

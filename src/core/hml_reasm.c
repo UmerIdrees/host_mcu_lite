@@ -527,155 +527,182 @@ void hml_reasm_get_latency(const hml_reasm_ctx_t *r, hml_latency *out) {
   *out = r->lat;
 }
 
-hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t len) {
-  if (!r || !dg) return HML_ERR_ARG;
+/* Handle a zero-payload HML_FLAG_END datagram without HML_FLAG_START.
+ * When a frame is in flight and `adv` matches the open frame, it closes that
+ * frame cleanly (sent by hml_stream_flush_eof() or a 0-byte trailing frag);
+ * otherwise it abandons any mismatched open frame and emits a standalone EOF. */
+static void handle_eof_flush(hml_reasm_ctx_t *ctx, hml_reasm_slot *slot,
+                             const hml_frame_hdr *hdr, uint32_t frag_base) {
+  if (slot->in_flight) {
+    const int32_t adv = (int32_t)(hdr->seq - slot->seq_base);
+    if (adv <= 0) {
+      return; /* stale or duplicate flush: keep the active frame intact */
+    }
+    const bool matches_flush =
+        (hdr->frag_idx == 0u &&
+         (slot->frag_cnt == 0u || slot->frag_cnt == (uint16_t)adv) &&
+         (hdr->frag_cnt == 0u || hdr->frag_cnt == (uint16_t)adv));
+    const bool matches_zero_tail =
+        (hdr->frag_idx > 0u && hdr->seq == slot->seq_base + (uint32_t)hdr->frag_idx &&
+         (uint32_t)adv + 1u <= (uint32_t)HML_MAX_FRAGS &&
+         (slot->frag_cnt == 0u || slot->frag_cnt == (uint16_t)(adv + 1u)) &&
+         (hdr->frag_cnt == 0u || hdr->frag_cnt == (uint16_t)(adv + 1u)));
 
-  hml_frame_hdr h;
-  const uint8_t *pay = NULL;
-  hml_status st = hml_proto_frame_parse(dg, len, &h, &pay);
+    if ((uint32_t)adv <= (uint32_t)HML_MAX_FRAGS &&
+        (uint32_t)adv > (uint32_t)slot->max_idx &&
+        (matches_flush || matches_zero_tail)) {
+      slot->frag_cnt = (uint16_t)adv;
+      slot->final_hdr = *hdr;
+      slot_finish(ctx, slot);
+      return;
+    }
+    if (slot->pending) ctx->st.gaps++;
+    ctx->st.frames_dropped++;
+    slot_clear_frame(slot);
+  }
+
+  if (slot->has_done && (int32_t)(hdr->seq - slot->last_done_end_seq) <= 0) {
+    return; /* duplicate standalone or post-frame EOF flush */
+  }
+  slot->seq_base = frag_base;
+  slot->final_hdr = *hdr;
+  slot->has_done = true;
+  slot->last_done_base = frag_base;
+  slot->last_done_end_seq = hdr->seq;
+  slot->last_done_ts_us = hdr->ts_us;
+  deliver(ctx, slot, slot->buf ? slot->buf : ctx->gather_buf, 0, hdr);
+}
+
+/* Filter duplicates/stale fragments from already-completed frames while
+ * detecting and resyncing when a rebooted sender restarts at seq == 0.
+ * Returns true if the datagram should be ignored as stale/duplicate. */
+static bool handle_completed_or_reboot(hml_reasm_ctx_t *ctx, hml_reasm_slot *slot,
+                                       const hml_frame_hdr *hdr, uint32_t frag_base,
+                                       bool is_start) {
+  if (slot->has_done &&
+      ((int32_t)(frag_base - slot->last_done_base) <= 0 ||
+       (int32_t)(hdr->seq - slot->last_done_end_seq) <= 0)) {
+    if (slot_detect_reboot(slot, hdr, frag_base, is_start)) {
+      slot_handle_reboot(ctx, slot);
+      return false;
+    }
+    return true;
+  }
+  slot->has_restart_cand = false;
+  return false;
+}
+
+/* Copy a validated data fragment into `slot->buf` in arrival order.
+ * Tracks `slot->in_order` so contiguous frames skip the gather memcpy.
+ * Returns true iff new payload bytes were staged. */
+static bool stage_fragment_payload(hml_reasm_ctx_t *ctx, hml_reasm_slot *slot,
+                                   const hml_frame_hdr *hdr, const uint8_t *payload,
+                                   bool is_end) {
+  if (hdr->payload_len == 0u && !is_end) {
+    slot->poisoned = true;
+    return false;
+  }
+  if (hdr->payload_len == 0u || bit_get(slot, hdr->frag_idx)) {
+    return false; /* in-flight duplicates are idempotent */
+  }
+  if ((size_t)hdr->payload_len > ctx->cap - slot->bytes) {
+    slot->poisoned = true;
+    return false;
+  }
+
+  if (hdr->frag_idx != slot->next_expected_idx) {
+    slot->in_order = false;
+  } else {
+    slot->next_expected_idx++;
+  }
+  memcpy(slot->buf + slot->bytes, payload, hdr->payload_len);
+  slot->arrive_off[hdr->frag_idx] = (uint32_t)slot->bytes;
+  slot->frag_len[hdr->frag_idx] = hdr->payload_len;
+  slot->bytes += hdr->payload_len;
+  slot->n_have++;
+  if (hdr->frag_idx > slot->max_idx) slot->max_idx = hdr->frag_idx;
+  bit_set(slot, hdr->frag_idx);
+  return true;
+}
+
+hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *ctx, const uint8_t *dg, size_t len) {
+  if (!ctx || !dg) return HML_ERR_ARG;
+
+  hml_frame_hdr hdr;
+  const uint8_t *payload = NULL;
+  hml_status st = hml_proto_frame_parse(dg, len, &hdr, &payload);
   if (st == HML_ERR_CRC) {
-    r->st.crc_fail++;
+    ctx->st.crc_fail++;
     return st;
   }
   if (st != HML_OK) {
-    r->st.proto_fail++;
+    ctx->st.proto_fail++;
     return st;
   }
-  r->st.frags_recv++;
+  ctx->st.frags_recv++;
 
-  if (h.frag_idx >= HML_MAX_FRAGS || h.frag_cnt > HML_MAX_FRAGS ||
-      (h.frag_cnt != 0 && h.frag_idx >= h.frag_cnt)) {
-    r->st.proto_fail++;
+  if (hdr.frag_idx >= HML_MAX_FRAGS || hdr.frag_cnt > HML_MAX_FRAGS ||
+      (hdr.frag_cnt != 0 && hdr.frag_idx >= hdr.frag_cnt)) {
+    ctx->st.proto_fail++;
     return HML_ERR_PROTO;
   }
 
-  const bool start = (h.flags & HML_FLAG_START) != 0u;
-  const bool end = (h.flags & HML_FLAG_END) != 0u;
-  const uint32_t frag_base = h.seq - (uint32_t)h.frag_idx;
+  const bool is_start = (hdr.flags & HML_FLAG_START) != 0u;
+  const bool is_end = (hdr.flags & HML_FLAG_END) != 0u;
+  /* Anchor each frame by seq - frag_idx so losing fragment 0 never merges
+   * adjacent frames into a single corrupted window. */
+  const uint32_t frag_base = hdr.seq - (uint32_t)hdr.frag_idx;
 
-  hml_reasm_slot *s = find_or_alloc_slot(r, h.stream_id);
-  if (!s) return HML_ERR_NOMEM;
+  hml_reasm_slot *slot = find_or_alloc_slot(ctx, hdr.stream_id);
+  if (!slot) return HML_ERR_NOMEM;
 
-  /* Zero-payload HML_FLAG_END without START: EOF-only flush (standalone OR
-     closing an open frame sent by `hml_stream_flush_eof()`). */
-  if (h.payload_len == 0u && end && !start) {
-    if (s->in_flight) {
-      int32_t adv = (int32_t)(h.seq - s->seq_base);
-      if (adv <= 0) {
-        return HML_OK; /* stale/duplicate flush: ignore without disturbing in-flight frame */
-      }
-      if ((uint32_t)adv <= (uint32_t)HML_MAX_FRAGS &&
-          (uint32_t)adv > (uint32_t)s->max_idx &&
-          ((h.frag_idx == 0u &&
-            (s->frag_cnt == 0u || s->frag_cnt == (uint16_t)adv) &&
-            (h.frag_cnt == 0u || h.frag_cnt == (uint16_t)adv)) ||
-           (h.frag_idx > 0u && h.seq == s->seq_base + (uint32_t)h.frag_idx &&
-            (uint32_t)adv + 1u <= (uint32_t)HML_MAX_FRAGS &&
-            (s->frag_cnt == 0u || s->frag_cnt == (uint16_t)(adv + 1u)) &&
-            (h.frag_cnt == 0u || h.frag_cnt == (uint16_t)(adv + 1u))))) {
-        /* Close the open frame cleanly after `adv` data fragments (0..adv-1). */
-        s->frag_cnt = (uint16_t)adv;
-        s->final_hdr = h;
-        slot_finish(r, s);
-        return HML_OK;
-      }
-      /* Flush does not match the open frame: abandon the open frame, deliver standalone EOF. */
-      if (s->pending) r->st.gaps++;
-      r->st.frames_dropped++;
-      slot_clear_frame(s);
-    }
-
-    if (s->has_done && (int32_t)(h.seq - s->last_done_end_seq) <= 0) {
-      return HML_OK; /* duplicate standalone or post-frame EOF flush */
-    }
-    s->seq_base = frag_base;
-    s->final_hdr = h;
-    s->has_done = true;
-    s->last_done_base = frag_base;
-    s->last_done_end_seq = h.seq;
-    s->last_done_ts_us = h.ts_us;
-    deliver(r, s, s->buf ? s->buf : r->gather_buf, 0, &h);
+  if (hdr.payload_len == 0u && is_end && !is_start) {
+    handle_eof_flush(ctx, slot, &hdr, frag_base);
     return HML_OK;
   }
+  if (handle_completed_or_reboot(ctx, slot, &hdr, frag_base, is_start)) {
+    return HML_OK;
+  }
+  if (hdr.seq == 0u && hdr.frag_idx == 0u && is_start && hdr.ts_us != 0u) {
+    slot->has_zero_ts = true;
+    slot->zero_ts_us = hdr.ts_us;
+  }
 
-  /* Ignore duplicates or stale fragments from already-completed frames, while
-   * detecting and resyncing when a rebooted sender restarts at seq == 0. */
-  if (s->has_done &&
-      ((int32_t)(frag_base - s->last_done_base) <= 0 ||
-       (int32_t)(h.seq - s->last_done_end_seq) <= 0)) {
-    if (slot_detect_reboot(s, &h, frag_base, start)) {
-      slot_handle_reboot(r, s);
-    } else {
-      return HML_OK;
+  if (slot->in_flight && hdr.seq != slot->seq_base + (uint32_t)hdr.frag_idx) {
+    const int32_t delta = (int32_t)(frag_base - slot->seq_base);
+    if (delta < 0) {
+      return HML_OK; /* late duplicate from an older frame */
     }
-  } else {
-    s->has_restart_cand = false;
+    if (slot->pending) ctx->st.gaps++;
+    ctx->st.frames_dropped++;
+    slot_clear_frame(slot);
   }
+  if (!slot->in_flight) slot_begin(slot, &hdr);
 
-  if (h.seq == 0u && h.frag_idx == 0u && start && h.ts_us != 0u) {
-    s->has_zero_ts = true;
-    s->zero_ts_us = h.ts_us;
-  }
-
-  if (s->in_flight) {
-    if (h.seq != s->seq_base + (uint32_t)h.frag_idx) {
-      int32_t delta = (int32_t)(frag_base - s->seq_base);
-      if (delta < 0) {
-        /* Late duplicate from an older frame: never clobber the active frame. */
-        return HML_OK;
-      }
-      /* Strictly newer frame: confirm pending gap and drop the incomplete one. */
-      if (s->pending) r->st.gaps++;
-      r->st.frames_dropped++;
-      slot_clear_frame(s);
-    }
-  }
-  if (!s->in_flight) slot_begin(s, &h);
-  if (h.frag_cnt != 0) {
-    if ((s->frag_cnt != 0 && h.frag_cnt != s->frag_cnt) ||
-        (s->n_have > 0 && h.frag_cnt <= s->max_idx)) {
-      s->poisoned = true;
+  if (hdr.frag_cnt != 0) {
+    if ((slot->frag_cnt != 0 && hdr.frag_cnt != slot->frag_cnt) ||
+        (slot->n_have > 0 && hdr.frag_cnt <= slot->max_idx)) {
+      slot->poisoned = true;
     } else {
-      s->frag_cnt = h.frag_cnt;
+      slot->frag_cnt = hdr.frag_cnt;
     }
   }
 
-  bool added = false;
-  if (h.payload_len == 0u && !end) {
-    s->poisoned = true;
-  } else if (h.payload_len > 0 && !bit_get(s, h.frag_idx)) { /* in-flight duplicates are idempotent */
-    if ((size_t)h.payload_len > r->cap - s->bytes) {
-      s->poisoned = true;
-    } else {
-      if (h.frag_idx != s->next_expected_idx) {
-        s->in_order = false;
+  const bool added = stage_fragment_payload(ctx, slot, &hdr, payload, is_end);
+  if (is_end) {
+    if (slot->frag_cnt == 0) {
+      if (slot->n_have > 0 && hdr.frag_idx < slot->max_idx) {
+        slot->poisoned = true;
       } else {
-        s->next_expected_idx++;
+        slot->frag_cnt = (uint16_t)(hdr.frag_idx + 1u);
       }
-      memcpy(s->buf + s->bytes, pay, h.payload_len);
-      s->arrive_off[h.frag_idx] = (uint32_t)s->bytes;
-      s->frag_len[h.frag_idx] = h.payload_len;
-      s->bytes += h.payload_len;
-      s->n_have++;
-      if (h.frag_idx > s->max_idx) s->max_idx = h.frag_idx;
-      bit_set(s, h.frag_idx);
-      added = true;
+    } else if ((uint16_t)(hdr.frag_idx + 1u) != slot->frag_cnt) {
+      slot->poisoned = true;
     }
-  }
-  if (end) {
-    if (s->frag_cnt == 0) {
-      if (s->n_have > 0 && h.frag_idx < s->max_idx) {
-        s->poisoned = true;
-      } else {
-        s->frag_cnt = (uint16_t)(h.frag_idx + 1u);
-      }
-    } else if ((uint16_t)(h.frag_idx + 1u) != s->frag_cnt) {
-      s->poisoned = true;
-    }
-    s->final_hdr = h;
-    slot_finish(r, s);
-  } else if ((added || s->poisoned) && s->pending) {
-    slot_finish(r, s); /* a straggler completed or poisoned the pending frame */
+    slot->final_hdr = hdr;
+    slot_finish(ctx, slot);
+  } else if ((added || slot->poisoned) && slot->pending) {
+    slot_finish(ctx, slot); /* straggler completed or poisoned the pending frame */
   }
   return HML_OK;
 }

@@ -1,5 +1,7 @@
 # Track C: Holoscan Operator Library
-add_library(hml_receiver_op STATIC hml_receiver_op.cpp)
+add_library(hml_receiver_op STATIC
+  hml_receiver_op.cpp
+  hml_receiver_engine.cpp)
 set_target_properties(hml_receiver_op PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(hml_receiver_op PUBLIC

@@ -36,7 +36,7 @@
 #include <time.h>
 
 static int parse_u64_arg(const char *s, uint64_t *out) {
-  if (!s || *s == '\0' || strchr(s, '-') != NULL) return -1;
+  if (!s || s[0] == '\0' || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t') return -1;
   errno = 0;
   char *end = NULL;
   unsigned long long v = strtoull(s, &end, 0);
@@ -60,11 +60,25 @@ static void sleep_us(uint64_t us) {
 }
 
 static int parse_ipv4(const char *s, uint32_t *out_ne) {
-  unsigned a, b, c, d;
-  char extra;
-  if (!s || sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4) return -1;
-  if (a > 255 || b > 255 || c > 255 || d > 255) return -1;
-  *out_ne = (a << 24) | (b << 16) | (c << 8) | d; /* already network byte order */
+  if (!s) return -1;
+  uint32_t v = 0;
+  const char *p = s;
+  for (int i = 0; i < 4; i++) {
+    if (*p < '0' || *p > '9') return -1;
+    uint32_t o = 0;
+    while (*p >= '0' && *p <= '9') {
+      o = o * 10u + (uint32_t)(*p - '0');
+      if (o > 255u) return -1;
+      p++;
+    }
+    v = (v << 8) | o;
+    if (i < 3) {
+      if (*p != '.') return -1;
+      p++;
+    }
+  }
+  if (*p != '\0') return -1;
+  *out_ne = v; /* already network byte order */
   return 0;
 }
 
@@ -355,7 +369,8 @@ static int cmd_listen(const char *path, uint16_t port, uint64_t want_frames, int
       break;
     }
     if (want_frames != 0 && r.frames >= want_frames && !repeat) break;
-    if (timeout_ms != 0 && hml_clock_us() - last_rx > idle_us) {
+    uint64_t now_us = hml_clock_us();
+    if (timeout_ms != 0 && now_us >= last_rx && (now_us - last_rx) > idle_us) {
       fprintf(stderr, "hml_filestream: no datagram for %u ms, stopping\n", (unsigned)timeout_ms);
       rc = (want_frames != 0 && r.frames < want_frames) ? 1 : 0;
       break;
@@ -440,27 +455,42 @@ int main(int argc, char **argv) {
   for (int i = 3; i < argc; i++) {
     const char *a = argv[i];
     uint64_t v = 0;
-    if (strcmp(a, "--host") == 0 && i + 1 < argc) {
+#define NEED_VAL()                                                    \
+  do {                                                                \
+    if (i + 1 >= argc) {                                              \
+      fprintf(stderr, "hml_filestream: missing value for %s\n", a);   \
+      return 2;                                                       \
+    }                                                                 \
+  } while (0)
+    if (strcmp(a, "--host") == 0) {
+      NEED_VAL();
       host = argv[++i];
-    } else if (strcmp(a, "--port") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--port") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > 65535u) goto bad_arg;
       port = (uint16_t)v;
-    } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--frames") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0) goto bad_arg;
       nframes = v;
-    } else if (strcmp(a, "--rate") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--rate") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       rate = (uint32_t)v;
-    } else if (strcmp(a, "--stream-id") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--stream-id") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT16_MAX) goto bad_arg;
       stream_id = (uint32_t)v;
-    } else if (strcmp(a, "--seq-start") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--seq-start") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       seq_start = (uint32_t)v;
-    } else if (strcmp(a, "--timeout-ms") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--timeout-ms") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       timeout_ms = (uint32_t)v;
-    } else if (strcmp(a, "--max-frame") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--max-frame") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > (uint64_t)HML_MAX_FRAME_SIZE)
         goto bad_arg;
       max_frame = (size_t)v;
@@ -474,6 +504,7 @@ int main(int argc, char **argv) {
       usage(argv[0]);
       return 2;
     }
+#undef NEED_VAL
     continue;
   bad_arg:
     fprintf(stderr, "hml_filestream: bad value for %s\n", a);

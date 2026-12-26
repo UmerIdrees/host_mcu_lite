@@ -29,6 +29,7 @@ void hml_synth_pattern_fill(uint8_t *dst, size_t n, uint64_t first_index, uint32
 }
 
 uint32_t hml_fnv1a32(const void *buf, size_t n) {
+  if (!buf) return 2166136261u;
   const uint8_t *p = (const uint8_t *)buf;
   uint32_t h = 2166136261u;
   for (size_t i = 0; i < n; i++) {

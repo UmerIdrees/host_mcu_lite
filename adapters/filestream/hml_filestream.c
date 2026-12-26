@@ -70,9 +70,14 @@ static uint16_t fs_chain(uint16_t prev, uint16_t frame_crc, uint32_t len) {
   return hml_crc16(d, sizeof(d));
 }
 
-static hml_status fs_failf(hml_fs_impl *im, hml_status st, const char *fmt, uint64_t index,
-                           const char *detail) {
-  snprintf(im->err, sizeof(im->err), fmt, (unsigned long long)index, detail);
+static hml_status fs_fail(hml_fs_impl *im, hml_status st, uint64_t index, const char *what,
+                          const char *detail) {
+  if (detail) {
+    snprintf(im->err, sizeof(im->err), "record %llu: %s: %s", (unsigned long long)index, what,
+             detail);
+  } else {
+    snprintf(im->err, sizeof(im->err), "record %llu: %s", (unsigned long long)index, what);
+  }
   return st;
 }
 
@@ -83,7 +88,7 @@ static hml_status fs_load(hml_fs_impl *im) {
 
   size_t n = fread(hdr, 1, sizeof(hdr), im->f);
   if (n < sizeof(hdr) && ferror(im->f)) {
-    return fs_failf(im, HML_ERR_IO, "record %llu: read failed: %s", index, strerror(errno));
+    return fs_fail(im, HML_ERR_IO, index, "read failed", strerror(errno));
   }
   if (n == 0 && feof(im->f)) {
     if (!im->cfg.repeat) {
@@ -101,14 +106,12 @@ static hml_status fs_load(hml_fs_impl *im) {
     index = 0;
     n = fread(hdr, 1, sizeof(hdr), im->f);
     if (n < sizeof(hdr) && ferror(im->f)) {
-      return fs_failf(im, HML_ERR_IO, "record %llu: read failed after rewind: %s", 0ull,
-                      strerror(errno));
+      return fs_fail(im, HML_ERR_IO, 0ull, "read failed after rewind", strerror(errno));
     }
     if (n != sizeof(hdr))
-      return fs_failf(im, HML_ERR_CRC, "record %llu: %s", 0ull, "file is shorter after a rewind");
+      return fs_fail(im, HML_ERR_CRC, 0ull, "file is shorter after a rewind", NULL);
   }
-  if (n != sizeof(hdr)) return fs_failf(im, HML_ERR_CRC, "record %llu: %s", index,
-                                        "truncated record header");
+  if (n != sizeof(hdr)) return fs_fail(im, HML_ERR_CRC, index, "truncated record header", NULL);
   if (memcmp(hdr, HML_FS_MAGIC, HML_FS_MAGIC_LEN) != 0) {
     snprintf(im->err, sizeof(im->err), "record %llu: bad magic %02x%02x%02x%02x, expected \"HMLF\"",
              (unsigned long long)index, (unsigned)hdr[0], (unsigned)hdr[1], (unsigned)hdr[2],
@@ -140,8 +143,7 @@ static hml_status fs_load(hml_fs_impl *im) {
   size_t got = fread(im->buf, 1, (size_t)len, im->f);
   if (got != (size_t)len) {
     if (ferror(im->f)) {
-      return fs_failf(im, HML_ERR_IO, "record %llu: payload read failed: %s", index,
-                      strerror(errno));
+      return fs_fail(im, HML_ERR_IO, index, "payload read failed", strerror(errno));
     }
     snprintf(im->err, sizeof(im->err),
              "record %llu: payload truncated, %zu of %lu bytes present, crc=0x%04x over the %zu "

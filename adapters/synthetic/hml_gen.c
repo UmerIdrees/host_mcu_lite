@@ -12,13 +12,21 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_signal(int sig) {
+  (void)sig;
+  g_stop = 1;
+}
+
 static int parse_u64_arg(const char *s, uint64_t *out) {
-  if (!s || *s == '\0' || strchr(s, '-') != NULL) return -1;
+  if (!s || s[0] == '\0' || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t') return -1;
   errno = 0;
   char *end = NULL;
   unsigned long long v = strtoull(s, &end, 0);
@@ -45,11 +53,25 @@ static int parse_u64_arg(const char *s, uint64_t *out) {
  */
 
 static int parse_ipv4(const char *s, uint32_t *out_ne) {
-  unsigned a, b, c, d;
-  char extra;
-  if (sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4) return -1;
-  if (a > 255 || b > 255 || c > 255 || d > 255) return -1;
-  *out_ne = (a << 24) | (b << 16) | (c << 8) | d; /* already network byte order */
+  if (!s) return -1;
+  uint32_t v = 0;
+  const char *p = s;
+  for (int i = 0; i < 4; i++) {
+    if (*p < '0' || *p > '9') return -1;
+    uint32_t o = 0;
+    while (*p >= '0' && *p <= '9') {
+      o = o * 10u + (uint32_t)(*p - '0');
+      if (o > 255u) return -1;
+      p++;
+    }
+    v = (v << 8) | o;
+    if (i < 3) {
+      if (*p != '.') return -1;
+      p++;
+    }
+  }
+  if (*p != '\0') return -1;
+  *out_ne = v; /* already network byte order */
   return 0;
 }
 
@@ -105,46 +127,67 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
     uint64_t v = 0;
-    if (strcmp(a, "--dest-ip") == 0 && i + 1 < argc) {
+#define NEED_VAL()                                             \
+  do {                                                         \
+    if (i + 1 >= argc) {                                       \
+      fprintf(stderr, "hml_gen: missing value for %s\n", a);   \
+      return 2;                                                \
+    }                                                          \
+  } while (0)
+    if (strcmp(a, "--dest-ip") == 0) {
+      NEED_VAL();
       dest_ip = argv[++i];
-    } else if (strcmp(a, "--port") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--port") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > 65535u) goto bad_arg;
       port = (uint16_t)v;
       port_given = 1;
-    } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--frames") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0) goto bad_arg;
       nframes = v;
-    } else if (strcmp(a, "--size") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--size") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v == 0 || v > (uint64_t)HML_MAX_FRAME_SIZE)
         goto bad_arg;
       size = (size_t)v;
-    } else if (strcmp(a, "--rate") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--rate") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       rate = (uint32_t)v;
-    } else if (strcmp(a, "--seed") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--seed") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       seed = (uint32_t)v;
-    } else if (strcmp(a, "--xport") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--xport") == 0) {
+      NEED_VAL();
       xport_name = argv[++i];
-    } else if (strcmp(a, "--stream-id") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--stream-id") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT16_MAX) goto bad_arg;
       stream_id = (uint32_t)v;
-    } else if (strcmp(a, "--seq-start") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--seq-start") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       seq_start = (uint32_t)v;
-    } else if (strcmp(a, "--rkey") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--rkey") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > UINT32_MAX) goto bad_arg;
       rkey = v;
-    } else if (strcmp(a, "--window-base") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--window-base") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0) goto bad_arg;
       window_base = v;
-    } else if (strcmp(a, "--qp") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--qp") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > 0xFFFFFFu) goto bad_arg;
       qp = v;
-    } else if (strcmp(a, "--psn") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--psn") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > 0xFFFFFFu) goto bad_arg;
       psn = v;
-    } else if (strcmp(a, "--frame-size") == 0 && i + 1 < argc) {
+    } else if (strcmp(a, "--frame-size") == 0) {
+      NEED_VAL();
       if (parse_u64_arg(argv[++i], &v) != 0 || v > (uint64_t)HML_MAX_FRAME_SIZE) goto bad_arg;
       frame_size_opt = v;
     } else if (strcmp(a, "--eof-only") == 0) {
@@ -157,11 +200,18 @@ int main(int argc, char **argv) {
       usage(argv[0]);
       return 2;
     }
+#undef NEED_VAL
     continue;
   bad_arg:
     fprintf(stderr, "hml_gen: bad value for %s\n", a);
     return 2;
   }
+
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = on_signal;
+  (void)sigaction(SIGINT, &sa, NULL);
+  (void)sigaction(SIGTERM, &sa, NULL);
 
   const int is_roce = (strcmp(xport_name, "rocev2") == 0);
   if (is_roce && !port_given) port = (uint16_t)GEN_DEFAULT_ROCE_PORT;
@@ -259,6 +309,12 @@ int main(int argc, char **argv) {
   int rc = 0;
   uint64_t sent_frames = 0;
   for (uint64_t f = 0; f < nframes; f++) {
+    if (g_stop) {
+      fprintf(stderr, "hml_gen: interrupted after %llu frames\n",
+              (unsigned long long)sent_frames);
+      rc = 1;
+      goto done;
+    }
     size_t off = 0;
     int first = 1;
     while (off < size) {
@@ -273,6 +329,12 @@ int main(int argc, char **argv) {
       }
       int last = (!eof_only && (off + got == size));
       for (;;) {
+        if (g_stop) {
+          fprintf(stderr, "hml_gen: interrupted during send after %llu frames\n",
+                  (unsigned long long)sent_frames);
+          rc = 1;
+          goto done;
+        }
         st = hml_stream_send_frag(stream, fbuf + off, got, first != 0, last != 0, hml_clock_us());
         if (st == HML_ERR_AGAIN) {
           sleep_us(200);
@@ -296,6 +358,12 @@ int main(int argc, char **argv) {
     }
     if (eof_only) {
       for (;;) {
+        if (g_stop) {
+          fprintf(stderr, "hml_gen: interrupted during flush_eof after %llu frames\n",
+                  (unsigned long long)sent_frames);
+          rc = 1;
+          goto done;
+        }
         st = hml_stream_flush_eof(stream, hml_clock_us());
         if (st == HML_ERR_AGAIN) {
           sleep_us(200);

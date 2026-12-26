@@ -120,6 +120,7 @@ int main(void) {
   /* ---- argument validation ---- */
   CHECK_STATUS(hml_stream_send_frag(NULL, buf, 4, true, true, 0), HML_ERR_ARG);
   CHECK_STATUS(hml_stream_send_frag(s, NULL, 4, true, true, 0), HML_ERR_ARG);
+  CHECK_STATUS(hml_stream_send_frag(s, NULL, 0, true, false, 0), HML_ERR_ARG); /* non-final 0-len rejected */
   CHECK_STATUS(hml_stream_send_frag(s, NULL, 0, true, true, 0), HML_OK); /* zero payload ok */
   g.n = 0;
 

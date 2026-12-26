@@ -99,6 +99,10 @@ static void test_straddle_and_outside(hml_bridge_t *b) {
   T_ST(hml_bridge_write(b, HML_STUB_I2C_BASE, buf, 0u), HML_ERR_ARG, "zero length write");
   T_ST(hml_bridge_read(b, HML_STUB_I2C_BASE, 4u, NULL), HML_ERR_ARG, "null out buffer");
   T_ST(hml_bridge_write(b, HML_STUB_I2C_BASE, NULL, 4u), HML_ERR_ARG, "null in buffer");
+
+  /* size_t wraparound in resolve(): off > 0 + SIZE_MAX must not wrap inside window. */
+  T_ST(hml_bridge_read(b, HML_STUB_GPIO_BASE + 4u, SIZE_MAX, buf), HML_ERR_ARG,
+       "SIZE_MAX read overflow rejected");
 }
 
 static hml_status junk_rd(void *ctx, uint32_t addr, size_t n, uint8_t *out) {

@@ -60,6 +60,7 @@ hml_status hml_stream_send_frag(hml_stream_t *s, const uint8_t *data, size_t len
                                 bool first, bool last, uint64_t ts_us) {
   if (!s) return HML_ERR_ARG;
   if (!data && len > 0) return HML_ERR_ARG;
+  if (len == 0 && !last) return HML_ERR_ARG; /* non-final zero-len violates uniform-chunk rule */
   if (len > (size_t)HML_MAX_FRAG_PAYLOAD) return HML_ERR_TOOLARGE;
 
   size_t base = first ? 0u : s->frame_bytes;

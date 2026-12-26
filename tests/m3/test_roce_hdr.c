@@ -521,6 +521,9 @@ typedef struct mock_retry_wire {
   uint8_t meta[HML_ROCE_META_LEN];
   bool have_meta;
   unsigned calls;
+  unsigned open_calls;
+  unsigned close_calls;
+  bool open_after_close_ok;
   unsigned data_pkts;
   unsigned meta_pkts;
   unsigned fail_call_a;
@@ -538,6 +541,10 @@ static hml_status mock_wire_open(hml_roce_wire_mode mode, uint32_t dst_ip, uint1
   (void)dst_port;
   if (*src_ip_io == 0u) *src_ip_io = LOOPBACK;
   if (*src_port_io == 0u) *src_port_io = PORT;
+  g_mock_retry.open_calls++;
+  if (g_mock_retry.open_calls > 1u && g_mock_retry.close_calls >= g_mock_retry.open_calls - 1u) {
+    g_mock_retry.open_after_close_ok = true;
+  }
   *ctx_out = &g_mock_retry;
   return HML_OK;
 }
@@ -568,7 +575,10 @@ static hml_status mock_wire_send(void *ctx, hml_roce_wire_mode mode, uint32_t ds
   return HML_OK;
 }
 
-static void mock_wire_close(void *ctx) { (void)ctx; }
+static void mock_wire_close(void *ctx) {
+  mock_retry_wire *m = (mock_retry_wire *)ctx;
+  if (m) m->close_calls++;
+}
 
 static const hml_roce_wire_ops g_mock_retry_ops = {
     .open = mock_wire_open,
@@ -724,8 +734,26 @@ static void test_retry_idempotency(void) {
           "frame C reset frame_bytes to 64");
   T_CHECK(memcmp(g_mock_retry.win, f_c, sizeof(f_c)) == 0, "frame C wrote at offset 0");
 
+  /* Re-calling set_wire_mode with the same explicit src_port must close the
+   * prior wire_ctx BEFORE calling open() so it cannot collide with itself. */
+  T_CHECK(hml_roce_set_wire_mode(&x, HML_ROCE_WIRE_UDP_PAYLOAD, LOOPBACK, PORT) == HML_OK,
+          "re-bind same explicit src_port succeeds");
+  T_CHECK(g_mock_retry.open_calls == 2u && g_mock_retry.close_calls == 1u &&
+              g_mock_retry.open_after_close_ok,
+          "prior wire_ctx closed before re-open (opens=%u closes=%u)",
+          g_mock_retry.open_calls, g_mock_retry.close_calls);
+
   ops->close(&x);
   hml_roce_set_wire_ops(NULL);
+
+  /* remote_addr + frame_size + HML_ROCE_META_LEN 64-bit wraparound rejected. */
+  {
+    hml_dest_cfg bad_dest = dest;
+    bad_dest.remote_addr = UINT64_MAX - 8ull;
+    hml_xport_t x_bad = {ops, NULL};
+    T_CHECK(ops->open(&x_bad, &bad_dest, 3u) == HML_ERR_ARG,
+            "64-bit VA wraparound rejected at open");
+  }
 
   /* Switching ENCAP_UDP(src_port=P) -> UDP_PAYLOAD(src_port=P) without wire_ops
    * must still rebind c->sock from ephemeral port 0 to P (tracked via sock_bound_port). */

@@ -9,9 +9,11 @@ int main(void) {
   CHECK_EQ_U32(hml_crc16(v, 9), 0x29B1u);
   CHECK_EQ_U32(hml_crc32_ieee(v, 9), 0xCBF43926u);
 
-  /* empty-buffer determinism: documented init values, no data */
+  /* empty-buffer and NULL-data determinism: documented init values, no data */
   CHECK_EQ_U32(hml_crc16(NULL, 0), 0xFFFFu);
   CHECK_EQ_U32(hml_crc32_ieee(NULL, 0), 0x00000000u);
+  CHECK_EQ_U32(hml_crc16(NULL, 4), 0xFFFFu);
+  CHECK_EQ_U32(hml_crc32_ieee(NULL, 4), 0x00000000u);
   CHECK_EQ_U32(hml_crc16(v, 0), 0xFFFFu);
   CHECK(hml_crc16(v, 0) == hml_crc16(v, 0));
   CHECK(hml_crc32_ieee(v, 0) == hml_crc32_ieee(v, 0));

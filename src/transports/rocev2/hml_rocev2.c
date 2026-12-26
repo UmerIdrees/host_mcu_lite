@@ -376,6 +376,10 @@ static hml_status roce_open_ex(hml_xport_t *x, const hml_dest_cfg *dest, uint16_
    * frame_size would make the meta slot collide with the first data write, so
    * reject it here and let the caller fall back to T0. */
   if (dest->frame_size == 0) return HML_ERR_ARG;
+  if (dest->remote_addr >
+      UINT64_MAX - (uint64_t)dest->frame_size - (uint64_t)HML_ROCE_META_LEN) {
+    return HML_ERR_ARG;
+  }
 
   hml_roce_ctx *c = (hml_roce_ctx *)calloc(1, sizeof(*c));
   if (!c) return HML_ERR_NOMEM;
@@ -613,6 +617,12 @@ hml_status hml_roce_set_wire_mode(hml_xport_t *x, hml_roce_wire_mode mode, uint3
   }
 
   if (hml_roce_wire_backend && hml_roce_wire_backend->open) {
+    /* Close prior backend socket first when re-binding the same explicit port
+     * so open() does not collide with our own socket (EADDRINUSE). */
+    if (c->wire_ctx != NULL && src_port != 0u && src_port == c->src_port) {
+      roce_close_wire_ctx(c);
+      c->wire_mode = HML_ROCE_WIRE_ENCAP_UDP;
+    }
     void *wctx = NULL;
     uint32_t sip = src_ip;
     uint16_t sport = src_port;

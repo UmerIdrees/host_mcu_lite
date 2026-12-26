@@ -564,10 +564,15 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
       if (adv <= 0) {
         return HML_OK; /* stale/duplicate flush: ignore without disturbing in-flight frame */
       }
-      if ((h.frag_idx == 0u || h.seq == s->seq_base + (uint32_t)h.frag_idx) &&
-          (uint32_t)adv <= (uint32_t)HML_MAX_FRAGS &&
+      if ((uint32_t)adv <= (uint32_t)HML_MAX_FRAGS &&
           (uint32_t)adv > (uint32_t)s->max_idx &&
-          (s->frag_cnt == 0u || s->frag_cnt == (uint16_t)adv)) {
+          ((h.frag_idx == 0u &&
+            (s->frag_cnt == 0u || s->frag_cnt == (uint16_t)adv) &&
+            (h.frag_cnt == 0u || h.frag_cnt == (uint16_t)adv)) ||
+           (h.frag_idx > 0u && h.seq == s->seq_base + (uint32_t)h.frag_idx &&
+            (uint32_t)adv + 1u <= (uint32_t)HML_MAX_FRAGS &&
+            (s->frag_cnt == 0u || s->frag_cnt == (uint16_t)(adv + 1u)) &&
+            (h.frag_cnt == 0u || h.frag_cnt == (uint16_t)(adv + 1u))))) {
         /* Close the open frame cleanly after `adv` data fragments (0..adv-1). */
         s->frag_cnt = (uint16_t)adv;
         s->final_hdr = h;
@@ -636,7 +641,9 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
   }
 
   bool added = false;
-  if (h.payload_len > 0 && !bit_get(s, h.frag_idx)) { /* in-flight duplicates are idempotent */
+  if (h.payload_len == 0u && !end) {
+    s->poisoned = true;
+  } else if (h.payload_len > 0 && !bit_get(s, h.frag_idx)) { /* in-flight duplicates are idempotent */
     if ((size_t)h.payload_len > r->cap - s->bytes) {
       s->poisoned = true;
     } else {

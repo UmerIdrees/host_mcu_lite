@@ -826,8 +826,50 @@ int main(void) {
     CHECK_EQ_U32(st.frames_ok, ok_b9);
     CHECK_EQ_U32(st.frames_dropped, drop_b9 + 1u);
 
+    /* Boot 10: zero-length non-END fragment poisons & drops frame cleanly instead of hanging pending */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    hml_reasm_get_stats(rb, &st);
+    uint32_t ok_z1 = st.frames_ok, drop_z1 = st.frames_dropped;
+    memset(p16, 0x91, sizeof(p16));
+    build_dg(dg_rb, 38, 200u, 0, 2, (uint8_t)HML_FLAG_START, 1000ull, NULL, 0);
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + 2), HML_OK);
+    build_dg(dg_rb, 38, 201u, 1, 2, (uint8_t)HML_FLAG_END, 1001ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    hml_reasm_get_stats(rb, &st);
+    CHECK_EQ_U32(st.frames_ok, ok_z1);
+    CHECK_EQ_U32(st.frames_dropped, drop_z1 + 1u);
+
+    /* Boot 11: valid 0-byte final fragment (frag_idx=1, frag_cnt=2, END, len=0) completes cleanly */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    hml_reasm_get_stats(rb, &st);
+    uint32_t ok_z2 = st.frames_ok;
+    memset(p16, 0x92, sizeof(p16));
+    build_dg(dg_rb, 39, 300u, 0, 2, (uint8_t)HML_FLAG_START, 2000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    build_dg(dg_rb, 39, 301u, 1, 2, (uint8_t)HML_FLAG_END, 2001ull, NULL, 0);
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + 2), HML_OK);
+    hml_reasm_get_stats(rb, &st);
+    CHECK_EQ_U32(st.frames_ok, ok_z2 + 1u);
+    CHECK_EQ_U32(rk.last_bytes, sizeof(p16));
+
+    /* Boot 12: flush_eof carrying conflicting h.frag_cnt=4 is rejected (drops open frame) */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    hml_reasm_get_stats(rb, &st);
+    uint32_t ok_z3 = st.frames_ok, drop_z3 = st.frames_dropped;
+    memset(p16, 0x93, sizeof(p16));
+    build_dg(dg_rb, 40, 400u, 0, 0, (uint8_t)HML_FLAG_START, 3000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    build_dg(dg_rb, 40, 401u, 0, 4, (uint8_t)HML_FLAG_END, 3001ull, NULL, 0);
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + 2), HML_OK);
+    hml_reasm_get_stats(rb, &st);
+    CHECK_EQ_U32(st.frames_ok, ok_z3);
+    CHECK_EQ_U32(st.frames_dropped, drop_z3 + 1u);
+
     hml_reasm_close(rb);
-    printf("  sender_reboot_recovery: PASS (real-ts, >window, ts==0, crash, stray, replay, mid-join, flush_cnt)\n");
+    printf("  sender_reboot_recovery: PASS (real-ts, >window, ts==0, crash, stray, replay, mid-join, flush_cnt, zero-len)\n");
   }
 
   hml_reasm_close(r);

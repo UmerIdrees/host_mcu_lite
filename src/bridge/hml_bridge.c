@@ -64,7 +64,7 @@ static hml_status resolve(const hml_bridge_t *br, uint32_t addr, size_t n,
     const hml_bridge_slot *s = &br->slot[i];
     if (!slot_contains(s, addr)) continue;
     uint64_t off = (uint64_t)(addr - s->base);
-    if (off + (uint64_t)n > (uint64_t)s->size) return HML_ERR_ARG; /* runs off the window */
+    if ((uint64_t)n > (uint64_t)s->size - off) return HML_ERR_ARG; /* runs off the window */
     *out_slot = s;
     if (out_off) *out_off = (uint32_t)off;
     return HML_OK;

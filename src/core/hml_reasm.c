@@ -65,8 +65,9 @@ typedef struct hml_reasm_slot {
   uint64_t last_done_ts_us;   /* ts_us of the most recently completed frame */
   bool has_zero_ts;           /* observed frag_idx==0 START packet at seq==0 in current epoch */
   uint64_t zero_ts_us;        /* ts_us of that seq==0 packet (disambiguates reboot vs replay) */
-  bool has_restart_cand;      /* saw a seq_base==0 packet that may indicate a sender reboot */
+  bool has_restart_cand;      /* saw a low-seq START packet that may indicate a sender reboot */
   uint32_t restart_base;      /* seq_base of the restart candidate */
+  uint64_t restart_ts_us;     /* ts_us of the restart candidate (0 if unsignalled) */
   bool in_flight;
   bool poisoned; /* overflowed max_frame_bytes: swallow the rest of the frame */
   bool pending;  /* END seen, still waiting for missing indices */
@@ -129,6 +130,7 @@ static void slot_reset_stream(hml_reasm_slot *s) {
   s->zero_ts_us = 0;
   s->has_restart_cand = false;
   s->restart_base = 0;
+  s->restart_ts_us = 0;
 }
 
 static void slot_handle_reboot(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
@@ -145,6 +147,7 @@ static void slot_handle_reboot(hml_reasm_ctx_t *r, hml_reasm_slot *s) {
   s->zero_ts_us = 0;
   s->has_restart_cand = false;
   s->restart_base = 0;
+  s->restart_ts_us = 0;
 }
 
 /* Distinguish a genuine sender reboot (sequence restarted at 0) from an
@@ -153,31 +156,48 @@ static bool slot_detect_reboot(hml_reasm_slot *s, const hml_frame_hdr *h, uint32
                                bool start) {
   const int32_t delta_base = (int32_t)(frag_base - s->last_done_base);
 
-  /* 1. Far behind the reorder window: cannot be a live network reorder. */
-  if (delta_base < -(int32_t)HML_REASM_STALE_WINDOW) {
+  /* 1. Far behind the reorder window AND explicitly restarting at seq 0:
+   *    cannot be a live network reorder, and ignores stray non-zero old packets. */
+  if (delta_base < -(int32_t)HML_REASM_STALE_WINDOW && frag_base == 0u && start) {
     return true;
   }
 
-  /* 2. Fresh seq==0 START packet whose timestamp proves a new boot epoch
-   *    (differs from the prior boot's seq==0 timestamp, or strictly exceeds
-   *    the most recently completed frame's timestamp). */
+  /* 2. Fresh seq==0 START packet with timestamp proof:
+   *    - different ts_us from prior boot's frame 0 => proven new boot epoch;
+   *    - identical ts_us to prior boot's frame 0 => proven duplicate (do NOT arm
+   *      restart candidate, preventing 2-packet replay bypass);
+   *    - strictly newer ts_us than last_done_ts_us (mid-stream join) => reboot. */
   if (h->seq == 0u && h->frag_idx == 0u && start && h->ts_us != 0u) {
-    if (s->has_zero_ts && h->ts_us != s->zero_ts_us) return true;
-    if (!s->has_zero_ts && s->last_done_ts_us != 0u && h->ts_us > s->last_done_ts_us) return true;
+    if (s->has_zero_ts) {
+      return h->ts_us != s->zero_ts_us;
+    }
+    if (s->last_done_ts_us != 0u && h->ts_us > s->last_done_ts_us) {
+      return true;
+    }
   }
 
-  /* 3. Fallback when timestamps are absent/zero or receiver joined mid-stream:
-   *    a seq_base==0 packet arms a restart candidate (protecting against a
-   *    single late replay of frame 0), and the next advancing frame confirms
-   *    the rebooted sequence. */
-  if (frag_base == 0u) {
+  /* 3. Fallback when timestamps are zero/absent or receiver joined mid-stream
+   *    and the rebooted board's clock reset below last_done_ts_us:
+   *    arm a restart candidate on a fresh low-seq START frame (seq 0, or <8 if
+   *    mid-stream join and frame 0 was lost on reconnect), and confirm on the
+   *    next monotonically advancing START frame. */
+  if (frag_base == 0u && start) {
     s->has_restart_cand = true;
     s->restart_base = 0u;
+    s->restart_ts_us = h->ts_us;
     return false;
   }
-  if (s->has_restart_cand) {
+  if (!s->has_restart_cand && !s->has_zero_ts && start && frag_base < 8u &&
+      h->ts_us != 0u && s->last_done_ts_us != 0u && h->ts_us < s->last_done_ts_us) {
+    s->has_restart_cand = true;
+    s->restart_base = frag_base;
+    s->restart_ts_us = h->ts_us;
+    return false;
+  }
+  if (s->has_restart_cand && start) {
     const int32_t step = (int32_t)(frag_base - s->restart_base);
-    if (step > 0 && (uint32_t)step <= (uint32_t)HML_MAX_FRAGS) {
+    if (step > 0 && (uint32_t)step <= (uint32_t)HML_MAX_FRAGS &&
+        (s->restart_ts_us == 0u || h->ts_us == 0u || h->ts_us >= s->restart_ts_us)) {
       return true;
     }
   }
@@ -546,7 +566,8 @@ hml_status hml_reasm_feed_datagram(hml_reasm_ctx_t *r, const uint8_t *dg, size_t
       }
       if ((h.frag_idx == 0u || h.seq == s->seq_base + (uint32_t)h.frag_idx) &&
           (uint32_t)adv <= (uint32_t)HML_MAX_FRAGS &&
-          (uint32_t)adv > (uint32_t)s->max_idx) {
+          (uint32_t)adv > (uint32_t)s->max_idx &&
+          (s->frag_cnt == 0u || s->frag_cnt == (uint16_t)adv)) {
         /* Close the open frame cleanly after `adv` data fragments (0..adv-1). */
         s->frag_cnt = (uint16_t)adv;
         s->final_hdr = h;

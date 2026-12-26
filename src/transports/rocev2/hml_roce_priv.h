@@ -156,6 +156,7 @@ typedef struct hml_roce_ctx {
   hml_dest_cfg dest;
   uint16_t port;              /* resolved UDP dest port */
   uint16_t src_port;          /* UDP source port used in header + ICRC */
+  uint16_t sock_bound_port;   /* actual local port currently bound on c->sock */
   uint32_t src_ip;            /* IPv4 source address (host byte order) for ICRC */
   uint32_t psn;               /* 24-bit, current packet sequence number */
   uint16_t ip_id;             /* IPv4 id field (0 in RFC 6864 DF=1 UDP mode) */

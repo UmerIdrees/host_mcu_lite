@@ -388,6 +388,7 @@ static hml_status roce_open_ex(hml_xport_t *x, const hml_dest_cfg *dest, uint16_
   c->crc_state = HML_ROCE_CRC32_INIT;
   c->port = dest->udp_port ? dest->udp_port : (uint16_t)HML_ROCE_PORT;
   c->src_port = src_port;
+  c->sock_bound_port = src_port;
   c->emit_meta = true;
   c->wire_mode = HML_ROCE_WIRE_ENCAP_UDP;
   c->wire_ops = NULL;
@@ -628,9 +629,15 @@ hml_status hml_roce_set_wire_mode(hml_xport_t *x, hml_roce_wire_mode mode, uint3
   }
 
   if (mode == HML_ROCE_WIRE_UDP_PAYLOAD) {
+    /* Note: IBTA Annex A17 ICRC covers IPv4 ip_id and flags/frag_off. Without a
+     * registered hml_roce_wire_ops backend (e.g. hml_roce_wire_posix setting
+     * IP_PMTUDISC_DO + SO_NO_CHECK), this fallback emits [BTH..ICRC] over
+     * hml_sock_send() assuming ip_id=0 and DF=1. Stacks that emit DF=0 or
+     * incrementing ip_id (such as unpatched lwIP) must register a raw IP/MAC
+     * hml_roce_wire_ops backend for live rdma_rxe / ConnectX ICRC interop. */
     uint16_t want_port = src_port ? src_port : c->src_port;
     if (want_port == 0u) return HML_ERR_ARG;
-    if (want_port != c->src_port) {
+    if (want_port != c->sock_bound_port) {
       hml_sock_t *nsock = NULL;
       hml_status st = hml_sock_udp_create(&nsock, 0, want_port, false);
       if (st == HML_OK) st = hml_sock_set_dest(nsock, c->dest.ipv4, c->port);
@@ -640,6 +647,7 @@ hml_status hml_roce_set_wire_mode(hml_xport_t *x, hml_roce_wire_mode mode, uint3
       }
       hml_sock_close(c->sock);
       c->sock = nsock;
+      c->sock_bound_port = want_port;
     }
     roce_close_wire_ctx(c);
     c->wire_mode = mode;

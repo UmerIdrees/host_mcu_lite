@@ -756,8 +756,78 @@ int main(void) {
     CHECK_EQ_U32(rk.last_seq, 0u);
     CHECK_EQ_U32(rk.last[0], 0xD0u);
 
+    /* Boot 6: stray packet >4096 behind (non-zero frag_base) MUST NOT kill active frame */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    feed_frag(rb, 34, 50000u, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0x50, 16);
+    CHECK_EQ_U32(rk.calls, 1u);
+    /* Frame 50001 starts in-flight */
+    feed_frag(rb, 34, 50001u, 0, (uint8_t)HML_FLAG_START, 0x51, 16);
+    /* Stray old packet at seq=40000 (>4096 behind, non-zero) must be ignored */
+    feed_frag(rb, 34, 40000u, 0, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 0xEE, 16);
+    /* Frame 50001 finishes intact */
+    feed_frag(rb, 34, 50002u, 1, (uint8_t)HML_FLAG_END, 0x51, 16);
+    CHECK_EQ_U32(rk.calls, 2u);
+    CHECK_EQ_U32(rk.last_seq, 50001u);
+    CHECK_EQ_U32(rk.last_bytes, 32u);
+    CHECK_EQ_U32(rk.last[0], 0x51u);
+
+    /* Boot 7: exact-ts duplicate of frame 0 + duplicate of frame 1 MUST NOT bypass dedup */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    for (uint32_t i = 0; i < 5u; i++) {
+      memset(p16, (int)(0x60u + i), sizeof(p16));
+      build_dg(dg_rb, 35, i, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END),
+               1000ull + (uint64_t)i * 1000ull, p16, sizeof(p16));
+      CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    }
+    CHECK_EQ_U32(rk.calls, 5u);
+    /* Replay frame 0 (same ts=1000) then frame 1 (same ts=2000): both MUST be dropped! */
+    memset(p16, 0x60, sizeof(p16));
+    build_dg(dg_rb, 35, 0, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 1000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    memset(p16, 0x61, sizeof(p16));
+    build_dg(dg_rb, 35, 1, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 2000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    CHECK_EQ_U32(rk.calls, 5u);
+
+    /* Boot 8: mid-stream receiver join + reboot with frame 0 lost still recovers */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    memset(p16, 0x70, sizeof(p16));
+    build_dg(dg_rb, 36, 500u, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 10000000ull, p16,
+             sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    CHECK_EQ_U32(rk.calls, 1u);
+    /* Board reboots, frame 0 is dropped on Wi-Fi; frame 1 (ts=50000) & frame 2 (ts=60000) arrive */
+    memset(p16, 0xE1, sizeof(p16));
+    build_dg(dg_rb, 36, 1u, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 50000ull, p16,
+             sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    memset(p16, 0xE2, sizeof(p16));
+    build_dg(dg_rb, 36, 2u, 0, 1, (uint8_t)(HML_FLAG_START | HML_FLAG_END), 60000ull, p16,
+             sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    CHECK_EQ_U32(rk.calls, 2u);
+    CHECK_EQ_U32(rk.last_seq, 2u);
+    CHECK_EQ_U32(rk.last[0], 0xE2u);
+
+    /* Boot 9: premature flush_eof with declared frag_cnt=4 must NOT deliver truncated frame */
+    hml_reasm_reset(rb);
+    memset(&rk, 0, sizeof(rk));
+    hml_reasm_get_stats(rb, &st);
+    uint32_t ok_b9 = st.frames_ok, drop_b9 = st.frames_dropped;
+    memset(p16, 0x88, sizeof(p16));
+    build_dg(dg_rb, 37, 100u, 0, 4, (uint8_t)HML_FLAG_START, 1000ull, p16, sizeof(p16));
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + sizeof(p16) + 2), HML_OK);
+    build_dg(dg_rb, 37, 101u, 0, 0, (uint8_t)HML_FLAG_END, 1001ull, NULL, 0);
+    CHECK_STATUS(hml_reasm_feed_datagram(rb, dg_rb, HML_FRAME_HDR_SIZE + 2), HML_OK);
+    hml_reasm_get_stats(rb, &st);
+    CHECK_EQ_U32(st.frames_ok, ok_b9);
+    CHECK_EQ_U32(st.frames_dropped, drop_b9 + 1u);
+
     hml_reasm_close(rb);
-    printf("  sender_reboot_recovery: PASS (real-ts, >window, ts==0, mid-frame crash)\n");
+    printf("  sender_reboot_recovery: PASS (real-ts, >window, ts==0, crash, stray, replay, mid-join, flush_cnt)\n");
   }
 
   hml_reasm_close(r);

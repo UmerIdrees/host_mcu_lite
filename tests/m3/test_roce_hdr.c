@@ -726,6 +726,25 @@ static void test_retry_idempotency(void) {
 
   ops->close(&x);
   hml_roce_set_wire_ops(NULL);
+
+  /* Switching ENCAP_UDP(src_port=P) -> UDP_PAYLOAD(src_port=P) without wire_ops
+   * must still rebind c->sock from ephemeral port 0 to P (tracked via sock_bound_port). */
+  {
+    const uint16_t bind_port = (uint16_t)(PORT + 17u);
+    hml_xport_t x2 = {ops, NULL};
+    T_CHECK(ops->open(&x2, &dest, 2u) == HML_OK, "rebind open");
+    hml_roce_ctx *c2 = (hml_roce_ctx *)x2.impl;
+    T_CHECK(c2->sock_bound_port == 0u, "initial sock_bound_port is 0");
+    T_CHECK(hml_roce_set_wire_mode(&x2, HML_ROCE_WIRE_ENCAP_UDP, LOOPBACK, bind_port) == HML_OK,
+            "ENCAP_UDP sets src_port without rebinding");
+    T_CHECK(c2->src_port == bind_port && c2->sock_bound_port == 0u,
+            "ENCAP_UDP leaves sock_bound_port at 0");
+    T_CHECK(hml_roce_set_wire_mode(&x2, HML_ROCE_WIRE_UDP_PAYLOAD, LOOPBACK, bind_port) == HML_OK,
+            "UDP_PAYLOAD rebinds socket to bind_port");
+    T_CHECK(c2->sock_bound_port == bind_port && c2->src_port == bind_port,
+            "UDP_PAYLOAD updated sock_bound_port to %u", (unsigned)bind_port);
+    ops->close(&x2);
+  }
 }
 
 int main(void) {

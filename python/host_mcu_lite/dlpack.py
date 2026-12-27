@@ -32,16 +32,19 @@ _TIER_NAMES = {0: "unknown", 1: "cpu", 2: "gpu_indirect", 3: "gpu_direct"}
 # The callback argument MUST be c_void_p (raw PyObject*), NEVER py_object,
 # otherwise ctypes would Py_INCREF/Py_DECREF the dying capsule and trigger a
 # recursive deallocation / double-free.
+# Clone a private PyDLL handle so mutating argtypes/restype cannot collide
+# with other libraries (e.g. PyTorch) sharing the global ctypes.pythonapi singleton.
+_PYAPI = ctypes.PyDLL(ctypes.pythonapi._name, handle=ctypes.pythonapi._handle)
 _PyCapsule_Destructor = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
-_PyCapsule_New = ctypes.pythonapi.PyCapsule_New
+_PyCapsule_New = _PYAPI.PyCapsule_New
 _PyCapsule_New.restype = ctypes.py_object
 _PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, _PyCapsule_Destructor]
 
-_PyCapsule_IsValid = ctypes.pythonapi.PyCapsule_IsValid
+_PyCapsule_IsValid = _PYAPI.PyCapsule_IsValid
 _PyCapsule_IsValid.restype = ctypes.c_int
 _PyCapsule_IsValid.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 
-_PyCapsule_GetPointer = ctypes.pythonapi.PyCapsule_GetPointer
+_PyCapsule_GetPointer = _PYAPI.PyCapsule_GetPointer
 _PyCapsule_GetPointer.restype = ctypes.c_void_p
 _PyCapsule_GetPointer.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 
@@ -513,18 +516,29 @@ def selftest() -> int:
             assert unconsumed is not None, "timeout on unconsumed capsule check"
             del unconsumed
 
-            # Verify _DLPackTensor rejects double consumption of __dlpack__().
-            seq = send_hml_udp_frame(s, ("127.0.0.1", port), tx_payload, stream_id=1, seq_start=seq)
-            dl_once = rx.poll_dlpack(timeout_ms=1000)
-            assert dl_once is not None, "timeout on double-consume check"
-            cap_first = dl_once.__dlpack__()
-            assert cap_first is not None
+            # Verify _DLPackTensor rejects double consumption and is isolated from
+            # global ctypes.pythonapi.PyCapsule_* argtypes mutations (e.g. by PyTorch).
+            orig_is_valid_argtypes = ctypes.pythonapi.PyCapsule_IsValid.argtypes
+            orig_get_ptr_argtypes = ctypes.pythonapi.PyCapsule_GetPointer.argtypes
             try:
-                dl_once.__dlpack__()
-                raise AssertionError("second __dlpack__() call must raise RuntimeError")
-            except RuntimeError:
-                pass
-            del cap_first, dl_once
+                ctypes.pythonapi.PyCapsule_IsValid.argtypes = [ctypes.py_object, ctypes.c_char_p]
+                ctypes.pythonapi.PyCapsule_GetPointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+                seq = send_hml_udp_frame(s, ("127.0.0.1", port), tx_payload, stream_id=1, seq_start=seq)
+                dl_once = rx.poll_dlpack(timeout_ms=1000)
+                assert dl_once is not None, "timeout on double-consume check"
+                cap_first = dl_once.__dlpack__()
+                assert cap_first is not None
+                assert _PyCapsule_IsValid(id(cap_first), b"dltensor") == 1
+                assert ctypes.pythonapi.PyCapsule_IsValid(cap_first, b"dltensor") == 1
+                try:
+                    dl_once.__dlpack__()
+                    raise AssertionError("second __dlpack__() call must raise RuntimeError")
+                except RuntimeError:
+                    pass
+                del cap_first, dl_once
+            finally:
+                ctypes.pythonapi.PyCapsule_IsValid.argtypes = orig_is_valid_argtypes
+                ctypes.pythonapi.PyCapsule_GetPointer.argtypes = orig_get_ptr_argtypes
             gc.collect()
         finally:
             s.close()

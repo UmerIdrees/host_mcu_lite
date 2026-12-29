@@ -157,12 +157,22 @@ SCENES = [
     ),
     Scene(
         7,
-        "Honest Engineering & Quickstart",
+        "Live Physical AI: NL -> Flash & Wi-Fi Control",
         66.0,
-        75.0,
+        77.0,
         [
-            Caption(66.0, 70.5, "35/35 CTest, ASan+UBSan+LSan, 17 fuzz/soak suites, and an honest limitations.md — no hype, MIT licensed."),
-            Caption(70.5, 75.0, "Try it in 2 minutes: github.com/UmerIdrees/host_mcu_lite  |  Star, fork, or run the Colab T4 notebook."),
+            Caption(66.0, 71.5, "Physical AI on real STM32: plain English generates C11 policy, compiles, flashes in 6.1s & verifies CTRL1_XL."),
+            Caption(71.5, 77.0, "Closed-loop Wi-Fi DLPack senses 48.4° tilt, blinks LD2 at 150 ms & boosts LSM6DSL live to 833 Hz ±4 g (0x78)."),
+        ],
+    ),
+    Scene(
+        8,
+        "Honest Engineering & Quickstart",
+        77.0,
+        86.0,
+        [
+            Caption(77.0, 81.5, "35/35 CTest, ASan+UBSan+LSan, 17 fuzz/soak suites, and an honest limitations.md — no hype, MIT licensed."),
+            Caption(81.5, 86.0, "Try it in 2 minutes: github.com/UmerIdrees/host_mcu_lite  |  Star, fork, or run the Colab T4 notebook."),
         ],
     ),
 ]
@@ -211,6 +221,7 @@ def _load_real_imu():
 
 
 IMU_META, IMU_ACC, IMU_GYR, IMU_AMAG = _load_real_imu()
+PAI_LOG = json.loads((IMU_DIR / "physical_ai_demo_log.json").read_text())
 
 
 def _draw_chrome(img: Image.Image, scene: Scene, t: float) -> None:
@@ -636,7 +647,141 @@ def _scene_6(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:
     d.text((120, 822), "•  Physical ConnectX / nvidia-peermem GPUDirect RDMA is NOT yet tested — clearly marked in docs/limitations.md.", font=F_BODY, fill=MUTED)
 
 
-def _scene_7(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:
+def _scene_7_physical_ai(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:
+    d.text((88, 118), "Physical AI on STM32L475: Synthesize -> Flash & Live Control", font=F_TITLE, fill=TXT)
+    d.text(
+        (88, 186),
+        "Real B-L475E-IOT01A benchtop demo  ·  immutable MCU safety guardrails  ·  0 edits to C11 core",
+        font=F_BODY,
+        fill=MUTED,
+    )
+
+    pa = PAI_LOG["policy_a"]
+    pb = PAI_LOG["policy_b"]
+    cl = PAI_LOG["closed_loop"]
+    pa_st = pa["flash"]["status"]
+    pb_st = pb["flash"]["status"]
+    bb = cl["burst_before"]
+    ba = cl["burst_after"]
+
+    # Left Card: Loop A — Plain English -> C11 Policy -> ST-LINK Flash
+    _rrect(d, [88, 228, 944, 886], 18, fill=CARD, outline=BLUE, width=2)
+    d.text((118, 250), "LOOP A · PLAIN ENGLISH -> C11 -> ST-LINK FLASH", font=F_TINY, fill=BLUE)
+
+    # Policy A box
+    _rrect(d, [118, 294, 914, 512], 14, fill=(10, 14, 20), outline=GREEN, width=2)
+    d.text((142, 312), "POLICY A  (compiled & flashed in " + f"{pa['flash']['elapsed_s']:.2f} s)", font=F_SMALL_B, fill=GREEN)
+    _rrect(d, [762, 308, 892, 342], 12, fill=(16, 40, 26), outline=GREEN, width=2)
+    _text_center(d, 827, 325, "ALERT = 0", F_TINY, GREEN)
+    d.text((142, 354), '"416 Hz +-2g, blink LD2 400 ms, tilt > 60 deg"', font=F_MONO, fill=TXT)
+    d.text((142, 396), f"bin: {pa['build']['bin_bytes']:,} B   |   0 compiler warnings", font=F_MONO_SM, fill=MUTED)
+    d.text(
+        (142, 430),
+        f"readback: ctrl1_xl={pa_st['ctrl1_xl']}  ld2={pa_st['ld2']}  tilt={pa_st['tilt']} deg",
+        font=F_MONO_SM,
+        fill=CYAN,
+    )
+    d.text(
+        (142, 464),
+        f"|a|={pa_st['amag']} g   HTS221: {pa_st['temp']} C / {pa_st['rh']} %RH",
+        font=F_MONO_SM,
+        fill=MUTED,
+    )
+
+    # Animated transition arrow between Policy A and Policy B
+    mid_x = 260
+    arr_col = _mix(MUTED, AMBER, _ease((lt - 0.8) / 0.8))
+    d.line([(mid_x, 522), (mid_x, 560)], fill=arr_col, width=4)
+    d.polygon([(mid_x - 10, 554), (mid_x + 10, 554), (mid_x, 570)], fill=arr_col)
+    d.text((mid_x + 22, 532), "Re-synthesize & re-flash (board unmoved)", font=F_SMALL_B, fill=arr_col)
+
+    # Policy B box
+    pb_alpha = _ease((lt - 1.1) / 0.6)
+    pb_outline = _mix(BORDER, AMBER, pb_alpha)
+    _rrect(d, [118, 578, 914, 796], 14, fill=(10, 14, 20), outline=pb_outline, width=2)
+    d.text((142, 596), "POLICY B  (compiled & flashed in " + f"{pb['flash']['elapsed_s']:.2f} s)", font=F_SMALL_B, fill=AMBER)
+    _rrect(d, [762, 592, 892, 626], 12, fill=(48, 32, 12), outline=AMBER, width=2)
+    _text_center(d, 827, 609, "ALERT = 1", F_TINY, AMBER)
+    d.text((142, 638), '"208 Hz +-4g, blink LD2 250 ms, tilt > 15 deg"', font=F_MONO, fill=TXT)
+    d.text((142, 680), f"bin: {pb['build']['bin_bytes']:,} B   |   CTRL1_XL: 0x60 -> {pb_st['ctrl1_xl']}", font=F_MONO_SM, fill=AMBER)
+    d.text(
+        (142, 714),
+        f"readback: ctrl1_xl={pb_st['ctrl1_xl']}  ld2={pb_st['ld2']} {pb_st['blink_ms']}ms  tilt={pb_st['tilt']} deg",
+        font=F_MONO_SM,
+        fill=CYAN,
+    )
+    d.text(
+        (142, 748),
+        f"|a|={pb_st['amag']} g  (0.122 mg/LSB rescaling verified)",
+        font=F_MONO_SM,
+        fill=GREEN,
+    )
+
+    # Immutable guardrails strip
+    _rrect(d, [118, 814, 914, 862], 12, fill=CARD_ALT, outline=BORDER, width=1)
+    d.text(
+        (138, 827),
+        "Clamps: ODR 104-833Hz | FS 2-16g | blink 50-5000ms | tilt 3-85deg",
+        font=F_MONO_SM,
+        fill=MUTED,
+    )
+
+    # Right Card: Loop B — Live Wi-Fi Closed-Loop (Zero Re-Flash)
+    _rrect(d, [976, 228, W - 88, 886], 18, fill=CARD, outline=GREEN, width=2)
+    d.text((1006, 250), "LOOP B · LIVE WI-FI CLOSED-LOOP (ZERO RE-FLASH)", font=F_TINY, fill=GREEN)
+
+    # Top hardware status strip: CTRL1_XL switch + animated blinking LD2 LED
+    boosted = lt >= 3.2
+    _rrect(d, [1006, 294, W - 118, 382], 14, fill=(10, 14, 20), outline=PURPLE if boosted else BORDER, width=2)
+    reg_txt = "0x58 -> 0x78" if boosted else "0x58 (208 Hz)"
+    reg_col = PURPLE if boosted else CYAN
+    d.text((1030, 310), "LSM6DSL CTRL1_XL (I2C2 0x6A)", font=F_TINY, fill=MUTED)
+    d.text((1030, 336), f"{reg_txt}   {'833 Hz +-4g' if boosted else '208 Hz +-4g'}", font=F_H3, fill=reg_col)
+
+    # Animated blinking LD2 (PB14) circle
+    blink_period = 0.30 if boosted else 0.50
+    led_on = int(lt / blink_period) % 2 == 0
+    cx, cy = W - 196, 338
+    if led_on:
+        d.ellipse([cx - 28, cy - 28, cx + 28, cy + 28], fill=(22, 68, 34))
+        d.ellipse([cx - 18, cy - 18, cx + 18, cy + 18], fill=GREEN, outline=(210, 255, 220), width=2)
+    else:
+        d.ellipse([cx - 18, cy - 18, cx + 18, cy + 18], fill=(28, 36, 32), outline=DIM, width=2)
+    d.text((W - 372, 314), "LD2 (PB14)", font=F_TINY, fill=MUTED)
+    d.text((W - 372, 338), "BLINK 150ms" if boosted else "BLINK 250ms", font=F_SMALL_B, fill=GREEN if led_on else MUTED)
+
+    # Dark live transcript terminal
+    _rrect(d, [1006, 404, W - 118, 796], 14, fill=(10, 14, 20), outline=BORDER, width=2)
+    d.text((1030, 424), f"VERIFIED TRANSCRIPT  ({cl['device_ip']}:{55102}, SPI3 20 MHz)", font=F_TINY, fill=BLUE)
+    term = [
+        ("Sense 1 (HmlDLPackReceiver -> NumPy):", BLUE),
+        (f"  {bb['frames']}/{bb['frames']} frames ({bb['samples']} samples, errors={bb['rx_stats']['errors']})", GREEN),
+        (f"  tilt={bb['tilt_mean_deg']:.2f} deg  |a|={bb['amag_mean_g']:.4f}+/-{bb['amag_std_g']:.4f} g  gyro={bb['gyro_peak_dps']:.2f} dps", TXT),
+        ("", TXT),
+        (f"Decide: {bb['tilt_mean_deg']:.2f} > {cl['tilt_thresh_deg']:.1f} deg -> {cl['decision']}", AMBER),
+        ("TX UDP 55102: ACT:LED2:BLINK:150 -> ACT_OK (150 ms)", CYAN),
+        (f"TX UDP 55102: ACT:IMU:833:4      -> ACT_OK ctrl1_xl={cl['status_after']['ctrl1_xl']}", PURPLE),
+        ("", TXT),
+        ("Sense 2 (post-reconfig, 833 Hz +-4g):", BLUE),
+        (f"  {ba['frames']}/{ba['frames']} frames ({ba['samples']} samples, errors={ba['rx_stats']['errors']}, {ba['rx_elapsed_s']:.2f} s)", GREEN),
+        (f"  tilt={ba['tilt_mean_deg']:.2f} deg  |a|={ba['amag_mean_g']:.4f}+/-{ba['amag_std_g']:.4f} g", TXT),
+        (f"  physics_verified={cl['physics_verified']}  (0.122 mg/LSB OK)", GREEN),
+    ]
+    n_show = int(max(3, min(len(term), (lt / 5.2) * len(term) + 3)))
+    for i, (ln, col) in enumerate(term[:n_show]):
+        d.text((1030, 456 + i * 27), ln, font=F_MONO_SM, fill=col)
+
+    # Bottom honest scope strip
+    _rrect(d, [1006, 814, W - 118, 862], 12, fill=(38, 28, 14), outline=AMBER, width=1)
+    d.text(
+        (1030, 827),
+        "Benchtop prototype: local ST-LINK flash + unauth LAN UDP 55102",
+        font=F_MONO_SM,
+        fill=AMBER,
+    )
+
+
+def _scene_8(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:
     _text_center(d, W / 2, 168, "Built Small. Tested Hard. Documented Honestly.", F_TITLE, TXT)
     _text_center(d, W / 2, 236, "Open-source MIT · Zero #ifdef in src/ · Verified on real silicon", F_H2, BLUE)
 
@@ -676,7 +821,8 @@ RENDERERS = {
     4: _scene_4,
     5: _scene_5,
     6: _scene_6,
-    7: _scene_7,
+    7: _scene_7_physical_ai,
+    8: _scene_8,
 }
 
 

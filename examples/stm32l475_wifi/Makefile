@@ -50,6 +50,8 @@ $(BUILD)/app/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/app/main.o: main.c physical_ai_policy.h lsm6dsl_hts221.h stm32l475_hal_min.h
+
 $(TARGET).elf: $(HML_OBJS) $(APP_OBJS) stm32l475.ld
 	@mkdir -p $(BUILD)
 	$(CC) $(HML_OBJS) $(APP_OBJS) $(LDFLAGS) -o $@

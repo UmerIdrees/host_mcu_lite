@@ -24,6 +24,56 @@ static int16_t get_le16(const uint8_t *p) {
   return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
+static uint16_t g_lsm_odr_hz = 416u;
+static uint8_t g_lsm_fs_g = 2u;
+static float g_accel_g_per_lsb = 0.000061f;
+
+static bool encode_odr(uint16_t odr_hz, uint8_t *bits_out) {
+  switch (odr_hz) {
+    case 104u: *bits_out = 0x40u; return true;
+    case 208u: *bits_out = 0x50u; return true;
+    case 416u: *bits_out = 0x60u; return true;
+    case 833u: *bits_out = 0x70u; return true;
+    default: return false;
+  }
+}
+
+static bool encode_fs(uint8_t fs_g, uint8_t *bits_out, float *scale_out) {
+  /* LSM6DSL datasheet CTRL1_XL FS_XL[3:2] is non-monotonic:
+   *   +/-2g  = 00b (0x00), 0.061 mg/LSB
+   *   +/-16g = 01b (0x04), 0.488 mg/LSB
+   *   +/-4g  = 10b (0x08), 0.122 mg/LSB
+   *   +/-8g  = 11b (0x0C), 0.244 mg/LSB */
+  switch (fs_g) {
+    case 2u:  *bits_out = 0x00u; *scale_out = 0.000061f; return true;
+    case 4u:  *bits_out = 0x08u; *scale_out = 0.000122f; return true;
+    case 8u:  *bits_out = 0x0Cu; *scale_out = 0.000244f; return true;
+    case 16u: *bits_out = 0x04u; *scale_out = 0.000488f; return true;
+    default: return false;
+  }
+}
+
+static void decode_ctrl1_xl(uint8_t reg, uint16_t *odr_out, uint8_t *fs_out) {
+  if (odr_out) {
+    switch (reg & 0xF0u) {
+      case 0x40u: *odr_out = 104u; break;
+      case 0x50u: *odr_out = 208u; break;
+      case 0x60u: *odr_out = 416u; break;
+      case 0x70u: *odr_out = 833u; break;
+      default:    *odr_out = 0u;   break;
+    }
+  }
+  if (fs_out) {
+    switch (reg & 0x0Cu) {
+      case 0x00u: *fs_out = 2u;  break;
+      case 0x04u: *fs_out = 16u; break;
+      case 0x08u: *fs_out = 4u;  break;
+      case 0x0Cu: *fs_out = 8u;  break;
+      default:    *fs_out = 0u;  break;
+    }
+  }
+}
+
 uint8_t lsm6dsl_init(void) {
   uint8_t who = 0u;
   if (!i2c2_read_regs(LSM6DSL_ADDR, LSM6DSL_WHO_AM_I, &who, 1u) || who != 0x6Au) {
@@ -36,12 +86,45 @@ uint8_t lsm6dsl_init(void) {
   }
   /* CTRL3_C = BDU (0x40) | IF_INC (0x04) */
   if (!i2c2_write_reg(LSM6DSL_ADDR, LSM6DSL_CTRL3_C, 0x44u)) return 0u;
-  /* CTRL1_XL = 0x60 (416 Hz, +/-2 g, 0.061 mg/LSB) */
-  if (!i2c2_write_reg(LSM6DSL_ADDR, LSM6DSL_CTRL1_XL, 0x60u)) return 0u;
-  /* CTRL2_G  = 0x60 (416 Hz, +/-250 dps, 8.75 mdps/LSB) */
-  if (!i2c2_write_reg(LSM6DSL_ADDR, LSM6DSL_CTRL2_G, 0x60u)) return 0u;
-  stm32_delay_ms(20u);
+  if (!lsm6dsl_configure(416u, 2u)) return 0u;
   return who;
+}
+
+bool lsm6dsl_configure(uint16_t odr_hz, uint8_t fs_g) {
+  uint8_t odr_bits = 0u;
+  uint8_t fs_bits = 0u;
+  float scale = 0.0f;
+  if (!encode_odr(odr_hz, &odr_bits) || !encode_fs(fs_g, &fs_bits, &scale)) {
+    return false;
+  }
+  uint8_t want_ctrl1 = (uint8_t)(odr_bits | fs_bits);
+  if (!i2c2_write_reg(LSM6DSL_ADDR, LSM6DSL_CTRL1_XL, want_ctrl1)) return false;
+  /* Keep gyro ODR synchronized at +/-250 dps (8.75 mdps/LSB). */
+  if (!i2c2_write_reg(LSM6DSL_ADDR, LSM6DSL_CTRL2_G, odr_bits)) return false;
+  stm32_delay_ms(20u);
+
+  uint8_t rb = 0u;
+  if (!i2c2_read_regs(LSM6DSL_ADDR, LSM6DSL_CTRL1_XL, &rb, 1u)) return false;
+  if (rb != want_ctrl1) return false;
+
+  g_lsm_odr_hz = odr_hz;
+  g_lsm_fs_g = fs_g;
+  g_accel_g_per_lsb = scale;
+  return true;
+}
+
+bool lsm6dsl_get_cfg(uint16_t *odr_hz, uint8_t *fs_g, uint8_t *ctrl1_xl_raw) {
+  uint8_t raw = 0u;
+  if (!i2c2_read_regs(LSM6DSL_ADDR, LSM6DSL_CTRL1_XL, &raw, 1u)) {
+    return false;
+  }
+  uint16_t dec_odr = 0u;
+  uint8_t dec_fs = 0u;
+  decode_ctrl1_xl(raw, &dec_odr, &dec_fs);
+  if (odr_hz) *odr_hz = dec_odr;
+  if (fs_g) *fs_g = dec_fs;
+  if (ctrl1_xl_raw) *ctrl1_xl_raw = raw;
+  return true;
 }
 
 bool lsm6dsl_read_sample(float out6[6]) {
@@ -64,9 +147,9 @@ bool lsm6dsl_read_sample(float out6[6]) {
   int16_t ay = get_le16(raw + 8);
   int16_t az = get_le16(raw + 10);
 
-  out6[0] = (float)ax * 0.000061f; /* g */
-  out6[1] = (float)ay * 0.000061f;
-  out6[2] = (float)az * 0.000061f;
+  out6[0] = (float)ax * g_accel_g_per_lsb; /* g */
+  out6[1] = (float)ay * g_accel_g_per_lsb;
+  out6[2] = (float)az * g_accel_g_per_lsb;
   out6[3] = (float)gx * 0.00875f;  /* dps */
   out6[4] = (float)gy * 0.00875f;
   out6[5] = (float)gz * 0.00875f;

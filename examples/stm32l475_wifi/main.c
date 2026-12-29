@@ -8,6 +8,7 @@
 #include "hml_udp_priv.h"
 #include "ism43362.h"
 #include "lsm6dsl_hts221.h"
+#include "physical_ai_policy.h"
 #include "stm32l475_hal_min.h"
 
 #include <math.h>
@@ -37,6 +38,237 @@ static uint8_t g_lsm_who = 0u;
 static uint8_t g_hts_who = 0u;
 static uint32_t g_last_peer_ip = 0u;
 static uint16_t g_last_peer_port = 0u;
+
+/* ---- Physical AI Hardware Control & Safety Guardrails ------------------- */
+#define PAI_BLINK_MIN_MS  50u
+#define PAI_BLINK_MAX_MS  5000u
+#define PAI_TILT_MIN_DEG  3.0f
+#define PAI_TILT_MAX_DEG  85.0f
+
+typedef enum {
+  LED_MODE_OFF = 0,
+  LED_MODE_ON = 1,
+  LED_MODE_BLINK = 2
+} led2_mode_t;
+
+static bool g_ld1_on = false;
+static led2_mode_t g_ld2_mode = LED_MODE_OFF;
+static uint32_t g_ld2_blink_ms = PAI_ALERT_BLINK_MS;
+static bool g_ld2_phase = false;
+static uint32_t g_ld2_last_ms = 0u;
+
+static bool g_guard_enabled = (PAI_AUTO_GUARD_ENABLE != 0u);
+static float g_guard_tilt_deg = PAI_TILT_THRESH_DEG;
+static uint32_t g_guard_blink_ms = PAI_ALERT_BLINK_MS;
+static bool g_guard_alert = false;
+static float g_last_tilt_deg = 0.0f;
+static float g_last_amag_g = 0.0f;
+static float g_last_sample[6] = { 0 };
+
+static uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+static float clamp_f(float v, float lo, float hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+static const char *led2_mode_str(void) {
+  switch (g_ld2_mode) {
+    case LED_MODE_ON:    return "ON";
+    case LED_MODE_BLINK: return "BLINK";
+    default:             return "OFF";
+  }
+}
+
+static void apply_led2_state(void) {
+  if (g_ld2_mode == LED_MODE_ON) {
+    g_ld2_phase = true;
+    led2_set(true);
+  } else if (g_ld2_mode == LED_MODE_OFF) {
+    g_ld2_phase = false;
+    led2_set(false);
+  } else {
+    led2_set(g_ld2_phase);
+  }
+}
+
+static void tick_led2_blink(uint32_t now_ms) {
+  if (g_ld2_mode != LED_MODE_BLINK) return;
+  if ((uint32_t)(now_ms - g_ld2_last_ms) >= g_ld2_blink_ms) {
+    g_ld2_last_ms = now_ms;
+    g_ld2_phase = !g_ld2_phase;
+    led2_set(g_ld2_phase);
+  }
+}
+
+static bool sample_tilt(float *tilt_deg_out, float *amag_out) {
+  if (g_lsm_who != 0x6Au) return false;
+  if (!lsm6dsl_read_sample(g_last_sample)) return false;
+  float ax = g_last_sample[0];
+  float ay = g_last_sample[1];
+  float az = g_last_sample[2];
+  float amag = sqrtf(ax * ax + ay * ay + az * az);
+  if (amag < 0.05f) return false;
+  float cos_t = clamp_f(az / amag, -1.0f, 1.0f);
+  float tilt = acosf(cos_t) * (180.0f / (float)M_PI);
+  g_last_amag_g = amag;
+  g_last_tilt_deg = tilt;
+  if (tilt_deg_out) *tilt_deg_out = tilt;
+  if (amag_out) *amag_out = amag;
+  return true;
+}
+
+static void eval_tilt_guard(bool log_changes) {
+  float tilt = 0.0f;
+  if (!sample_tilt(&tilt, NULL)) return;
+  if (!g_guard_enabled) return;
+
+  bool alert = (tilt > g_guard_tilt_deg);
+  bool changed = (alert != g_guard_alert);
+  g_guard_alert = alert;
+  if (alert) {
+    g_ld2_blink_ms = g_guard_blink_ms;
+    if (g_ld2_mode != LED_MODE_BLINK) {
+      g_ld2_mode = LED_MODE_BLINK;
+      g_ld2_phase = true;
+      g_ld2_last_ms = stm32_millis();
+      apply_led2_state();
+    }
+  } else {
+    if (g_ld2_mode != LED_MODE_OFF) {
+      g_ld2_mode = LED_MODE_OFF;
+      apply_led2_state();
+    }
+  }
+  if (log_changes && changed) {
+    uart_printf("PAI_GUARD_EVENT alert=%d tilt=%.2f thresh=%.2f ld2=%s blink_ms=%lu\n",
+                alert ? 1 : 0, (double)tilt, (double)g_guard_tilt_deg,
+                led2_mode_str(), (unsigned long)g_ld2_blink_ms);
+  }
+}
+
+static void format_act_status(char *reply, size_t cap) {
+  uint16_t odr = 0u;
+  uint8_t fs = 0u;
+  uint8_t ctrl1 = 0u;
+  if (g_lsm_who == 0x6Au) {
+    (void)lsm6dsl_get_cfg(&odr, &fs, &ctrl1);
+    (void)sample_tilt(NULL, NULL);
+  }
+  float temp_c = 0.0f, rh_pct = 0.0f;
+  (void)hts221_read(&temp_c, &rh_pct);
+  snprintf(reply, cap,
+           "ACT_STATUS policy=%s odr=%u fs=%u ctrl1_xl=0x%02x "
+           "ld1=%d ld2=%s blink_ms=%lu guard=%d thresh=%.1f alert=%d "
+           "tilt=%.2f amag=%.4f temp=%.2f rh=%.2f",
+           PAI_POLICY_NAME, (unsigned)odr, (unsigned)fs, (unsigned)ctrl1,
+           g_ld1_on ? 1 : 0, led2_mode_str(), (unsigned long)g_ld2_blink_ms,
+           g_guard_enabled ? 1 : 0, (double)g_guard_tilt_deg,
+           g_guard_alert ? 1 : 0, (double)g_last_tilt_deg,
+           (double)g_last_amag_g, (double)temp_c, (double)rh_pct);
+}
+
+static void handle_act_cmd(const char *cmd, char *reply, size_t cap) {
+  if (strcmp(cmd, "ACT:STATUS") == 0) {
+    format_act_status(reply, cap);
+    return;
+  }
+  if (strncmp(cmd, "ACT:LED1:", 9) == 0) {
+    unsigned v = 0u;
+    if (sscanf(cmd + 9, "%u", &v) != 1 || v > 1u) {
+      snprintf(reply, cap, "ACT_ERR bad_led1 cmd=%s", cmd);
+      return;
+    }
+    g_ld1_on = (v != 0u);
+    led1_set(g_ld1_on);
+    snprintf(reply, cap, "ACT_OK ld1=%d", g_ld1_on ? 1 : 0);
+    return;
+  }
+  if (strcmp(cmd, "ACT:LED2:OFF") == 0) {
+    g_guard_enabled = false;
+    g_guard_alert = false;
+    g_ld2_mode = LED_MODE_OFF;
+    apply_led2_state();
+    snprintf(reply, cap, "ACT_OK ld2=OFF guard=0");
+    return;
+  }
+  if (strcmp(cmd, "ACT:LED2:ON") == 0) {
+    g_guard_enabled = false;
+    g_guard_alert = false;
+    g_ld2_mode = LED_MODE_ON;
+    apply_led2_state();
+    snprintf(reply, cap, "ACT_OK ld2=ON guard=0");
+    return;
+  }
+  if (strncmp(cmd, "ACT:LED2:BLINK:", 15) == 0) {
+    unsigned ms = 0u;
+    if (sscanf(cmd + 15, "%u", &ms) != 1) {
+      snprintf(reply, cap, "ACT_ERR bad_blink cmd=%s", cmd);
+      return;
+    }
+    g_guard_enabled = false;
+    g_ld2_blink_ms = clamp_u32(ms, PAI_BLINK_MIN_MS, PAI_BLINK_MAX_MS);
+    g_ld2_mode = LED_MODE_BLINK;
+    g_ld2_phase = true;
+    g_ld2_last_ms = stm32_millis();
+    apply_led2_state();
+    snprintf(reply, cap, "ACT_OK ld2=BLINK blink_ms=%lu guard=0",
+             (unsigned long)g_ld2_blink_ms);
+    return;
+  }
+  if (strncmp(cmd, "ACT:IMU:", 8) == 0) {
+    unsigned odr = 0u, fs = 0u;
+    if (sscanf(cmd + 8, "%u:%u", &odr, &fs) != 2) {
+      snprintf(reply, cap, "ACT_ERR bad_imu cmd=%s", cmd);
+      return;
+    }
+    if (g_lsm_who != 0x6Au) {
+      snprintf(reply, cap, "ACT_ERR imu_missing");
+      return;
+    }
+    if (!lsm6dsl_configure((uint16_t)odr, (uint8_t)fs)) {
+      snprintf(reply, cap, "ACT_ERR imu_rejected odr=%u fs=%u", odr, fs);
+      return;
+    }
+    uint16_t rb_odr = 0u;
+    uint8_t rb_fs = 0u, rb_ctrl1 = 0u;
+    (void)lsm6dsl_get_cfg(&rb_odr, &rb_fs, &rb_ctrl1);
+    snprintf(reply, cap, "ACT_OK imu_odr=%u imu_fs=%u ctrl1_xl=0x%02x",
+             (unsigned)rb_odr, (unsigned)rb_fs, (unsigned)rb_ctrl1);
+    return;
+  }
+  if (strncmp(cmd, "ACT:GUARD:", 10) == 0) {
+    unsigned en = 0u, bms = 0u;
+    float thresh = 0.0f;
+    if (sscanf(cmd + 10, "%u:%f:%u", &en, &thresh, &bms) != 3) {
+      snprintf(reply, cap, "ACT_ERR bad_guard cmd=%s", cmd);
+      return;
+    }
+    g_guard_enabled = (en != 0u);
+    g_guard_tilt_deg = clamp_f(thresh, PAI_TILT_MIN_DEG, PAI_TILT_MAX_DEG);
+    g_guard_blink_ms = clamp_u32(bms, PAI_BLINK_MIN_MS, PAI_BLINK_MAX_MS);
+    g_ld2_blink_ms = g_guard_blink_ms;
+    if (!g_guard_enabled) {
+      g_guard_alert = false;
+      g_ld2_mode = LED_MODE_OFF;
+      apply_led2_state();
+    } else {
+      eval_tilt_guard(false);
+    }
+    snprintf(reply, cap,
+             "ACT_OK guard=%d thresh=%.1f blink_ms=%lu alert=%d tilt=%.2f ld2=%s",
+             g_guard_enabled ? 1 : 0, (double)g_guard_tilt_deg,
+             (unsigned long)g_guard_blink_ms, g_guard_alert ? 1 : 0,
+             (double)g_last_tilt_deg, led2_mode_str());
+    return;
+  }
+  snprintf(reply, cap, "ACT_ERR unknown cmd=%s", cmd);
+}
 
 static uint8_t g_payload_buf[MAX_BENCH_BUF] __attribute__((aligned(4)));
 static uint8_t g_raw_dgram[HML_MAX_FRAG_SIZE] __attribute__((aligned(4)));
@@ -221,7 +453,7 @@ static void run_hml_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frames
   size_t heap_free = stm32_heap_free();
 
   (void)hml_stream_close(stream);
-  led2_set(false);
+  apply_led2_state();
 
   uint32_t ok = 0u, retries = 0u, io_errs = 0u;
   hml_sock_ism_get_stats(&ok, &retries, &io_errs);
@@ -287,7 +519,7 @@ static void run_raw_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frames
   uint32_t elapsed_ms = stm32_millis() - t0;
   if (elapsed_ms == 0u) elapsed_ms = 1u;
   hml_sock_close(sock);
-  led2_set(false);
+  apply_led2_state();
 
   uint32_t ok = 0u, retries = 0u, io_errs = 0u;
   hml_sock_ism_get_stats(&ok, &retries, &io_errs);
@@ -377,7 +609,7 @@ static void run_roce_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frame
   size_t heap_free = stm32_heap_free();
 
   (void)hml_stream_close(stream);
-  led2_set(false);
+  apply_led2_state();
 
   uint32_t ok = 0u, retries = 0u, io_errs = 0u;
   hml_sock_ism_get_stats(&ok, &retries, &io_errs);
@@ -463,7 +695,7 @@ static void run_imu_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frames
   uint32_t elapsed_ms = stm32_millis() - t0;
   if (elapsed_ms == 0u) elapsed_ms = 1u;
   (void)hml_stream_close(stream);
-  led2_set(false);
+  apply_led2_state();
 
   float temp_c = 0.0f, rh_pct = 0.0f;
   (void)hts221_read(&temp_c, &rh_pct);
@@ -496,6 +728,14 @@ static void handle_udp_cmd(const char *cmd, uint32_t peer_ip, uint16_t peer_port
     const char *pong = "PONG stm32l475";
     bool sent = ism_udp_send((const uint8_t *)pong, strlen(pong));
     uart_printf("PING_OK sent=%d\n", sent ? 1 : 0);
+    return;
+  }
+
+  if (strncmp(cmd, "ACT:", 4) == 0) {
+    char reply[256];
+    handle_act_cmd(cmd, reply, sizeof(reply));
+    bool sent = ism_udp_send((const uint8_t *)reply, strlen(reply));
+    uart_printf("%s sent=%d\n", reply, sent ? 1 : 0);
     return;
   }
 
@@ -540,6 +780,12 @@ static void handle_udp_cmd(const char *cmd, uint32_t peer_ip, uint16_t peer_port
 }
 
 static void handle_uart_cmd(char *line) {
+  if (strncmp(line, "ACT:", 4) == 0) {
+    char reply[256];
+    handle_act_cmd(line, reply, sizeof(reply));
+    uart_printf("%s\n", reply);
+    return;
+  }
   if (strcmp(line, "INFO") == 0) {
     uart_printf(
         "INFO board=B-L475E-IOT01A mcu=STM32L475VGT6 clk=%lu spi_hz=%lu "
@@ -615,6 +861,7 @@ static void handle_uart_cmd(char *line) {
     if (ism_wifi_join(ssid, pass, &g_wifi_ip, g_wifi_ip_str, sizeof(g_wifi_ip_str))) {
       g_wifi_up = true;
       g_srv_up = ism_udp_server_start(TRIGGER_PORT);
+      g_ld1_on = true;
       led1_set(true);
       uart_printf("WIFI_OK ip=%s srv=%d\n", g_wifi_ip_str, g_srv_up ? 1 : 0);
     } else {
@@ -659,16 +906,48 @@ int main(void) {
   g_hts_who = hts221_init();
   uart_printf("SENSORS lsm6dsl=0x%02x hts221=0x%02x\n",
               (unsigned)g_lsm_who, (unsigned)g_hts_who);
+
+  /* Apply compiled-in Physical AI policy with immutable safety guardrails. */
+  g_guard_enabled = (PAI_AUTO_GUARD_ENABLE != 0u);
+  g_guard_tilt_deg = clamp_f(PAI_TILT_THRESH_DEG, PAI_TILT_MIN_DEG, PAI_TILT_MAX_DEG);
+  g_guard_blink_ms = clamp_u32(PAI_ALERT_BLINK_MS, PAI_BLINK_MIN_MS, PAI_BLINK_MAX_MS);
+  g_ld2_blink_ms = g_guard_blink_ms;
+  g_ld1_on = (PAI_LD1_DEFAULT != 0u);
+  led1_set(g_ld1_on);
+  uint16_t boot_odr = 0u;
+  uint8_t boot_fs = 0u, boot_ctrl1 = 0u;
+  if (g_lsm_who == 0x6Au) {
+    (void)lsm6dsl_configure(PAI_IMU_ODR_HZ, PAI_IMU_FS_G);
+    (void)lsm6dsl_get_cfg(&boot_odr, &boot_fs, &boot_ctrl1);
+    eval_tilt_guard(false);
+  }
+  uart_printf(
+      "PAI_POLICY name=%s odr=%u fs=%u ctrl1_xl=0x%02x thresh=%.1f blink_ms=%lu "
+      "guard=%d ld1=%d ld2=%s alert=%d tilt=%.2f\n",
+      PAI_POLICY_NAME, (unsigned)boot_odr, (unsigned)boot_fs, (unsigned)boot_ctrl1,
+      (double)g_guard_tilt_deg, (unsigned long)g_guard_blink_ms,
+      g_guard_enabled ? 1 : 0, g_ld1_on ? 1 : 0, led2_mode_str(),
+      g_guard_alert ? 1 : 0, (double)g_last_tilt_deg);
+
   uart_printf("STM32L475_HML_READY heap_used=%u heap_free=%u\n",
               (unsigned)stm32_heap_used(), (unsigned)stm32_heap_free());
 
   uint32_t last_poll_ms = 0u;
+  uint32_t last_guard_ms = 0u;
   while (1) {
+    uint32_t now_ms = stm32_millis();
+    tick_led2_blink(now_ms);
     if (uart_readline_nb(g_uart_line, sizeof(g_uart_line), &g_uart_len)) {
       handle_uart_cmd(g_uart_line);
     }
-    if (g_srv_up && (uint32_t)(stm32_millis() - last_poll_ms) >= 15u) {
-      last_poll_ms = stm32_millis();
+    if (g_lsm_who == 0x6Au && (uint32_t)(now_ms - last_guard_ms) >= 250u) {
+      last_guard_ms = now_ms;
+      if (g_guard_enabled) {
+        eval_tilt_guard(true);
+      }
+    }
+    if (g_srv_up && (uint32_t)(now_ms - last_poll_ms) >= 15u) {
+      last_poll_ms = now_ms;
       uint32_t pip = 0u;
       uint16_t pport = 0u;
       int n = ism_udp_server_poll(g_trig_buf, sizeof(g_trig_buf), &pip, &pport);

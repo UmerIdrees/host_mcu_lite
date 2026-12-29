@@ -76,36 +76,72 @@ Measured on the exact same ESP8266EX, AP, VirtualBox NAT hop, and session (2026-
 
 ---
 
-## 5. Sustained Multi-Fragment Wi-Fi Soak (`4,096 B`, 3 frags/frame)
+## 5. Sustained Multi-Fragment Wi-Fi Soaks (`4,096 B`, 3 frags/frame)
 
-| Run | Duration (ESP TX) | Frames OK | Loss % | Frags Recv | `gaps` / `drops` | `crc_fail` / `proto_fail` | ESP TX / Host RX Goodput | Est. Wire Mbps | TX Retries / Errs | Final Free GC Heap |
+| Run | Duration | Frames OK | Loss % | Frags Recv | `gaps` / `drops` | `crc_fail` / `proto_fail` | Host RX Goodput | Est. Wire Mbps | `pps` | Host CPU / RSS |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sleep=15 ms` | **50.57 s** | `1,968 / 1,988` | **1.01%** | `5,934 / 5,964` | `11 / 18` | **`0 / 0`** | `157.24` / `155.66 KB/s` | `1.330 Mbps` | `394 / 28` | `19,680 B` (start `20,624 B`) |
-| `sleep=25 ms` | **66.04 s** | `1,798 / 1,850` | **2.81%** | `5,463 / 5,550` | `18 / 45` | **`0 / 0`** | `112.06` / `108.91 KB/s` | `0.931 Mbps` | `729 / 60` | `19,152 B` (start `20,688 B`) |
+| Earlier `sleep=15 ms` (ESP TX span) | **50.57 s** | `1,968 / 1,988` | **1.01%** | `5,934 / 5,964` | `11 / 18` | **`0 / 0`** | `155.66 KB/s` (`157.24` TX) | `1.330 Mbps` | — | `errs=28`, GC `19,680 B` |
+| Earlier `sleep=25 ms` (ESP TX span) | **66.04 s** | `1,798 / 1,850` | **2.81%** | `5,463 / 5,550` | `18 / 45` | **`0 / 0`** | `108.91 KB/s` (`112.06` TX) | `0.931 Mbps` | — | `errs=60`, GC `19,152 B` |
+| Full `HML_SOAK` `sleep=10 ms` | **47.82 s** | `1,688 / 2,000` | `15.60%` | `5,435 / 6,000` | `142 / 252` | **`0 / 0`** | `141.20 KB/s` (`1.157 Mbps`) | `1.209 Mbps` | `113.7` | `1.10%` / `22,516 KB` |
+| Full `HML_SOAK` `sleep=0 ms` | **25.33 s** | `1,252 / 1,500` | `16.53%` | `4,158 / 4,500` | `172 / 234` | **`0 / 0`** | **`197.71 KB/s`** (`1.620 Mbps`) | **`1.696 Mbps`** | **`164.2`** | `1.55%` / `22,516 KB` |
+| Full `RAW_SOAK` `sleep=0 ms` (no CRC) | **23.08 s** | `1,699 / 2,000` | `15.05%` | `5,510 / 6,000` | n/a | n/a | **`318.09 KB/s`** (`2.606 Mbps`) | **`2.659 Mbps`** | **`238.7`** | Python RX |
 
-Across **all verified live ESP8266EX runs above** (`12,903` HML v1 fragments received over 2.4 GHz Wi-Fi):
-- **`crc_fail = 0`**, **`proto_fail = 0`** (zero corrupt frames delivered).
-- Almost every missing fragment correlates directly with **ESP8266 `lwIP` TX `ENOMEM` retries exhausted** (`errs=28` out of `30` missing fragments in the 50.57 s run; `errs=60` out of `87` missing fragments in the 66.04 s run), caused by firing the 3 fragments *inside* each 4,096 B frame back-to-back into a `~6.6 KB` SDK C heap while inter-frame `sleep_ms` only pauses *between* frames.
-- **No heap leak:** free GC heap stayed stable across thousands of fragments (`19.2–19.7 KB` final vs. `20.6–20.7 KB` initial).
+**Full-Scale 80 MHz Sweep (`task-2745`, 2026-12-29 — host-observed streaming span, `CPU%` & `RSS` via `os.wait4`):**
 
-> **Why `loss > 0%` at `sleep=25 ms`?** Per [capability_matrix.md](capability_matrix.md) Rule 2, these sustained numbers are **not** claimed as `0%`-loss max stable rates. Adding intra-frame pacing (e.g., 2–3 ms between fragments) or running the C sender on an ESP32 with larger lwIP TX buffers is the next step to achieve sustained 0.00% loss.
+| Frame Size | Protocol | `sleep_ms` | Frames OK | Loss % | Frags / Dgrams | Span | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `gaps` / `crc` / `proto` |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 B | **HML v1** | `0 ms` | `249 / 250` | `0.40%` | `249 / 250` | `0.94 s` | `265.6` | **`265.6 KB/s`** | `2.299 Mbps` | `3.45%` / `22,116 KB` | `0 / 0 / 0` |
+| 1,024 B | Raw UDP | `0 ms` | `250 / 250` | **0.00%** | `250 / 250` | `0.54 s` | `466.1` | **`466.1 KB/s`** | `3.923 Mbps` | — | n/a |
+| 4,096 B | **HML v1** | `20 ms` | `150 / 150` | **0.00%** | `450 / 450` | `4.53 s` | `99.4` | `132.5 KB/s` | `1.132 Mbps` | `1.08%` / `22,516 KB` | `0 / 0 / 0` |
+| 4,096 B | **HML v1** | `10 ms` | `150 / 150` | **0.00%** | `450 / 450` | `3.06 s` | `147.1` | `196.1 KB/s` | `1.675 Mbps` | `1.54%` / `22,516 KB` | `0 / 0 / 0` |
+| 4,096 B | **HML v1** | `5 ms` | `150 / 150` | **0.00%** | `450 / 450` | `2.30 s` | `196.0` | `261.3 KB/s` | `2.232 Mbps` | `1.95%` / `22,516 KB` | `0 / 0 / 0` |
+| 4,096 B | **HML v1** | `2 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `1.85 s` | **`243.7`** | **`324.9 KB/s`** | **`2.775 Mbps`** | `2.13%` / `22,516 KB` | **`0 / 0 / 0`** |
+| 4,096 B | **HML v1** | `0 ms` | `149 / 150` | `0.67%` | `449 / 450` | `1.79 s` | `250.6` | **`332.7 KB/s`** | **`2.842 Mbps`** | `2.14%` / `22,516 KB` | `0 / 0 / 0` |
+| 4,096 B | Raw UDP | `10 ms` | `144 / 150` | `4.00%` | `439 / 450` | `2.22 s` | `197.4` | `263.3 KB/s` | `2.201 Mbps` | — | n/a |
+| 4,096 B | Raw UDP | `0 ms` | `149 / 150` | `0.67%` | `449 / 450` | `1.10 s` | `407.3` | **`543.0 KB/s`** | **`4.539 Mbps`** | — | n/a |
+| 9,000 B | **HML v1** | `20 ms` | `75 / 80` | `6.25%` | `552 / 560` | `3.57 s` | `154.5` | `184.5 KB/s` | `1.583 Mbps` | `1.24%` / `22,516 KB` | `4 / 0 / 0` |
+| 9,000 B | **HML v1** | `10 ms` | `66 / 80` | `17.50%` | `530 / 560` | `3.23 s` | `164.2` | `179.8 KB/s` | `1.549 Mbps` | `1.32%` / `22,516 KB` | `11 / 0 / 0` |
+| 9,000 B | **HML v1** | `0 ms` | `45 / 80` | `43.75%` | `473 / 560` | `3.49 s` | `135.7` | `113.5 KB/s` | `0.993 Mbps` | `1.09%` / `22,516 KB` | `29 / 0 / 0` |
+| 9,000 B | Raw UDP | `20 ms` | `78 / 80` | `2.50%` | `557 / 560` | `2.69 s` | `207.3` | `260.1 KB/s` | `2.177 Mbps` | — | n/a |
+| 9,000 B | Raw UDP | `0 ms` | `74 / 80` | `7.50%` | `546 / 560` | `1.48 s` | `369.7` | **`463.5 KB/s`** | **`3.880 Mbps`** | — | n/a |
+
+**Key takeaway:** Comparing `HML_SOAK sl=0` (`16.53%` loss) directly against `RAW_SOAK sl=0` (`15.05%` loss) proves that sustained frame loss comes from **shared 2.4 GHz Wi-Fi / ESP8266 TX buffer pressure**, not HML — while HML explicitly counts every drop (`gaps`, `drops`) and delivers **zero corrupt frames** (`crc_fail=0, proto_fail=0`) across **`26,549` total live HML v1 datagrams**.
 
 ---
 
-## 6. Live ESP8266EX T1a RoCEv2 (IBTA Volume 1 + Annex A17) Verification (2026-12-29)
+## 6. Live ESP8266EX T1a RoCEv2 (IBTA Volume 1 + Annex A17) Full Sweep & Endurance Soaks (2026-12-29)
 
 The same physical ESP8266EX (`ESP-12F`, MicroPython v1.29.0 + Viper nibble-LUT IEEE CRC-32 inside the same `2,048 B` native-code buffer, `esp_free=6,680 B`) crafted full **IBTA Volume 1 + Annex A17 IPv4 RoCEv2 packets** (`20 B IPv4 + 8 B UDP + 12 B BTH + 16 B RETH + optional 4 B ImmDt + 4-byte zero padding + Annex A17 ICRC`) and streamed them over 2.4 GHz Wi-Fi into C11 `hml_host_roce` (UDP `14791`).
 
 Viper golden vectors verified on ESP8266EX: `CRC-16=0x29B1`, `IEEE CRC-32=0xCBF43926`, `ICRC seed=0xDEBB20E3`.
 
-| Test | Frames OK | Pkts | Loss % | `icrc_err` / `proto_err` / `psn_gaps` / `bad_crc` | TX / RX Goodput | Retries / Errs | Free GC Heap |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `20 × 2,501 B` (`PMTU=1024`, `PadCnt=3`, `0x2B ImmDt`, `sleep=20 ms`) | **20 / 20** (`50,020 B`) | **80 / 80** | **0.00%** | **`0 / 0 / 0 / 0`** | `64.78` / `64.78 KB/s` (`754 ms`) | `0 / 0` | `21,872 B` |
-| `25 × 4,096 B` (`PMTU=1024`, `sleep=20 ms`) | **25 / 25** (`102,400 B`) | **125 / 125** | **0.00%** | **`0 / 0 / 0 / 0`** | `89.8` / `89.8 KB/s` (`1,113 ms`) | `0 / 0` | `22,864 B` |
-| `25 × 4,096 B` (`PMTU=1024`, `sleep=0 ms` burst) | **25 / 25** (`102,400 B`) | **125 / 125** | **0.00%** | **`0 / 0 / 0 / 0`** | **`154.3` / `154.3 KB/s`** (`648 ms`) | `22 / 0` | `22,192 B` |
-| Live Wireshark `.pcap` (`2 × 2,501 B`, `zlib.crc32` check) | **2 / 2** (`5,002 B`) | **8 / 8** | **0.00%** | `8/8` independent ICRC **[OK]** | `65.13 KB/s` (`75 ms`) | `0 / 0` | `20,768 B` |
+### Smoke & PCAP Verification
 
-Total live RoCEv2 packets verified from physical ESP8266EX silicon: **`338 / 338` packets**, **`0` `icrc_err`**, **`0` `proto_err`**, **`0` `psn_gaps`**, **`0` `bad_crc`**, **`0.00%` loss** (`/tmp/esp8266_roce_live.pcap` verified with `UC_WRITE_ONLY` `0x2A`, `UC_WRITE_IMM` `0x2B`, `PKey=0xFFFF`, `QP=0x001234`, `PSN=0x001000..0x001007`, `Pad=3`, and `ImmDt=0..1`).
+| Test | Frames OK | Pkts | Loss % | `icrc` / `proto` / `gaps` / `bad_crc` | TX / RX Goodput | Retries / Errs | Free GC Heap |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `20 × 2,501 B` (`PMTU=1024`, `PadCnt=3`, `0x2B ImmDt`, `sl=20`) | **20 / 20** (`50,020 B`) | **80 / 80** | **0.00%** | **`0 / 0 / 0 / 0`** | `64.78` / `64.78 KB/s` (`754 ms`) | `0 / 0` | `21,872 B` |
+| `25 × 4,096 B` (`PMTU=1024`, `sl=20`) | **25 / 25** (`102,400 B`) | **125 / 125** | **0.00%** | **`0 / 0 / 0 / 0`** | `89.8` / `89.8 KB/s` (`1,113 ms`) | `0 / 0` | `22,864 B` |
+| `25 × 4,096 B` (`PMTU=1024`, `sl=0` burst) | **25 / 25** (`102,400 B`) | **125 / 125** | **0.00%** | **`0 / 0 / 0 / 0`** | **`154.3` / `154.3 KB/s`** (`648 ms`) | `22 / 0` | `22,192 B` |
+| Live Wireshark `.pcap` (`2 × 2,501 B`, `zlib.crc32`) | **2 / 2** (`5,002 B`) | **8 / 8** | **0.00%** | `8/8` independent ICRC **[OK]** | `65.13 KB/s` (`75 ms`) | `0 / 0` | `20,768 B` |
+
+### Full-Scale RoCEv2 Performance Sweep & Endurance Soaks (`task-2745`, 80 MHz)
+
+| Test (`PMTU=1024`) | Frames OK | Loss % | Pkts Recv | Span | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `icrc` / `proto` / `gaps` / `bad_crc` / `bad_len` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `2,501 B` (`sl=10 ms`) | `194 / 200` | `3.00%` | `789 / 800` | `5.61 s` | `140.7` | `84.5 KB/s` | `0.791 Mbps` | `1.15%` / `22,900 KB` | **`0 / 0`** / `7` / **`0 / 0`** |
+| `2,501 B` (`sl=0 ms`) | `198 / 200` | `1.00%` | `798 / 800` | `3.88 s` | **`205.4`** | `124.5 KB/s` | `1.164 Mbps` | `1.71%` / `22,900 KB` | **`0 / 0`** / `2` / **`0 / 0`** |
+| `4,096 B` (`sl=20 ms`) | `199 / 200` | **`0.50%`** | `999 / 1,000` | `8.89 s` | `112.3` | `89.5 KB/s` | `0.812 Mbps` | `1.28%` / `22,900 KB` | **`0 / 0`** / `1` / **`0 / 0`** |
+| `4,096 B` (`sl=10 ms`) | `191 / 200` | `4.50%` | `982 / 1,000` | `6.99 s` | `140.6` | `109.4 KB/s` | `0.995 Mbps` | `1.20%` / `22,900 KB` | **`0 / 0`** / `6` / **`0 / 0`** |
+| `4,096 B` (`sl=5 ms`) | `156 / 200` | `22.00%` | `902 / 1,000` | `6.95 s` | `129.7` | `89.8 KB/s` | `0.827 Mbps` | `1.02%` / `23,028 KB` | **`0 / 0`** / `46` / **`0 / 0`** |
+| `4,096 B` (`sl=0 ms`) | `196 / 200` | `2.00%` | `992 / 1,000` | `5.38 s` | **`184.3`** | **`145.7 KB/s`** | **`1.323 Mbps`** | `1.75%` / `23,028 KB` | **`0 / 0`** / `4` / **`0 / 0`** |
+| **`ROCE_SOAK` `4,096 B` (`sl=10`)** | `1,390 / 1,500` | `7.33%` | **`7,291 / 7,500`** | **54.79 s** | `133.1` | `101.49 KB/s` (`0.831 Mbps`) | `0.925 Mbps` | **`1.15%`** / `23,028 KB` | **`0 / 0`** / `116` / **`0 / 0`** |
+| **`ROCE_SOAK` `4,096 B` (`sl=0`)** | `1,374 / 1,500` | `8.40%` | **`7,219 / 7,500`** | **43.38 s** | **`166.4`** | **`126.69 KB/s`** (`1.038 Mbps`) | **`1.155 Mbps`** | **`1.40%`** / `23,028 KB` | **`0 / 0`** / `129` / **`0 / 0`** |
+
+**Combined verified totals across both real ESP8266EX Wi-Fi sessions (2026-12-29):**
+- **T0 HML v1 UDP:** **`26,549` live datagrams** (`0` `crc_fail`, `0` `proto_fail`).
+- **T1a IBTA Annex A17 RoCEv2:** **`20,310` live packets** (`0` `icrc_err`, `0` `proto_err`, `0` `bad_crc`, `0` `bad_len`).
+- **Plain Raw UDP baseline:** **`7,751` live datagrams** (in full campaign; plus short runs).
+- **Grand total:** **`54,610` live Wi-Fi packets** (`46,859` HML/RoCEv2 + `7,751` raw baseline) with **zero silent corruption, zero ICRC errors**, and **flat ESP8266EX GC heap** across the entire 6m 21s / `41,369`-packet campaign (`20,480 B` start → `20,368 B` end).
 
 > **Why `hml_host_roce` works here, while `rdma_rxe` needs a different setup:** `T1a` (`hml_host_roce`) verifies the inner IPv4+UDP+BTH+RETH+ICRC inside a hole-punched UDP datagram, so VirtualBox NAT does not break the Annex A17 ICRC. Direct `ESP → Linux rdma_rxe` requires **VirtualBox Bridged networking** (no NAT rewriting headers) and **raw IP/MAC C firmware** controlling `ip_id=0, DF=1` (stock ESP lwIP increments `ip_id`).
 

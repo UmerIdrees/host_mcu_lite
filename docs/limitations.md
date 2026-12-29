@@ -103,9 +103,10 @@ host-buildable stub:
   `examples/esp32_sender/`.
 * **Real ESP8266EX (ESP-12F) Wi-Fi testing is recorded** in
   [hardware_benchmarks.md](hardware_benchmarks.md) (`examples/esp8266_micropython/`,
-  MicroPython v1.29.0 + Viper CRC: `12,903` live HML v1 fragments, `0 crc_fail / 0 proto_fail`,
-  `20/20` C11 `hml_host` & `20/20` Python DLPack, `306–329 KB/s` peak burst vs.
-  `531–588 KB/s` raw UDP, `155.7 KB/s` sustained 50.6 s at `1.01%` TX `ENOMEM` loss).
+  MicroPython v1.29.0 + Viper CRC at 80 MHz: **`26,549` live T0 HML v1 datagrams**
+  with `0 crc_fail / 0 proto_fail` and **`20,310` live T1a IBTA Annex A17 RoCEv2
+  packets** with `0 icrc_err / 0 proto_err / 0 bad_crc`, plus `7,751` raw UDP
+  baseline packets = `54,610` total).
 * **Neither C port (`ports/esp_idf/`, `ports/freertos_lwip/`) has been flashed
   or benchmarked on physical ESP32/STM32 silicon.**
 * **No measured C-port task stack depths, ESP32/STM32 throughput, latency, or

@@ -1,16 +1,19 @@
 """HML v1 T0 UDP & plain raw UDP benchmark server for ESP8266 MicroPython.
 
 Listens on UDP port 55102 for hole-punched trigger commands from a host:
-  PING                                   -> replies b"PONG:<mem_free>"
-  SENSOR:<frames>:<sleep_ms>:<delay_ms>  -> 256 x float32 (1024 B) HML v1 sine+anomaly
-  HML:<frames>:<size>:<sleep_ms>:<delay> -> multi-fragment HML v1 stress stream
-  RAW:<frames>:<size>:<sleep_ms>:<delay>          -> plain raw UDP baseline (8B hdr, no CRC)
-  ROCE:<frames>:<size>:<pmtu>:<sleep_ms>:<delay> -> T1a IBTA Annex A17 RoCEv2 (IPv4/UDP/BTH/RETH/ImmDt/ICRC)
+  PING                                                        -> replies b"PONG:<mem_free>"
+  FREQ:<80|160>                                               -> sets CPU freq & replies b"FREQ_OK:<mhz>"
+  SENSOR:<frames>:<sleep_ms>:<delay_ms>                       -> 256 x float32 (1024 B) HML v1 sine+anomaly
+  HML:<frames>:<size>:<sleep_ms>:<delay>[:<frag_sleep_ms>]    -> multi-fragment HML v1 stress stream
+  RAW:<frames>:<size>:<sleep_ms>:<delay>[:<frag_sleep_ms>]    -> plain raw UDP baseline (8B hdr, no CRC)
+  ROCE:<frames>:<size>:<pmtu>:<sleep_ms>:<delay>[:<frag_sl>]  -> T1a IBTA Annex A17 RoCEv2
 
 Uses preallocated reusable TX buffers to avoid heap fragmentation on ESP8266.
 """
 
+import esp
 import gc
+import machine
 import math
 import socket
 import struct
@@ -111,9 +114,10 @@ def _run_sensor(sock, dest, total_frames, sleep_ms, delay_ms):
           (total_frames, nbytes, ms, kbs, retries, errs, gc.mem_free()))
 
 
-def _run_bulk(sock, dest, mode, total_frames, frame_size, sleep_ms, delay_ms):
+def _run_bulk(sock, dest, mode, total_frames, frame_size, sleep_ms, delay_ms, frag_sleep_ms=0):
     frag_cnt = (frame_size + MAX_FRAG - 1) // MAX_FRAG
-    time.sleep_ms(delay_ms)
+    if delay_ms > 0:
+        time.sleep_ms(delay_ms)
     gc.collect()
     t0 = time.ticks_ms()
     seq = 0
@@ -149,13 +153,23 @@ def _run_bulk(sock, dest, mode, total_frames, frame_size, sleep_ms, delay_ms):
             rem -= clen
             dgrams += 1
             total_bytes += clen
+            if frag_sleep_ms > 0 and (rem > 0 or sleep_ms == 0):
+                time.sleep_ms(frag_sleep_ms)
         if sleep_ms > 0:
             time.sleep_ms(sleep_ms)
 
     ms = max(1, time.ticks_diff(time.ticks_ms(), t0))
     kbs = (total_bytes / 1024.0) / (ms / 1000.0)
-    print("%s_DONE frames=%d dgrams=%d bytes=%d ms=%d goodput_kbs=%.2f retries=%d err=%d mem=%d" %
-          (mode, total_frames, dgrams, total_bytes, ms, kbs, retries, errs, gc.mem_free()))
+    print("%s_DONE frames=%d dgrams=%d bytes=%d ms=%d goodput_kbs=%.2f retries=%d err=%d esp_free=%d mem=%d" %
+          (mode, total_frames, dgrams, total_bytes, ms, kbs, retries, errs, esp.freemem(), gc.mem_free()))
+
+
+def send_hml_direct(ip, port, total_frames, frame_size, sleep_ms=10, frag_sleep_ms=0):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        _run_bulk(sock, (ip, port), "HML", total_frames, frame_size, sleep_ms, 0, frag_sleep_ms)
+    finally:
+        sock.close()
 
 
 def _send_roce_pkt(sock, dest, op, psn, va, clen, imm=None):
@@ -198,8 +212,9 @@ def _send_roce_pkt(sock, dest, op, psn, va, clen, imm=None):
     return _send_retry(sock, _TX_MV[:tot_len], dest)
 
 
-def _run_roce(sock, dest, total_frames, frame_size, pmtu, sleep_ms, delay_ms):
-    time.sleep_ms(delay_ms)
+def _run_roce(sock, dest, total_frames, frame_size, pmtu, sleep_ms, delay_ms, frag_sleep_ms=0):
+    if delay_ms > 0:
+        time.sleep_ms(delay_ms)
     gc.collect()
     t0 = time.ticks_ms()
     psn = ROCE_PSN_START
@@ -227,6 +242,8 @@ def _run_roce(sock, dest, total_frames, frame_size, pmtu, sleep_ms, delay_ms):
             pidx += 1
             pkts += 1
             total_bytes += clen
+            if frag_sleep_ms > 0:
+                time.sleep_ms(frag_sleep_ms)
         # 20-byte EOF metadata write (UC RDMA WRITE_WITH_IMM, op=0x2B)
         fcrc = (crc_st ^ 0xFFFFFFFF) & 0xFFFFFFFF
         struct.pack_into("<IHHIII", _TX_BUF, 60, 0x484D4C31, 1, 0, f, frame_size, fcrc)
@@ -235,25 +252,33 @@ def _run_roce(sock, dest, total_frames, frame_size, pmtu, sleep_ms, delay_ms):
         errs += e
         psn = (psn + 1) & 0xFFFFFF
         pkts += 1
+        if frag_sleep_ms > 0 and sleep_ms == 0:
+            time.sleep_ms(frag_sleep_ms)
         if sleep_ms > 0:
             time.sleep_ms(sleep_ms)
     ms = max(1, time.ticks_diff(time.ticks_ms(), t0))
     kbs = (total_bytes / 1024.0) / (ms / 1000.0)
-    print("ROCE_DONE frames=%d pkts=%d bytes=%d ms=%d goodput_kbs=%.2f retries=%d err=%d mem=%d" %
-          (total_frames, pkts, total_bytes, ms, kbs, retries, errs, gc.mem_free()))
+    print("ROCE_DONE frames=%d pkts=%d bytes=%d ms=%d goodput_kbs=%.2f retries=%d err=%d esp_free=%d mem=%d" %
+          (total_frames, pkts, total_bytes, ms, kbs, retries, errs, esp.freemem(), gc.mem_free()))
 
 
 def run():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", TRIGGER_PORT))
-    print("BENCH_READY port=%d mem=%d" % (TRIGGER_PORT, gc.mem_free()))
+    print("BENCH_READY port=%d freq_mhz=%d esp_free=%d mem=%d" %
+          (TRIGGER_PORT, machine.freq() // 1000000, esp.freemem(), gc.mem_free()))
     while True:
         msg, dest = sock.recvfrom(128)
         parts = msg.decode().strip().split(":")
         cmd = parts[0]
         if cmd == "PING":
-            sock.sendto(("PONG:%d" % gc.mem_free()).encode(), dest)
+            sock.sendto(("PONG:%d:%d" % (machine.freq() // 1000000, gc.mem_free())).encode(), dest)
+        elif cmd == "FREQ":
+            mhz = int(parts[1]) if len(parts) > 1 else 160
+            if mhz in (80, 160):
+                machine.freq(mhz * 1000000)
+            sock.sendto(("FREQ_OK:%d" % (machine.freq() // 1000000)).encode(), dest)
         elif cmd == "SENSOR":
             n = int(parts[1]) if len(parts) > 1 else 20
             sl = int(parts[2]) if len(parts) > 2 else 10
@@ -264,14 +289,18 @@ def run():
             sz = int(parts[2]) if len(parts) > 2 else 4096
             sl = int(parts[3]) if len(parts) > 3 else 5
             dl = int(parts[4]) if len(parts) > 4 else 1500
-            _run_bulk(sock, dest, cmd, n, sz, sl, dl)
+            fsl = int(parts[5]) if len(parts) > 5 else 0
+            if cmd == "HML":
+                print("DEST %s %d" % (dest[0], dest[1]))
+            _run_bulk(sock, dest, cmd, n, sz, sl, dl, fsl)
         elif cmd == "ROCE":
             n = int(parts[1]) if len(parts) > 1 else 20
             sz = int(parts[2]) if len(parts) > 2 else 2501
             pmtu = int(parts[3]) if len(parts) > 3 else 1024
             sl = int(parts[4]) if len(parts) > 4 else 20
             dl = int(parts[5]) if len(parts) > 5 else 1500
-            _run_roce(sock, dest, n, sz, pmtu, sl, dl)
+            fsl = int(parts[6]) if len(parts) > 6 else 0
+            _run_roce(sock, dest, n, sz, pmtu, sl, dl, fsl)
         elif cmd == "STOP":
             print("BENCH_STOP")
             sock.close()

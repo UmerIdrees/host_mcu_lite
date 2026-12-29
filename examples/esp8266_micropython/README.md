@@ -48,14 +48,16 @@ python3 -u examples/esp8266_micropython/upload_and_bench.py \
 
 *(If running inside a VirtualBox NAT VM, the harness automatically binds UDP `55101`, sends a hole-punch trigger to `<ESP_IP>:55102` with a 1.5 s start delay, and launches the host receiver on `55101` before the ESP begins streaming.)*
 
-## Summary of Measured Results (2026-12-29)
+## Summary of Measured Results (2026-12-29, 80 MHz ESP8266EX)
 
 - **Viper CRC-16/CCITT (golden `0x29B1`):** `1,103–1,169 µs` vs. `308.5–309.1 ms` pure Python (**264–280×**) for 1,024 B; `1,503–1,556 µs` vs. `429.0–429.6 ms` (**276–286×**) for 1,428 B.
-- **Sensor E2E → C11 `hml_host`:** `20/20` frames (`1,024 B`), **0.00% loss**, `gaps=0`, `crc_fail=0`, `proto_fail=0`, `waveform_ok=True` (`max_abs_err=0.000076`, `anom_peak=3.492`).
-- **Sensor E2E → Python `HmlDLPackReceiver --live`:** `PASS: frames=20 bytes=20480 errors=0 active_tier=cpu`.
-- **Peak burst goodput (`sleep=0 ms`):** `306–329 KB/s` HML v1 vs. `531–588 KB/s` plain raw UDP (CRC-CPU-bound in MicroPython).
-- **Sustained multi-fragment Wi-Fi runs (`4,096 B`, 3 frags/frame):**
-  - `50.57 s` (`sleep=15 ms`): `1,968/1,988` (**1.01% loss**), `155.66 KB/s` RX (`1.330 Mbps` wire), `crc_fail=0`, `proto_fail=0`.
-  - `66.04 s` (`sleep=25 ms`): `1,798/1,850` (**2.81% loss**), `108.91 KB/s` RX (`0.931 Mbps` wire), `crc_fail=0`, `proto_fail=0`.
+- **T0 HML v1 UDP (`26,549` live datagrams, `0 crc_fail / 0 proto_fail`):**
+  - Peak `4,096 B` burst: **`332.7 KB/s` (`2.84 Mbps` wire, `250.6 pps`)** HML v1 vs. **`543.0 KB/s` (`4.54 Mbps` wire, `407.3 pps`)** raw UDP.
+  - Sustained `4,096 B` (`sl=0`): **`197.71 KB/s` (`16.53%` loss)** HML v1 vs. **`318.09 KB/s` (`15.05%` loss)** raw UDP — host CPU `1.10–3.45%`, RSS `22.5 MB`.
+  - Sensor E2E: `20/20` C11 `hml_host` & `20/20` Python `HmlDLPackReceiver --live` (`0%` loss).
+- **T1a IBTA Annex A17 RoCEv2 (`20,310` live packets, `0 icrc_err / 0 proto_err / 0 bad_crc / 0 bad_len`):**
+  - Peak `4,096 B`: **`145.7–154.3 KB/s` (`1.32 Mbps` wire, `184.3 pps`)**; `8/8` live Wireshark `.pcap` packets verified.
+  - Sustained `4,096 B` soaks: `7,291/7,500` pkts (`54.79 s`, `101.49 KB/s`, `7.33%` loss) & `7,219/7,500` pkts (`43.38 s`, `126.69 KB/s`, `8.40%` loss) — host CPU `1.02–1.75%`, RSS `23.0 MB`.
+- **ESP8266EX GC heap:** `20,480 B` → `20,368 B` across `41,369` live packets (6m 21s, zero leak).
 
-Full tables and analysis live in [docs/hardware_benchmarks.md](../../docs/hardware_benchmarks.md).
+Use `--wifi-only --esp-ip <ip>` to re-run the full `41,369`-packet campaign without serial access. Full tables live in [docs/hardware_benchmarks.md](../../docs/hardware_benchmarks.md).

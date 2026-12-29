@@ -1,0 +1,74 @@
+{
+  "board": "STMicroelectronics B-L475E-IOT01A",
+  "mcu": "STM32L475VGT6 (ARM Cortex-M4F @ 80 MHz)",
+  "imu_sensor": "LSM6DSL (I2C2 0x6A, 416 Hz, +/-2g, +/-250 dps)",
+  "env_sensor": "HTS221 (I2C2 0x5F, factory-calibrated)",
+  "wifi_module": "ISM43362-M3G-L44-SPI (C3.5.2.5.STM, SPI3 20 MHz)",
+  "frames_ok": 30,
+  "expected_frames": 30,
+  "samples_per_frame": 64,
+  "frame_bytes": 1536,
+  "total_samples": 1920,
+  "total_bytes": 46080,
+  "frags_recv": 60,
+  "gaps": 0,
+  "crc_fail": 0,
+  "proto_fail": 0,
+  "i2c_err": 0,
+  "temp_c": 18.38,
+  "rh_pct": 61.49,
+  "mcu_ms": 4580,
+  "tx_kbs": 9.83,
+  "stats": {
+    "ax_g": {
+      "mean": 0.1939,
+      "std": 0.0009,
+      "min": 0.1912,
+      "max": 0.1972
+    },
+    "ay_g": {
+      "mean": -0.276,
+      "std": 0.0008,
+      "min": -0.2791,
+      "max": -0.2735
+    },
+    "az_g": {
+      "mean": 0.9557,
+      "std": 0.0011,
+      "min": 0.9521,
+      "max": 0.961
+    },
+    "gx_dps": {
+      "mean": 1.5052,
+      "std": 0.0483,
+      "min": 1.3563,
+      "max": 1.645
+    },
+    "gy_dps": {
+      "mean": -3.2712,
+      "std": 0.0513,
+      "min": -3.43,
+      "max": -3.08
+    },
+    "gz_dps": {
+      "mean": -0.1042,
+      "std": 0.0493,
+      "min": -0.2625,
+      "max": 0.0787
+    },
+    "accel_mag_g": {
+      "mean": 1.0135,
+      "std": 0.0011,
+      "min": 1.0102,
+      "max": 1.0184
+    }
+  },
+  "mcu_raw": "IMU_DONE frames=30 samples=64 frame_bytes=1536 bytes=46080 dgrams=60 ms=4580 goodput_kbs=9.83 temp_c=18.38 rh_pct=61.49 retries=0 err=0 i2c_err=0",
+  "format": "little-endian float32[frames, samples_per_frame, 6] = [ax_g, ay_g, az_g, gx_dps, gy_dps, gz_dps]",
+  "dlpack_live": {
+    "rc": 0,
+    "summary": "[host_mcu_lite] PASS: frames=20 bytes=30720 errors=0 active_tier=cpu elapsed_ms=4146.0",
+    "stderr": "",
+    "mcu_raw": "IMU_DONE frames=20 samples=64 frame_bytes=1536 bytes=30720 dgrams=40 ms=3051 goodput_kbs=9.83 temp_c=18.40 rh_pct=61.41 retries=0 err=0 i2c_err=0"
+  }
+}

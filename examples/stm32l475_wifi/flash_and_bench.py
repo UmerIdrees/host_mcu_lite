@@ -526,6 +526,95 @@ def _run_dlpack(s: serial.Serial, ip: str, frames: int = 20) -> dict:
     return {"rc": proc.returncode, "summary": summary, "stderr": proc.stderr.strip(), "mcu_raw": mcu}
 
 
+def _run_imu_capture(
+    s: serial.Serial, ip: str, frames: int, samples_per_frame: int, out_bin: pathlib.Path, out_json: pathlib.Path
+) -> dict:
+    frame_size = samples_per_frame * 6 * 4
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    _drain(s)
+    _send_trigger(ip, f"IMU:{frames}:{samples_per_frame}:1200", local_port=DATA_PORT)
+    cmd = [
+        str(HML_HOST), "--port", str(DATA_PORT),
+        "--frames", str(frames), "--max-frame", str(max(65536, frame_size * 2)),
+        "--dump", str(out_bin),
+    ]
+    rc, out, err, to, cpu_s, rss_kb = _run_with_rusage(cmd, 30.0)
+    mcu = _parse_mcu_line(_read_line(s, "IMU_DONE", timeout=20.0))
+    combined = out + "\n" + err
+    m_re = re.search(
+        r"reasm frames_ok=(\d+) frames_dropped=(\d+) frags_recv=(\d+) gaps=(\d+) crc_fail=(\d+) proto_fail=(\d+)",
+        combined,
+    )
+    ok = int(m_re.group(1)) if m_re else 0
+    raw = out_bin.read_bytes() if out_bin.exists() else b""
+    n_floats = len(raw) // 4
+    n_samples = n_floats // 6
+    vals = struct.unpack(f"<{n_samples * 6}f", raw[: n_samples * 24]) if n_samples else ()
+    m_t = re.search(r"temp_c=([-0-9.]+)", mcu["raw"])
+    m_h = re.search(r"rh_pct=([-0-9.]+)", mcu["raw"])
+    m_i2c = re.search(r"i2c_err=(\d+)", mcu["raw"])
+    stats: dict = {}
+    if n_samples:
+        axes = [vals[i::6] for i in range(6)]
+        names = ("ax_g", "ay_g", "az_g", "gx_dps", "gy_dps", "gz_dps")
+        for nm, arr in zip(names, axes):
+            mean = sum(arr) / len(arr)
+            var = sum((x - mean) ** 2 for x in arr) / len(arr)
+            stats[nm] = {"mean": round(mean, 4), "std": round(math.sqrt(var), 4),
+                         "min": round(min(arr), 4), "max": round(max(arr), 4)}
+        mags = [math.sqrt(a * a + b * b + c * c) for a, b, c in zip(axes[0], axes[1], axes[2])]
+        mm = sum(mags) / len(mags)
+        mv = sum((x - mm) ** 2 for x in mags) / len(mags)
+        stats["accel_mag_g"] = {"mean": round(mm, 4), "std": round(math.sqrt(mv), 4),
+                                "min": round(min(mags), 4), "max": round(max(mags), 4)}
+    meta = {
+        "board": "STMicroelectronics B-L475E-IOT01A",
+        "mcu": "STM32L475VGT6 (ARM Cortex-M4F @ 80 MHz)",
+        "imu_sensor": "LSM6DSL (I2C2 0x6A, 416 Hz, +/-2g, +/-250 dps)",
+        "env_sensor": "HTS221 (I2C2 0x5F, factory-calibrated)",
+        "wifi_module": "ISM43362-M3G-L44-SPI (C3.5.2.5.STM, SPI3 20 MHz)",
+        "frames_ok": ok,
+        "expected_frames": frames,
+        "samples_per_frame": samples_per_frame,
+        "frame_bytes": frame_size,
+        "total_samples": n_samples,
+        "total_bytes": len(raw),
+        "frags_recv": int(m_re.group(3)) if m_re else 0,
+        "gaps": int(m_re.group(4)) if m_re else 0,
+        "crc_fail": int(m_re.group(5)) if m_re else 0,
+        "proto_fail": int(m_re.group(6)) if m_re else 0,
+        "i2c_err": int(m_i2c.group(1)) if m_i2c else 0,
+        "temp_c": float(m_t.group(1)) if m_t else None,
+        "rh_pct": float(m_h.group(1)) if m_h else None,
+        "mcu_ms": mcu.get("ms", 0),
+        "tx_kbs": mcu.get("tx_kbs", 0.0),
+        "stats": stats,
+        "mcu_raw": mcu["raw"],
+        "format": "little-endian float32[frames, samples_per_frame, 6] = [ax_g, ay_g, az_g, gx_dps, gy_dps, gz_dps]",
+    }
+    out_json.write_text(json.dumps(meta, indent=2) + "\n")
+    return meta
+
+
+def _run_imu_dlpack(s: serial.Serial, ip: str, frames: int = 20, samples_per_frame: int = 64) -> dict:
+    frame_size = samples_per_frame * 6 * 4
+    _drain(s)
+    _send_trigger(ip, f"IMU:{frames}:{samples_per_frame}:1200", local_port=DATA_PORT)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_ROOT / "python")
+    env["HML_PY_BRIDGE_LIB"] = str(PY_BRIDGE)
+    cmd = [
+        sys.executable, "-m", "host_mcu_lite",
+        "--live", "--port", str(DATA_PORT),
+        "--frames", str(frames), "--expect-bytes", str(frame_size),
+        "--timeout-ms", "15000", "--tier", "cpu",
+    ]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=25)
+    mcu = _read_line(s, "IMU_DONE", timeout=15.0)
+    summary = next((l.strip() for l in proc.stdout.splitlines() if "PASS:" in l or "FAIL" in l), proc.stdout.strip())
+    return {"rc": proc.returncode, "summary": summary, "stderr": proc.stderr.strip(), "mcu_raw": mcu}
+
+
 def _run_reboot_recovery(s: serial.Serial, ip: str, ssid: str, pw: str) -> dict:
     cmd = [str(HML_HOST), "--port", str(DATA_PORT), "--frames", "40", "--max-frame", "65536"]
     _drain(s)
@@ -585,6 +674,9 @@ def main() -> int:
     ap.add_argument("--connect-wifi", action="store_true")
     ap.add_argument("--spi-br", type=int, default=None, help="SPI3 BR bits (1=20MHz, 2=10MHz, 3=5MHz)")
     ap.add_argument("--full", action="store_true")
+    ap.add_argument("--imu-capture", action="store_true", help="Capture live physical LSM6DSL IMU frames over Wi-Fi")
+    ap.add_argument("--imu-frames", type=int, default=30)
+    ap.add_argument("--imu-samples", type=int, default=64)
     ap.add_argument("--json-out", default="/tmp/stm32l475_bench_results.json")
     args = ap.parse_args()
 
@@ -620,6 +712,24 @@ def main() -> int:
         ip = m_ip.group(1)
 
     results: dict = {"info": info, "ip": ip, "spi_br": args.spi_br}
+
+    if args.imu_capture:
+        data_dir = SCRIPT_DIR / "data"
+        bin_p = data_dir / "stm32_lsm6dsl_capture.bin"
+        meta_p = data_dir / "stm32_lsm6dsl_capture.json"
+        print(f"\n{_bar(20)} Live IMU_TEST (I2C2 LSM6DSL + HTS221)", flush=True)
+        print(_cmd(s, "IMU_TEST", "IMU_SAMPLE[4]", timeout=5.0).strip(), flush=True)
+        print(f"\n{_bar(50)} Streaming {args.imu_frames} x {args.imu_samples} real LSM6DSL samples -> C11 hml_host", flush=True)
+        meta = _run_imu_capture(s, ip, args.imu_frames, args.imu_samples, bin_p, meta_p)
+        print(json.dumps(meta, indent=2), flush=True)
+        print(f"\n{_bar(80)} Streaming 20 live LSM6DSL frames -> Python HmlDLPackReceiver --live", flush=True)
+        dlp = _run_imu_dlpack(s, ip, frames=20, samples_per_frame=args.imu_samples)
+        print("  IMU DLPack:", dlp["summary"], flush=True)
+        meta["dlpack_live"] = dlp
+        meta_p.write_text(json.dumps(meta, indent=2) + "\n")
+        print(f"\n{_bar(100)} IMU capture saved to {bin_p} and {meta_p}", flush=True)
+        s.close()
+        return 0 if (meta["frames_ok"] == args.imu_frames and meta["crc_fail"] == 0 and dlp["rc"] == 0) else 1
 
     # Suite A: On-silicon Cortex-M4F CRC / Header / RoCEv2 DWT microbenchmarks
     print(f"\n{_bar(5)} Suite A: Cortex-M4F 80 MHz DWT microbenchmarks", flush=True)

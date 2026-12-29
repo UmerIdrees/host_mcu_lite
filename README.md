@@ -15,7 +15,7 @@ Getting high-rate microcontroller sensor frames (IMU, audio, vibration, thermal)
 
 ```mermaid
 flowchart LR
-    MCU["MCU / Embedded Sensor\n(ESP32 / STM32 · 1,804 B Flash)"]
+    MCU["MCU / Embedded Sensor\n(STM32 / ESP8266 · 1,802 B Flash)"]
     WIRE["T0 Framed UDP (Wi-Fi / 5G / Eth)\nor Exp. T1a RoCEv2 (Wired LAN)"]
     REASM["C11 Core Reassembler\n(Zero #ifdef · Isolated Slots · Reboot-Safe)"]
     DMA["Ref-Counted Host Pool\n(Optional CUDA cudaHostAlloc + cudaMemcpyAsync)"]
@@ -27,9 +27,9 @@ flowchart LR
 
 | Metric | Verified Result | Reproduce |
 | :--- | :--- | :--- |
-| **MCU Footprint (ARM Cortex-M4 `-Os`)** | **1,804 B Flash / 32 B `.bss`** sender core (`12,404 B` full lib + `756 B` ESP-IDF / `844 B` FreeRTOS ports; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
+| **MCU Footprint (ARM Cortex-M4F `-Os`)** | **1,802 B Flash / 32 B `.bss`** sender core (`12,404 B` full lib + `844 B` FreeRTOS port; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Memory Safety & Test Suite** | **73 CTest** (`65 pass, 8 Renode skip`) · **ASan+UBSan+LSan 100% pass** · **17 fuzz/soak tests** · zero warnings under strict `-Wall -Wextra -Wpedantic -Wshadow -Wnull-dereference -Wformat=2 -Werror` | `ctest --test-dir build --output-on-failure` |
-| **Real STM32L475VGT6 C11 Wi-Fi Benchmark** | **`23,635` live pkts** (unmodified C11 `src/` on `B-L475E-IOT01A` + ISM43362 SPI3 20 MHz, `1,802 B` T0 / `3,711 B` RoCEv2) · **T0 UDP:** **`419.9 KB/s` (`3.59 Mbps`, `0%` loss)** burst & **`419.2 KB/s` (`0.13%` loss)** `1,500`-frame soak (`0 crc_fail`) vs. `714.2 KB/s` raw · **T1a RoCEv2:** **`8,156` Annex A17 pkts (`0 icrc_err / 0 bad_crc`)**, **`409.7 KB/s`** (`664.5 pps` on `2,501 B`, `0%` loss), `254 µs` packetizer @ 80 MHz | [examples/stm32l475_wifi/](examples/stm32l475_wifi/README.md) · [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md) |
+| **Real STM32L475VGT6 C11 Wi-Fi & IMU** | **`23,635` live pkts** (unmodified C11 `src/` on `B-L475E-IOT01A` + ISM43362 SPI3 20 MHz, `1,802 B` T0 / `3,711 B` RoCEv2) · **T0 UDP:** **`419.9 KB/s` (`3.59 Mbps`, `0%` loss)** burst & **`419.2 KB/s` (`0.13%` loss)** `1,500`-frame soak (`0 crc_fail`) vs. `714.2 KB/s` raw · **T1a RoCEv2:** **`8,156` Annex A17 pkts (`0 icrc_err / 0 bad_crc`)**, **`409.7 KB/s`** (`664.5 pps` on `2,501 B`, `0%` loss), `254 µs` packetizer @ 80 MHz · **Real `LSM6DSL` IMU + `HTS221` (`I2C2`):** **`30/30` C11 `hml_host` & `20/20` Python DLPack** (`|a|=1.0135 g`, `18.38 °C`, `61.49 %RH`, `0` errors) | [examples/stm32l475_wifi/](examples/stm32l475_wifi/README.md) · [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md) |
 | **Real ESP8266EX Wi-Fi Benchmark** | **`54,610` live pkts** (80 MHz, MicroPython+Viper) · **T0 UDP:** `26,549` frags (`0 crc_fail`), **`332.7 KB/s` (`2.84 Mbps`)** burst vs. `543.0 KB/s` raw, CPU `1.1–3.5%` · **T1a RoCEv2:** **`20,310` Annex A17 pkts (`0 icrc_err`)**, **`145.7–154.3 KB/s`** burst, `126.7 KB/s` soak, CPU `1.0–1.8%` | [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md) |
 | **Live GPU DLPack (Manual Colab T4)** | **`200/200` frames** (`4,096 B`, `gpu_indirect`, `kDLCUDA`), **`errors=0`**, **`100.0%` CNN accuracy** (manual Colab run; automated CI is CPU-only) | [hml_colab_gpu_demo.ipynb](notebooks/hml_colab_gpu_demo.ipynb) |
 | **Live Emulated MCU -> TAP -> DLPack E2E** | **STM32F767ZI** (Synopsys MAC + lwIP 2.2.1) -> Linux `tap0` -> **`4/4` C++ Holoscan & `4/4` Python DLPack** frames (real kernel ARP, zero mocks) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
@@ -74,14 +74,14 @@ Run the receiver and sender in two terminals (`--clock-synced` enables same-host
 
 Also included:
 - **Zero-heap static-buffer reassembly:** `./build/examples/hello/hello_hml` ([examples/hello/hello_hml.c](examples/hello/hello_hml.c))
-- **ESP32 Wi-Fi UDP sender (ESP-IDF v5 + Wokwi):** [examples/esp32_sender/](examples/esp32_sender/README.md)
+- **STM32L475VGT6 (`B-L475E-IOT01A`) bare-metal C11 Wi-Fi + LSM6DSL IMU sender:** [examples/stm32l475_wifi/](examples/stm32l475_wifi/README.md)
 - **Colab T4 GPU notebook (verified manually 2026-12-27; CI is CPU-only):** [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb)
 - **6-way matrix & bridge lifecycle:** `./tests/matrix/test_6way_matrix.sh` and `./build/src/bridge/hml_bridge_demo --lifecycle`
 
 ## What This Is Not
 
 - **Independent MIT project** — not an NVIDIA product, not a stock Holoscan drop-in, and implements none of `hololink`, BOOTP, ECB, or `DataChannel`.
-- **RTOS C ports (`ports/esp_idf/`, `ports/freertos_lwip/`) are not yet silicon-benchmarked** — the **unmodified C11 `src/` core, UDP, and RoCEv2 libraries are now verified on physical STM32L475VGT6 (`B-L475E-IOT01A`) Wi-Fi silicon** (`23,635` live packets, `examples/stm32l475_wifi/`) alongside real **ESP8266EX** MicroPython+Viper Wi-Fi runs (`54,610` live packets; [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md)), while the ESP-IDF / FreeRTOS+lwIP RTOS ports cross-compile cleanly under `-Werror` and run live in Renode.
+- **Wired-Ethernet FreeRTOS C port (`ports/freertos_lwip/`) is cross-compiled only** — the **unmodified C11 `src/` core, UDP, and RoCEv2 libraries are verified on physical STM32L475VGT6 (`B-L475E-IOT01A`) Wi-Fi silicon** (`23,635` benchmark packets + real onboard `LSM6DSL` IMU / `HTS221` capture, [examples/stm32l475_wifi/](examples/stm32l475_wifi/README.md)) alongside real **ESP8266EX** MicroPython+Viper Wi-Fi runs (`54,610` live packets; [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md)), while `ports/freertos_lwip/` cross-compiles cleanly under `-Werror` and runs live in Renode.
 - **No GPU or ConnectX RDMA NIC in CI** — automated CI is CPU-only (`kDLCPU`). CUDA GPU-Indirect (`kDLCUDA`) was verified manually on a Google Colab Tesla T4 (`200/200` frames, `0` errors), and RoCEv2 is verified live on Linux `rdma_rxe`, not physical ConnectX / `nvidia-peermem` GPUDirect RDMA.
 - **No control-plane authentication or encryption yet** — UDP control port `55102` is for trusted links only (see [docs/control_security.md](docs/control_security.md)).
 - **Default heap reassembly targets host RAM** — `hml_reasm_open()` allocates host-sized buffers; constrained MCUs should use the `1,804 B` sender profile or caller-supplied static buffers via `hml_reasm_open_buffers()`.
@@ -98,7 +98,7 @@ See [docs/limitations.md](docs/limitations.md) for the complete list of hard lim
 | **Install & Packaging** | [docs/install.md](docs/install.md) |
 | **Server Bring-Up, GPU Pipeline & Soft-RoCE Lab** | [docs/server_bringup_guide.md](docs/server_bringup_guide.md) · [docs/gpu_host_pipeline.md](docs/gpu_host_pipeline.md) · [docs/soft_roce_lab.md](docs/soft_roce_lab.md) |
 | **Real Hardware Benchmarks** | [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md) · [examples/stm32l475_wifi/README.md](examples/stm32l475_wifi/README.md) · [examples/esp8266_micropython/README.md](examples/esp8266_micropython/README.md) |
-| **MCU Porting & ESP32 Sender** | [docs/porting.md](docs/porting.md) · [examples/esp32_sender/README.md](examples/esp32_sender/README.md) |
+| **MCU Porting & Bare-Metal STM32** | [docs/porting.md](docs/porting.md) · [examples/stm32l475_wifi/README.md](examples/stm32l475_wifi/README.md) |
 | **Renode Emulation** | [docs/renode.md](docs/renode.md) · [docs/renode_multi_vendor.md](docs/renode_multi_vendor.md) |
 | **Limitations, Latency & Security** | [docs/limitations.md](docs/limitations.md) · [docs/latency.md](docs/latency.md) · [docs/control_security.md](docs/control_security.md) |
 | **Release Status & History** | [docs/ship_checklist.md](docs/ship_checklist.md) · [CHANGELOG.md](CHANGELOG.md) |

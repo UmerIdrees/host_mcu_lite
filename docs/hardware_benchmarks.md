@@ -73,7 +73,7 @@ Measured on the exact same ESP8266EX, AP, VirtualBox NAT hop, and session (2026-
 
 *(Host RX goodput is omitted for the initial short sweep runs above because a regex typo matched `dgrams=` instead of ` ms=` when computing host-side duration; the bug was fixed before the sustained soak runs below, and ESP-side TX goodput / frame / gap / CRC counters were unaffected.)*
 
-**Takeaway:** On an 80 MHz ESP8266 running MicroPython, HML v1 reaches **~55–61%** of plain raw UDP burst throughput (`306–329 KB/s` vs. `531–588 KB/s`) because computing two Viper CRC-16 passes + header packing costs `~1.5 ms` per 1,428 B fragment on top of `~2.4 ms` Wi-Fi TX time. In exchange, HML adds **dual CRC-16 verification**, **explicit loss/gap accounting**, and **automatic frame reassembly + reboot safety**. On C/ESP-IDF (160–240 MHz ESP32 with LUT CRC-16 in C), CRC overhead shrinks dramatically, so Wi-Fi airtime — not CRC CPU — becomes the limit.
+**Takeaway:** On an 80 MHz ESP8266 running MicroPython, HML v1 reaches **~55–61%** of plain raw UDP burst throughput (`306–329 KB/s` vs. `531–588 KB/s`) because computing two Viper CRC-16 passes + header packing costs `~1.5 ms` per 1,428 B fragment on top of `~2.4 ms` Wi-Fi TX time. In exchange, HML adds **dual CRC-16 verification**, **explicit loss/gap accounting**, and **automatic frame reassembly + reboot safety**. On native C11 **STM32L475VGT6** (§7 below), HML reaches **`419.9 KB/s`** with **`0.00%` loss** across `1,024 / 4,096 / 9,000 B` bursts (`0.13%` sustained soak).
 
 ---
 
@@ -187,6 +187,18 @@ Golden vectors verified on physical STM32L475VGT6: `hml_crc16("123456789") = 0x2
 
 *(SPI3 clock scaling check before the full run: raising SPI3 from `10 MHz` to `20 MHz` boosted `HML 4,096 B × 40` from `356.35 KB/s` to `419.95 KB/s` (`+17.8%`) and `RoCEv2 2,501 B × 40` from `340.40 KB/s` to `405.37 KB/s` (`+19.1%`) with `retries=0, err=0`. All runs below used `20 MHz` SPI3.)*
 
+### 7.3b Real Onboard Physical Sensors (`I2C2`: `LSM6DSL` 6-Axis IMU + `HTS221` Temp/Humidity)
+
+Bare-metal `I2C2` (`PB10`/`PB11`, 400 kHz @ 80 MHz PCLK1, [lsm6dsl_hts221.c](../examples/stm32l475_wifi/lsm6dsl_hts221.c)) read genuine physical sensor registers on the `B-L475E-IOT01A` (`LSM6DSL WHO_AM_I=0x6A` @ 416 Hz, ±2 g / ±250 dps; `HTS221 WHO_AM_I=0xBC` factory-calibrated) and streamed them via unmodified C11 `hml_stream` + `hml_udp` over 2.4 GHz Wi-Fi:
+
+| Check | Result |
+| :--- | :--- |
+| **C11 `hml_host --dump` capture** (`30 × 64 × 6 float32` = `46,080 B`, 2 frags/frame) | **`30 / 30` frames**, **`60 / 60` frags**, `gaps=0`, `crc_fail=0`, `proto_fail=0`, `i2c_err=0`, `retries=0`, `4,580 ms` (`9.83 KB/s` paced by 416 Hz sensor read) |
+| **Python `HmlDLPackReceiver --live`** (`20 × 1,536 B`, `--tier cpu`) | **`PASS: frames=20 bytes=30720 errors=0 active_tier=cpu elapsed_ms=4146.0`** |
+| **Measured physical gravity & noise** | `|a| = 1.0135 ± 0.0011 g` (`ax=+0.1939, ay=-0.2760, az=+0.9557 g`) · gyro mean `(+1.51, -3.27, -0.10) dps`, `σ ≈ 0.048–0.051 dps` |
+| **Measured `HTS221` ambient environment** | **`18.38 °C`**, **`61.49 %RH`** |
+| **Committed dataset & Colab GPU replay** | [stm32_lsm6dsl_capture.bin](../examples/stm32l475_wifi/data/stm32_lsm6dsl_capture.bin) · [stm32_lsm6dsl_capture.json](../examples/stm32l475_wifi/data/stm32_lsm6dsl_capture.json) · Cell 7 of [hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipynb) |
+
 ### 7.4 Full T0 HML v1 UDP vs. Plain Raw UDP Sweep & Sustained Soaks (`20 MHz` SPI3, `task-3037`)
 
 | Frame Size | Protocol | `sleep_ms` | Frames OK | Loss % | Frags / Dgrams | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `gaps` / `crc` / `proto` | MCU Retries / Errs |
@@ -255,6 +267,6 @@ Running [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipy
 
 ## 9. Honest Caveats
 
-- **Native C11 `src/` is now proven on physical STM32L475VGT6 silicon** (`examples/stm32l475_wifi/`, linking `src/core/`, `src/protocol/`, `src/transports/udp/`, and `src/transports/rocev2/` unmodified over ISM43362 SPI Wi-Fi). The **ESP8266EX** run exercises the MicroPython + Viper wire-compatible senders (`examples/esp8266_micropython/`). The **RTOS C ports** (`ports/esp_idf/` and `ports/freertos_lwip/`) remain cross-compiled in CI (`-Os -Werror`) and awaiting physical ESP32 / FreeRTOS Ethernet silicon.
+- **Native C11 `src/` is now proven on physical STM32L475VGT6 silicon** (`examples/stm32l475_wifi/`, linking `src/core/`, `src/protocol/`, `src/transports/udp/`, and `src/transports/rocev2/` unmodified over ISM43362 SPI Wi-Fi, plus live onboard `LSM6DSL` IMU + `HTS221` sensors on `I2C2`). The **ESP8266EX** run exercises the MicroPython + Viper wire-compatible senders (`examples/esp8266_micropython/`). The **FreeRTOS+lwIP wired-Ethernet C port** (`ports/freertos_lwip/`) remains cross-compiled in CI (`-Os -Werror`) and awaiting physical FreeRTOS Ethernet silicon.
 - Wi-Fi numbers include a **VirtualBox NAT** hop on a shared 2.4 GHz network, which adds jitter compared to direct LAN or wired Ethernet, and `hml_crc16()` in `src/protocol/hml_crc.c` intentionally uses a 104 B bit-by-bit loop (`1.09 MB/s` @ 80 MHz) to minimize Flash — explaining why `HML` reaches `~420 KB/s` vs. `~714 KB/s` plain Raw UDP on STM32L475.
 - The **Tesla T4 GPU** run was executed manually in Google Colab (single-container loopback UDP, `gpu_indirect`); **automated CI remains CPU-only**, and **physical ConnectX / `nvidia-peermem` GPUDirect RDMA** remains untested.

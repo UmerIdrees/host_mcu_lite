@@ -92,33 +92,32 @@ Remaining hardware gaps:
 
 ### 3.2 Physical silicon coverage vs. cross-compiled RTOS ports
 
-`ports/freertos_lwip` and `ports/esp_idf` each have a real path **and** a
-host-buildable stub:
+`ports/freertos_lwip` has a real path **and** a host-buildable stub:
 
-* **Real physical STM32L475VGT6 (`B-L475E-IOT01A`) native C11 Wi-Fi proof is
+* **Real physical STM32L475VGT6 (`B-L475E-IOT01A`) native C11 Wi-Fi + onboard sensor proof is
   recorded** in [hardware_benchmarks.md](hardware_benchmarks.md) §7
   (`examples/stm32l475_wifi/`, linking the **6 unmodified `src/` C11 files**
   over ISM43362 SPI3 @ 20 MHz: `1,802 B` Flash / `32 B` `.bss` T0 sender,
-  `3,711 B` RoCEv2, **`23,635` live Wi-Fi packets** including `8,719` T0 HML v1
-  frags with `0 crc_fail / 0 proto_fail` and `8,156` T1a Annex A17 RoCEv2 pkts
-  with `0 icrc_err / 0 proto_err / 0 bad_crc`, peaking at **`419.9 KB/s`
-  (`3.59 Mbps`, `0.00%` loss)** T0 HML and **`409.7 KB/s` (`3.72 Mbps`)**
-  RoCEv2, plus `0.13%`-loss `1,500`-frame soak).
+  `3,711 B` RoCEv2, **`23,635` live Wi-Fi benchmark packets** including `8,719`
+  T0 HML v1 frags with `0 crc_fail / 0 proto_fail` and `8,156` T1a Annex A17
+  RoCEv2 pkts with `0 icrc_err / 0 proto_err / 0 bad_crc`, peaking at
+  **`419.9 KB/s` (`3.59 Mbps`, `0.00%` loss)** T0 HML and **`409.7 KB/s`
+  (`3.72 Mbps`)** RoCEv2, `0.13%`-loss `1,500`-frame soak, plus real onboard
+  `LSM6DSL` IMU + `HTS221` `I2C2` Wi-Fi streaming: `30/30` C11 `hml_host` and
+  `20/20` Python DLPack with `0` errors).
 * **Real ESP8266EX (ESP-12F) Wi-Fi testing is recorded** in
   [hardware_benchmarks.md](hardware_benchmarks.md) §2–§6 (`examples/esp8266_micropython/`,
   MicroPython v1.29.0 + Viper CRC at 80 MHz: **`26,549` live T0 HML v1 datagrams**
   with `0 crc_fail / 0 proto_fail` and **`20,310` live T1a IBTA Annex A17 RoCEv2
   packets** with `0 icrc_err / 0 proto_err / 0 bad_crc`, plus `7,751` raw UDP
   baseline packets = `54,610` total).
-* Both RTOS real paths (`HML_PORT_HAVE_ESP_IDF=1` using thread-safe `lwip/sockets.h`
-  + `esp_timer`, and `HML_PORT_HAVE_FREERTOS=1` using lwIP raw UDP PCBs +
-  `LOCK_TCPIP_CORE`) are cross-compiled cleanly with `arm-none-eabi-gcc -Os -Werror`
+* The FreeRTOS+lwIP real path (`HML_PORT_HAVE_FREERTOS=1` using lwIP raw UDP PCBs +
+  `LOCK_TCPIP_CORE`) is cross-compiled cleanly with `arm-none-eabi-gcc -Os -Werror`
   by `tests/m5_ports/check_mcu_ports_compile.sh` (run in CI), alongside 5
-  multi-vendor Cortex-M Renode ELFs and an ESP-IDF v5 + Wokwi project in
-  `examples/esp32_sender/`.
-* **Neither RTOS C port (`ports/esp_idf/`, `ports/freertos_lwip/`) has yet been
-  flashed or benchmarked on physical ESP32 or wired-Ethernet FreeRTOS silicon**,
-  so RTOS task stack depths and wired MCU Ethernet throughput remain unmeasured.
+  multi-vendor Cortex-M Renode ELFs.
+* **The wired-Ethernet FreeRTOS C port (`ports/freertos_lwip/`) has not yet been
+  flashed or benchmarked on physical Ethernet silicon**, so RTOS task stack
+  depths and wired MCU Ethernet throughput remain unmeasured.
 
 Also: the FreeRTOS raw-PCB RX queue defaults to **8 datagrams** (~11 KiB,
 configurable at compile time via `HML_PORT_FREERTOS_RXQ_LEN`), locks all
@@ -297,7 +296,7 @@ than in the protocol.
 
 1. **Not a Holoscan drop-in.** No BOOTP/ECB/hololink/`DataChannel`. Use `hml_host` or `HmlReceiverOp` / `hml_dlpack_receiver.py`.
 2. **RoCEv2 is live-verified on Linux 6.18 `rdma_rxe`, not yet on ConnectX silicon.** Physical ConnectX NIC + `nvidia-peermem` GPUDirect RDMA remain hardware-deferred.
-3. **Bare-metal C11 `src/` is silicon-verified on STM32L475VGT6 (`B-L475E-IOT01A`), while RTOS ports (`ports/esp_idf/`, `ports/freertos_lwip/`) are cross-compiled only.** Sender-only profile is `1,802 B` Flash on Cortex-M4F and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` defaults to 2 MiB host heap and physical ESP32 / wired-Ethernet FreeRTOS silicon runs are still pending.
+3. **Bare-metal C11 `src/` + real onboard sensors are silicon-verified on STM32L475VGT6 (`B-L475E-IOT01A`), while `ports/freertos_lwip/` is cross-compiled only.** Sender-only profile is `1,802 B` Flash on Cortex-M4F and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` defaults to 2 MiB host heap and physical wired-Ethernet FreeRTOS silicon runs are still pending.
 4. **Control plane is open.** No auth, no encryption, trusted link only.
 5. **Latency is loopback-only**, and `p99` is really `max`.
 

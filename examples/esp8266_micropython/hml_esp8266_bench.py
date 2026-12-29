@@ -4,7 +4,8 @@ Listens on UDP port 55102 for hole-punched trigger commands from a host:
   PING                                   -> replies b"PONG:<mem_free>"
   SENSOR:<frames>:<sleep_ms>:<delay_ms>  -> 256 x float32 (1024 B) HML v1 sine+anomaly
   HML:<frames>:<size>:<sleep_ms>:<delay> -> multi-fragment HML v1 stress stream
-  RAW:<frames>:<size>:<sleep_ms>:<delay> -> plain raw UDP baseline (8B hdr, no CRC)
+  RAW:<frames>:<size>:<sleep_ms>:<delay>          -> plain raw UDP baseline (8B hdr, no CRC)
+  ROCE:<frames>:<size>:<pmtu>:<sleep_ms>:<delay> -> T1a IBTA Annex A17 RoCEv2 (IPv4/UDP/BTH/RETH/ImmDt/ICRC)
 
 Uses preallocated reusable TX buffers to avoid heap fragmentation on ESP8266.
 """
@@ -27,8 +28,21 @@ TRIGGER_PORT = 55102
 
 _TX_BUF = bytearray(1460)
 _TX_MV = memoryview(_TX_BUF)
+_PSHDR = bytearray(40)
+_PSHDR_MV = memoryview(_PSHDR)
 _TPL = bytearray((j * 73 + 19) & 0xFF for j in range(MAX_FRAG))
 gc.collect()
+
+ROCE_PORT = 14791
+ROCE_WIN_BASE = 0x100000
+ROCE_RKEY = 0xDEADBEEF
+ROCE_DEST_QP = 0x001234
+ROCE_PSN_START = 0x001000
+ROCE_OP_UC_WRITE = 0x2A
+ROCE_OP_UC_WRITE_IMM = 0x2B
+ROCE_ICRC_SEED = 0xDEBB20E3
+ROCE_SRC_IP = b"\xc0\xa8\x64\x8a"  # 192.168.100.138
+ROCE_DST_IP = b"\x0a\x00\x02\x0f"  # 10.0.2.15
 
 
 def _send_retry(sock, view, dest, max_tries=10):
@@ -144,6 +158,91 @@ def _run_bulk(sock, dest, mode, total_frames, frame_size, sleep_ms, delay_ms):
           (mode, total_frames, dgrams, total_bytes, ms, kbs, retries, errs, gc.mem_free()))
 
 
+def _send_roce_pkt(sock, dest, op, psn, va, clen, imm=None):
+    pad = (4 - (clen & 3)) & 3
+    imm_len = 4 if imm is not None else 0
+    cov = 12 + 16 + imm_len + clen + pad
+    ulen = 8 + cov + 4
+    tot_len = 20 + ulen
+    # IPv4 (20 B) + UDP (8 B) + BTH (12 B) = 40 B
+    struct.pack_into(
+        ">BBHHHBBH4s4sHHHHBBHBBBBBBBB", _TX_BUF, 0,
+        0x45, 0, tot_len, 0, 0x4000, 64, 17, 0, ROCE_SRC_IP, ROCE_DST_IP,
+        TRIGGER_PORT, ROCE_PORT, ulen, 0,
+        op, pad << 4, 0xFFFF,
+        0, (ROCE_DEST_QP >> 16) & 0xFF, (ROCE_DEST_QP >> 8) & 0xFF, ROCE_DEST_QP & 0xFF,
+        0, (psn >> 16) & 0xFF, (psn >> 8) & 0xFF, psn & 0xFF
+    )
+    # RETH (16 B) at offset 40..56
+    struct.pack_into(">QII", _TX_BUF, 40, va, ROCE_RKEY, clen)
+    pay_off = 56
+    if imm is not None:
+        struct.pack_into(">I", _TX_BUF, 56, imm & 0xFFFFFFFF)
+        pay_off = 60
+    end_pay = pay_off + clen
+    for i in range(pad):
+        _TX_BUF[end_pay + i] = 0
+    # IBTA Annex A17 masked IPv4/UDP/BTH prefix (40 B)
+    _PSHDR_MV[0:40] = _TX_MV[0:40]
+    _PSHDR[1] = 0xFF
+    _PSHDR[8] = 0xFF
+    _PSHDR[10] = 0xFF
+    _PSHDR[11] = 0xFF
+    _PSHDR[26] = 0xFF
+    _PSHDR[27] = 0xFF
+    _PSHDR[32] = 0xFF
+    c = hcrc.crc32_update(ROCE_ICRC_SEED, _PSHDR, 0, 40)
+    c = hcrc.crc32_update(c, _TX_BUF, 40, cov - 12)
+    icrc = (c ^ 0xFFFFFFFF) & 0xFFFFFFFF
+    struct.pack_into("<I", _TX_BUF, end_pay + pad, icrc)
+    return _send_retry(sock, _TX_MV[:tot_len], dest)
+
+
+def _run_roce(sock, dest, total_frames, frame_size, pmtu, sleep_ms, delay_ms):
+    time.sleep_ms(delay_ms)
+    gc.collect()
+    t0 = time.ticks_ms()
+    psn = ROCE_PSN_START
+    pkts = 0
+    total_bytes = 0
+    retries = 0
+    errs = 0
+    for f in range(total_frames):
+        rem = frame_size
+        off = 0
+        pidx = 0
+        crc_st = 0xFFFFFFFF
+        while rem > 0:
+            clen = pmtu if rem > pmtu else rem
+            _TX_MV[56:56 + clen] = memoryview(_TPL)[:clen]
+            if clen >= 8:
+                struct.pack_into(">II", _TX_BUF, 56, f, pidx)
+            crc_st = hcrc.crc32_update(crc_st, _TX_BUF, 56, clen)
+            r, e = _send_roce_pkt(sock, dest, ROCE_OP_UC_WRITE, psn, ROCE_WIN_BASE + off, clen, None)
+            retries += r
+            errs += e
+            psn = (psn + 1) & 0xFFFFFF
+            off += clen
+            rem -= clen
+            pidx += 1
+            pkts += 1
+            total_bytes += clen
+        # 20-byte EOF metadata write (UC RDMA WRITE_WITH_IMM, op=0x2B)
+        fcrc = (crc_st ^ 0xFFFFFFFF) & 0xFFFFFFFF
+        struct.pack_into("<IHHIII", _TX_BUF, 60, 0x484D4C31, 1, 0, f, frame_size, fcrc)
+        r, e = _send_roce_pkt(sock, dest, ROCE_OP_UC_WRITE_IMM, psn, ROCE_WIN_BASE + frame_size, 20, f)
+        retries += r
+        errs += e
+        psn = (psn + 1) & 0xFFFFFF
+        pkts += 1
+        if sleep_ms > 0:
+            time.sleep_ms(sleep_ms)
+    ms = max(1, time.ticks_diff(time.ticks_ms(), t0))
+    kbs = (total_bytes / 1024.0) / (ms / 1000.0)
+    print("ROCE_DONE frames=%d pkts=%d bytes=%d ms=%d goodput_kbs=%.2f retries=%d err=%d mem=%d" %
+          (total_frames, pkts, total_bytes, ms, kbs, retries, errs, gc.mem_free()))
+
+
 def run():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -166,6 +265,13 @@ def run():
             sl = int(parts[3]) if len(parts) > 3 else 5
             dl = int(parts[4]) if len(parts) > 4 else 1500
             _run_bulk(sock, dest, cmd, n, sz, sl, dl)
+        elif cmd == "ROCE":
+            n = int(parts[1]) if len(parts) > 1 else 20
+            sz = int(parts[2]) if len(parts) > 2 else 2501
+            pmtu = int(parts[3]) if len(parts) > 3 else 1024
+            sl = int(parts[4]) if len(parts) > 4 else 20
+            dl = int(parts[5]) if len(parts) > 5 else 1500
+            _run_roce(sock, dest, n, sz, pmtu, sl, dl)
         elif cmd == "STOP":
             print("BENCH_STOP")
             sock.close()

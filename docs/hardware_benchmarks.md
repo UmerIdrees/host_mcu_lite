@@ -92,7 +92,26 @@ Across **all verified live ESP8266EX runs above** (`12,903` HML v1 fragments rec
 
 ---
 
-## 6. Manual Google Colab NVIDIA Tesla T4 GPU Run (2026-12-27)
+## 6. Live ESP8266EX T1a RoCEv2 (IBTA Volume 1 + Annex A17) Verification (2026-12-29)
+
+The same physical ESP8266EX (`ESP-12F`, MicroPython v1.29.0 + Viper nibble-LUT IEEE CRC-32 inside the same `2,048 B` native-code buffer, `esp_free=6,680 B`) crafted full **IBTA Volume 1 + Annex A17 IPv4 RoCEv2 packets** (`20 B IPv4 + 8 B UDP + 12 B BTH + 16 B RETH + optional 4 B ImmDt + 4-byte zero padding + Annex A17 ICRC`) and streamed them over 2.4 GHz Wi-Fi into C11 `hml_host_roce` (UDP `14791`).
+
+Viper golden vectors verified on ESP8266EX: `CRC-16=0x29B1`, `IEEE CRC-32=0xCBF43926`, `ICRC seed=0xDEBB20E3`.
+
+| Test | Frames OK | Pkts | Loss % | `icrc_err` / `proto_err` / `psn_gaps` / `bad_crc` | TX / RX Goodput | Retries / Errs | Free GC Heap |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `20 × 2,501 B` (`PMTU=1024`, `PadCnt=3`, `0x2B ImmDt`, `sleep=20 ms`) | **20 / 20** (`50,020 B`) | **80 / 80** | **0.00%** | **`0 / 0 / 0 / 0`** | `64.78` / `64.78 KB/s` (`754 ms`) | `0 / 0` | `21,872 B` |
+| `25 × 4,096 B` (`PMTU=1024`, `sleep=20 ms`) | **25 / 25** (`102,400 B`) | **125 / 125** | **0.00%** | **`0 / 0 / 0 / 0`** | `89.8` / `89.8 KB/s` (`1,113 ms`) | `0 / 0` | `22,864 B` |
+| `25 × 4,096 B` (`PMTU=1024`, `sleep=0 ms` burst) | **25 / 25** (`102,400 B`) | **125 / 125** | **0.00%** | **`0 / 0 / 0 / 0`** | **`154.3` / `154.3 KB/s`** (`648 ms`) | `22 / 0` | `22,192 B` |
+| Live Wireshark `.pcap` (`2 × 2,501 B`, `zlib.crc32` check) | **2 / 2** (`5,002 B`) | **8 / 8** | **0.00%** | `8/8` independent ICRC **[OK]** | `65.13 KB/s` (`75 ms`) | `0 / 0` | `20,768 B` |
+
+Total live RoCEv2 packets verified from physical ESP8266EX silicon: **`338 / 338` packets**, **`0` `icrc_err`**, **`0` `proto_err`**, **`0` `psn_gaps`**, **`0` `bad_crc`**, **`0.00%` loss** (`/tmp/esp8266_roce_live.pcap` verified with `UC_WRITE_ONLY` `0x2A`, `UC_WRITE_IMM` `0x2B`, `PKey=0xFFFF`, `QP=0x001234`, `PSN=0x001000..0x001007`, `Pad=3`, and `ImmDt=0..1`).
+
+> **Why `hml_host_roce` works here, while `rdma_rxe` needs a different setup:** `T1a` (`hml_host_roce`) verifies the inner IPv4+UDP+BTH+RETH+ICRC inside a hole-punched UDP datagram, so VirtualBox NAT does not break the Annex A17 ICRC. Direct `ESP → Linux rdma_rxe` requires **VirtualBox Bridged networking** (no NAT rewriting headers) and **raw IP/MAC C firmware** controlling `ip_id=0, DF=1` (stock ESP lwIP increments `ip_id`).
+
+---
+
+## 7. Manual Google Colab NVIDIA Tesla T4 GPU Run (2026-12-27)
 
 Running [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipynb) on a free Google Colab **Tesla T4** (`Driver 580.82.07`, `CUDA 13.0`, Python 3.13):
 
@@ -105,8 +124,8 @@ Running [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipy
 
 ---
 
-## 7. Honest Caveats
+## 8. Honest Caveats
 
-- The ESP8266EX run exercises the **MicroPython + Viper wire-compatible HML v1 sender** (`examples/esp8266_micropython/`), **not** the C ESP-IDF (`ports/esp_idf/`) or FreeRTOS+lwIP (`ports/freertos_lwip/`) ports. Those C ports remain cross-compiled and awaiting physical **ESP32 / STM32** silicon.
+- The ESP8266EX run exercises the **MicroPython + Viper wire-compatible HML v1 and T1a RoCEv2 senders** (`examples/esp8266_micropython/`), **not** the C ESP-IDF (`ports/esp_idf/`) or FreeRTOS+lwIP (`ports/freertos_lwip/`) ports. Those C ports remain cross-compiled and awaiting physical **ESP32 / STM32** silicon.
 - Wi-Fi numbers include a **VirtualBox NAT** hop on a shared 2.4 GHz network, which adds jitter compared to direct LAN or wired Ethernet.
 - The **Tesla T4 GPU** run was executed manually in Google Colab (single-container loopback UDP, `gpu_indirect`); **automated CI remains CPU-only**, and **physical ConnectX / `nvidia-peermem` GPUDirect RDMA** remains untested.

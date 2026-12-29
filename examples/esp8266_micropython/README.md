@@ -8,9 +8,9 @@ This directory complements the C/ESP-IDF v5 project in [../esp32_sender/](../esp
 
 | File | Runs on | Purpose |
 | :--- | :--- | :--- |
-| [hml_crc_viper.py](hml_crc_viper.py) | ESP8266 MicroPython | Pure-Python reference + 2 KB native-buffer table-driven `@micropython.viper` CRC-16/CCITT (264–286× speedup on ESP8266EX) |
-| [hml_esp8266_bench.py](hml_esp8266_bench.py) | ESP8266 MicroPython | Preallocated zero-copy-style UDP benchmark server listening on port `55102` (`PING`, `SENSOR`, `HML`, `RAW`) |
-| [upload_and_bench.py](upload_and_bench.py) | Host Python 3 | Base64 REPL uploader, VirtualBox NAT hole-punch trigger, C11 `hml_host` / Python DLPack / raw UDP runner & ≥65 s soak harness |
+| [hml_crc_viper.py](hml_crc_viper.py) | ESP8266 MicroPython | Pure-Python reference + 2 KB native-buffer table-driven `@micropython.viper` CRC-16/CCITT (264–286×) and nibble-LUT IEEE CRC-32 / Annex A17 ICRC |
+| [hml_esp8266_bench.py](hml_esp8266_bench.py) | ESP8266 MicroPython | Preallocated UDP benchmark server on port `55102` (`PING`, `SENSOR`, `HML`, `RAW`, `ROCE`) |
+| [upload_and_bench.py](upload_and_bench.py) | Host Python 3 | Base64 REPL uploader, VirtualBox NAT hole-punch trigger, C11 `hml_host` / `hml_host_roce` / Python DLPack / raw UDP runner, `.pcap` verifier & ≥65 s soak harness |
 
 ## ESP8266 C Heap Caveat
 

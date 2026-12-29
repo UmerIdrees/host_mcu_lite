@@ -24,14 +24,17 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 
 import serial
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 HML_HOST = REPO_ROOT / "build" / "host" / "hml_host" / "hml_host"
+HML_HOST_ROCE = REPO_ROOT / "build" / "host" / "roce_demux" / "hml_host_roce"
 PY_BRIDGE = REPO_ROOT / "build" / "examples" / "holoscan_operator" / "libhml_py_bridge.so"
 DATA_PORT = 55101
+ROCE_PORT = 14791
 TRIGGER_PORT = 55102
 MAX_FRAG = 1428
 
@@ -161,10 +164,10 @@ def _read_esp_line(s: serial.Serial, prefix: str, timeout: float = 15.0) -> str:
     return f"{prefix}_TIMEOUT (raw={buf[-200:]!r})"
 
 
-def _send_trigger(esp_ip: str, cmd: str, expect_pong: bool = False) -> str:
+def _send_trigger(esp_ip: str, cmd: str, expect_pong: bool = False, local_port: int = DATA_PORT) -> str:
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    u.bind(("0.0.0.0", DATA_PORT))
+    u.bind(("0.0.0.0", local_port))
     u.settimeout(2.5)
     u.sendto(cmd.encode(), (esp_ip, TRIGGER_PORT))
     reply = ""
@@ -360,6 +363,174 @@ def _run_dlpack_test(s: serial.Serial, esp_ip: str, frames: int = 20) -> dict:
     return {"rc": proc.returncode, "summary": pass_line, "esp_line": esp_line, "stderr": proc.stderr.strip()}
 
 
+def _run_roce_host_capture(
+    s: serial.Serial,
+    esp_ip: str,
+    frames: int,
+    frame_size: int,
+    pmtu: int,
+    sleep_ms: int,
+    delay_ms: int = 1500,
+    timeout_s: float = 20.0,
+) -> dict:
+    trigger = f"ROCE:{frames}:{frame_size}:{pmtu}:{sleep_ms}:{delay_ms}"
+    _drain_serial(s)
+    _send_trigger(esp_ip, trigger, local_port=ROCE_PORT)
+    cmd = [
+        str(HML_HOST_ROCE),
+        "--port", str(ROCE_PORT),
+        "--window-base", "0x100000",
+        "--window-len", "65536",
+        "--frame-size", str(frame_size),
+        "--rkey", "0xdeadbeef",
+        "--qp", "0x1234",
+        "--frames", str(frames),
+    ]
+    t0 = time.monotonic()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.send_signal(2)
+        try:
+            out, err = proc.communicate(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+    wall = time.monotonic() - t0
+    esp_line = _read_esp_line(s, "ROCE_DONE", timeout=10.0)
+    combined = out + "\n" + err
+    m_st = re.search(
+        r"stats pkts=(\d+) icrc_err=(\d+) writes=(\d+) bytes=(\d+) eof_frames=(\d+) "
+        r"psn_gaps=(\d+) proto_err=(\d+) meta_drops=(\d+)",
+        combined,
+    )
+    m_ho = re.search(r"host frames=(\d+) bytes=(\d+) bad_len=(\d+) bad_crc=(\d+)", combined)
+    m_ms = re.search(r"\bms=(\d+)", esp_line)
+    m_kbs = re.search(r"\bgoodput_kbs=([0-9.]+)", esp_line)
+    m_ret = re.search(r"\bretries=(\d+) err=(\d+) mem=(\d+)", esp_line)
+    esp_ms = int(m_ms.group(1)) if m_ms else 0
+    host_bytes = int(m_ho.group(2)) if m_ho else 0
+    rx_kbs = (host_bytes / 1024.0) / max(0.001, esp_ms / 1000.0) if esp_ms else 0.0
+    frames_ok = int(m_ho.group(1)) if m_ho else 0
+    return {
+        "trigger": trigger,
+        "rc": proc.returncode,
+        "timed_out": timed_out,
+        "host_wall_s": round(wall, 3),
+        "frames_ok": frames_ok,
+        "expected_frames": frames,
+        "loss_pct": round(100.0 * (frames - frames_ok) / frames, 2),
+        "pkts": int(m_st.group(1)) if m_st else 0,
+        "icrc_err": int(m_st.group(2)) if m_st else -1,
+        "writes": int(m_st.group(3)) if m_st else 0,
+        "eof_frames": int(m_st.group(5)) if m_st else 0,
+        "psn_gaps": int(m_st.group(6)) if m_st else -1,
+        "proto_err": int(m_st.group(7)) if m_st else -1,
+        "meta_drops": int(m_st.group(8)) if m_st else -1,
+        "bad_len": int(m_ho.group(3)) if m_ho else -1,
+        "bad_crc": int(m_ho.group(4)) if m_ho else -1,
+        "host_bytes": host_bytes,
+        "esp_ms": esp_ms,
+        "tx_kbs": float(m_kbs.group(1)) if m_kbs else 0.0,
+        "rx_kbs": round(rx_kbs, 2),
+        "retries": int(m_ret.group(1)) if m_ret else 0,
+        "errs": int(m_ret.group(2)) if m_ret else 0,
+        "mem": int(m_ret.group(3)) if m_ret else 0,
+        "esp_line": esp_line,
+    }
+
+
+def _run_roce_pcap_verify(
+    s: serial.Serial,
+    esp_ip: str,
+    frames: int = 2,
+    frame_size: int = 2501,
+    pmtu: int = 1024,
+    pcap_path: pathlib.Path = pathlib.Path("/tmp/esp8266_roce_live.pcap"),
+) -> dict:
+    expected_pkts = frames * ((frame_size + pmtu - 1) // pmtu + 1)
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    u.bind(("0.0.0.0", ROCE_PORT))
+    trigger = f"ROCE:{frames}:{frame_size}:{pmtu}:20:1500"
+    _drain_serial(s)
+    u.sendto(trigger.encode(), (esp_ip, TRIGGER_PORT))
+    u.settimeout(5.0)
+
+    raw_pkts: list[bytes] = []
+    while len(raw_pkts) < expected_pkts:
+        try:
+            data, _ = u.recvfrom(2048)
+        except socket.timeout:
+            break
+        raw_pkts.append(data)
+        u.settimeout(2.0)
+    u.close()
+    esp_line = _read_esp_line(s, "ROCE_DONE", timeout=10.0)
+
+    eth_hdr = b"\x00\x11\x22\x33\x44\x55\xa4\xcf\x12\xdd\x55\x42\x08\x00"
+    now = time.time()
+    verified = 0
+    lines = []
+    with pcap_path.open("wb") as f:
+        f.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+        for idx, ip in enumerate(raw_pkts):
+            frame = eth_hdr + ip
+            sec = int(now)
+            usec = int((now - sec) * 1e6) + idx
+            f.write(struct.pack("<IIII", sec, usec, len(frame), len(frame)))
+            f.write(frame)
+            ihl = (ip[0] & 0x0F) * 4
+            bth = ip[ihl + 8 : ihl + 20]
+            op, pad = bth[0], (bth[1] >> 4) & 3
+            pkey = struct.unpack("!H", bth[2:4])[0]
+            dqp = (bth[5] << 16) | (bth[6] << 8) | bth[7]
+            psn = (bth[9] << 16) | (bth[10] << 8) | bth[11]
+            va, rkey, dmalen = struct.unpack("!QII", ip[ihl + 20 : ihl + 36])
+            has_imm = op in (0x2B, 0x0B)
+            imm = struct.unpack("!I", ip[ihl + 36 : ihl + 40])[0] if has_imm else None
+            pay_off = ihl + (40 if has_imm else 36)
+            wire_pay = len(ip) - pay_off - 4
+            masked = bytearray(b"\xff" * 8) + bytearray(ip[:-4])
+            masked[8 + 1] = 0xFF
+            masked[8 + 8] = 0xFF
+            masked[8 + 10] = 0xFF
+            masked[8 + 11] = 0xFF
+            masked[8 + ihl + 6] = 0xFF
+            masked[8 + ihl + 7] = 0xFF
+            masked[8 + ihl + 8 + 4] = 0xFF
+            calc_icrc = zlib.crc32(bytes(masked)) & 0xFFFFFFFF
+            wire_icrc = struct.unpack("<I", ip[-4:])[0]
+            ok = (
+                pkey == 0xFFFF
+                and dqp == 0x001234
+                and rkey == 0xDEADBEEF
+                and wire_pay % 4 == 0
+                and wire_pay - pad == dmalen
+                and calc_icrc == wire_icrc
+            )
+            if ok:
+                verified += 1
+            op_name = {0x2A: "UC_WRITE_ONLY", 0x2B: "UC_WRITE_IMM"}.get(op, hex(op))
+            imm_s = f"0x{imm:08x}" if imm is not None else "    -     "
+            lines.append(
+                f"PKT[{idx}] {op_name:13s} PKey=0x{pkey:04x} QP=0x{dqp:06x} PSN=0x{psn:06x} "
+                f"VA=0x{va:06x} DMALen={dmalen:4d} Pad={pad} Imm={imm_s} ICRC=0x{wire_icrc:08x} "
+                f"[{'OK' if ok else 'FAIL'}]"
+            )
+    return {
+        "pcap": str(pcap_path),
+        "pkts": len(raw_pkts),
+        "expected_pkts": expected_pkts,
+        "verified": verified,
+        "lines": lines,
+        "esp_line": esp_line,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="ESP8266 MicroPython+Viper HML UDP benchmark harness")
     ap.add_argument("--port", default="/dev/ttyUSB0")
@@ -368,6 +539,7 @@ def main() -> int:
     ap.add_argument("--upload-only", action="store_true")
     ap.add_argument("--no-upload", action="store_true")
     ap.add_argument("--bench", action="store_true")
+    ap.add_argument("--roce", action="store_true")
     ap.add_argument("--soak-seconds", type=int, default=65)
     ap.add_argument("--soak-only", action="store_true")
     ap.add_argument("--soak-size", type=int, default=4096)
@@ -399,8 +571,34 @@ def main() -> int:
         pong = _send_trigger(esp_ip, "PING", expect_pong=True)
         print(f"  PING -> {pong}", flush=True)
 
-        if not args.bench and not args.soak_only:
+        if not args.bench and not args.soak_only and not args.roce:
             return 0
+
+        if args.roce:
+            print("\n[ROCE 1/3] ESP8266EX T1a RoCEv2 E2E -> C11 hml_host_roce (20 x 2501 B, PMTU=1024, PadCnt=3, ImmDt=0x2B)...", flush=True)
+            r1 = _run_roce_host_capture(s, esp_ip, 20, 2501, 1024, 20, timeout_s=25.0)
+            print(f"  {r1}", flush=True)
+            time.sleep(0.5)
+
+            print("\n[ROCE 2/3] ESP8266EX T1a RoCEv2 4096 B sweep (PMTU=1024, sleep=20ms & 0ms)...", flush=True)
+            for sl in (20, 0):
+                rr = _run_roce_host_capture(s, esp_ip, 25, 4096, 1024, sl, timeout_s=25.0)
+                print(
+                    f"  sleep={sl:2d}ms ok={rr['frames_ok']}/{rr['expected_frames']} loss={rr['loss_pct']:.2f}% "
+                    f"pkts={rr['pkts']} icrc_err={rr['icrc_err']} proto_err={rr['proto_err']} "
+                    f"psn_gaps={rr['psn_gaps']} bad_len={rr['bad_len']} bad_crc={rr['bad_crc']} "
+                    f"esp_ms={rr['esp_ms']} tx_kbs={rr['tx_kbs']:.1f} rx_kbs={rr['rx_kbs']:.1f} "
+                    f"retries={rr['retries']} errs={rr['errs']} mem={rr['mem']}",
+                    flush=True,
+                )
+                time.sleep(0.5)
+
+            print("\n[ROCE 3/3] Live ESP8266EX RoCEv2 Wireshark PCAP capture + independent Annex A17 zlib ICRC verify...", flush=True)
+            rp = _run_roce_pcap_verify(s, esp_ip, 2, 2501, 1024)
+            for ln in rp["lines"]:
+                print(f"  {ln}", flush=True)
+            print(f"  PCAP={rp['pcap']} verified={rp['verified']}/{rp['expected_pkts']} {rp['esp_line']}", flush=True)
+            return 0 if (r1["icrc_err"] == 0 and r1["proto_err"] == 0 and rp["verified"] == rp["expected_pkts"]) else 1
 
         if args.soak_only:
             sz = args.soak_size

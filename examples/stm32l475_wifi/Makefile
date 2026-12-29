@@ -32,6 +32,7 @@ APP_SRCS := \
   stm32l475_hal_min.c \
   ism43362.c \
   hml_sock_ism43362.c \
+  lsm6dsl_hts221.c \
   main.c
 
 HML_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/hml/%.o,$(HML_SRCS))

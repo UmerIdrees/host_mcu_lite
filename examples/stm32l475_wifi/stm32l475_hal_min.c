@@ -68,6 +68,16 @@
 #define SPI3_SR         REG32(SPI3_BASE + 0x08u)
 #define SPI3_DR16       REG16(SPI3_BASE + 0x0Cu)
 
+/* I2C2 (PB10=SCL, PB11=SDA, AF4 — onboard LSM6DSL & HTS221 sensors) */
+#define I2C2_BASE       0x40005800u
+#define I2C2_CR1        REG32(I2C2_BASE + 0x00u)
+#define I2C2_CR2        REG32(I2C2_BASE + 0x04u)
+#define I2C2_TIMINGR    REG32(I2C2_BASE + 0x10u)
+#define I2C2_ISR        REG32(I2C2_BASE + 0x18u)
+#define I2C2_ICR        REG32(I2C2_BASE + 0x1Cu)
+#define I2C2_RXDR       REG32(I2C2_BASE + 0x24u)
+#define I2C2_TXDR       REG32(I2C2_BASE + 0x28u)
+
 /* ---- Linker symbols & runtime state ------------------------------------- */
 
 extern uint32_t _estack;
@@ -233,10 +243,10 @@ void stm32_board_init(void) {
   while (((RCC_CFGR >> 2) & 3u) != 3u) {
   }
 
-  /* 6. Enable peripheral clocks: GPIOA..E, SPI3, USART1. */
+  /* 6. Enable peripheral clocks: GPIOA..E, SPI3, I2C2, USART1. */
   RCC_AHB2ENR |= 0x1Fu;
-  RCC_APB1ENR1 |= (1u << 15); /* SPI3 */
-  RCC_APB2ENR |= (1u << 14);  /* USART1 */
+  RCC_APB1ENR1 |= (1u << 15) | (1u << 22); /* SPI3 | I2C2 */
+  RCC_APB2ENR |= (1u << 14);               /* USART1 */
   (void)RCC_APB2ENR;
 
   /* 7. Enable DWT cycle counter (12.5 ns resolution @ 80 MHz). */
@@ -301,6 +311,16 @@ void stm32_board_init(void) {
   gpio_set_pull(GPIOC_BASE, 11u, 2u); /* MISO pull-down */
 
   spi3_set_br(2u); /* /8 = 10 MHz (ISM43362 max spec is 20 MHz) */
+
+  /* 13. I2C2: PB10=SCL, PB11=SDA (AF4, open-drain, pull-up, high speed). */
+  for (uint32_t pin = 10u; pin <= 11u; pin++) {
+    gpio_set_mode(GPIOB_BASE, pin, 2u);
+    gpio_set_af(GPIOB_BASE, pin, 4u);
+    GPIO_OTYPER(GPIOB_BASE) |= (1u << pin);
+    gpio_set_pull(GPIOB_BASE, pin, 1u);
+    gpio_set_speed(GPIOB_BASE, pin, 3u);
+  }
+  i2c2_set_fast_mode(true); /* 400 kHz @ 80 MHz PCLK1 */
 }
 
 /* ---- Timing & hml_clock_us() -------------------------------------------- */
@@ -442,6 +462,71 @@ void led2_toggle(void) {
   static bool st = false;
   st = !st;
   led2_set(st);
+}
+
+/* ---- I2C2 Polling Master (onboard LSM6DSL / HTS221) --------------------- */
+
+void i2c2_set_fast_mode(bool fast_400k) {
+  I2C2_CR1 = 0u;
+  /* RM0351 TIMINGR @ 80 MHz PCLK1: 400 kHz = 0x00702991, 100 kHz = 0x10909CEC. */
+  I2C2_TIMINGR = fast_400k ? 0x00702991u : 0x10909CECu;
+  I2C2_CR1 = 1u; /* PE */
+}
+
+static bool i2c2_wait_flag(uint32_t mask, uint32_t timeout_ms) {
+  uint32_t t0 = stm32_millis();
+  while ((uint32_t)(stm32_millis() - t0) < timeout_ms) {
+    uint32_t isr = I2C2_ISR;
+    if (isr & (1u << 4)) { /* NACKF */
+      I2C2_ICR = (1u << 4) | (1u << 5);
+      return false;
+    }
+    if (isr & mask) return true;
+  }
+  return false;
+}
+
+static void i2c2_reset_bus_state(void) {
+  I2C2_ICR = (1u << 4) | (1u << 5) | (1u << 8) | (1u << 9);
+  if (I2C2_ISR & (1u << 15)) {
+    I2C2_CR1 &= ~1u;
+    stm32_delay_us(10u);
+    I2C2_CR1 |= 1u;
+  }
+}
+
+bool i2c2_write_reg(uint8_t addr7, uint8_t reg, uint8_t val) {
+  i2c2_reset_bus_state();
+  I2C2_CR2 = ((uint32_t)addr7 << 1) | (2u << 16) | (1u << 25) | (1u << 13); /* AUTOEND | START */
+  if (!i2c2_wait_flag(1u << 1, 10u)) return false; /* TXIS */
+  I2C2_TXDR = reg;
+  if (!i2c2_wait_flag(1u << 1, 10u)) return false; /* TXIS */
+  I2C2_TXDR = val;
+  if (!i2c2_wait_flag(1u << 5, 10u)) return false; /* STOPF */
+  I2C2_ICR = (1u << 5);
+  return true;
+}
+
+bool i2c2_read_regs(uint8_t addr7, uint8_t reg, uint8_t *out, size_t len) {
+  if (!out || len == 0u || len > 255u) return false;
+  i2c2_reset_bus_state();
+
+  /* Write register address (no AUTOEND -> repeated START). */
+  I2C2_CR2 = ((uint32_t)addr7 << 1) | (1u << 16) | (1u << 13); /* NBYTES=1 | START */
+  if (!i2c2_wait_flag(1u << 1, 10u)) return false; /* TXIS */
+  I2C2_TXDR = reg;
+  if (!i2c2_wait_flag(1u << 6, 10u)) return false; /* TC */
+
+  /* Repeated START read with AUTOEND. */
+  I2C2_CR2 = ((uint32_t)addr7 << 1) | (1u << 10) | ((uint32_t)len << 16) |
+             (1u << 25) | (1u << 13);
+  for (size_t i = 0u; i < len; i++) {
+    if (!i2c2_wait_flag(1u << 2, 10u)) return false; /* RXNE */
+    out[i] = (uint8_t)(I2C2_RXDR & 0xFFu);
+  }
+  if (!i2c2_wait_flag(1u << 5, 10u)) return false; /* STOPF */
+  I2C2_ICR = (1u << 5);
+  return true;
 }
 
 /* ---- System Reset & Heap ------------------------------------------------ */

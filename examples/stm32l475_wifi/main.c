@@ -7,6 +7,7 @@
 #include "hml_roce_priv.h"
 #include "hml_udp_priv.h"
 #include "ism43362.h"
+#include "lsm6dsl_hts221.h"
 #include "stm32l475_hal_min.h"
 
 #include <math.h>
@@ -32,6 +33,8 @@ static char g_wifi_ip_str[20] = "0.0.0.0";
 static char g_ism_ver[96] = "unknown";
 static bool g_wifi_up = false;
 static bool g_srv_up = false;
+static uint8_t g_lsm_who = 0u;
+static uint8_t g_hts_who = 0u;
 static uint32_t g_last_peer_ip = 0u;
 static uint16_t g_last_peer_port = 0u;
 
@@ -391,6 +394,92 @@ static void run_roce_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frame
 
 /* ---- Command Handlers (UART & UDP Trigger) ------------------------------ */
 
+static void run_imu_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frames,
+                           uint32_t samples_per_frame, uint32_t delay_ms) {
+  if (samples_per_frame == 0u || samples_per_frame > 256u) samples_per_frame = 64u;
+  size_t frame_size = (size_t)samples_per_frame * 6u * sizeof(float);
+  if (frame_size > MAX_BENCH_BUF) {
+    samples_per_frame = (uint32_t)(MAX_BENCH_BUF / (6u * sizeof(float)));
+    frame_size = (size_t)samples_per_frame * 6u * sizeof(float);
+  }
+  hml_sock_ism_set_srv_mode(g_srv_up);
+  if (delay_ms > 0u) stm32_delay_ms(delay_ms);
+
+  hml_xport_t xp = { .ops = hml_udp_ops(), .impl = NULL };
+  hml_dest_cfg dest;
+  memset(&dest, 0, sizeof(dest));
+  dest.kind = HML_XPORT_UDP;
+  dest.ipv4 = peer_ip;
+  dest.udp_port = peer_port;
+  dest.frame_size = (uint32_t)frame_size;
+
+  hml_sock_ism_reset_stats();
+  hml_status st = xp.ops->open(&xp, &dest, 1u);
+  if (st != HML_OK) {
+    uart_printf("IMU_DONE err_open=%d\n", (int)st);
+    return;
+  }
+
+  hml_stream_cfg scfg = { .stream_id = 1u, .max_frame_bytes = frame_size, .seq_start = 0u };
+  hml_stream_t *stream = NULL;
+  st = hml_stream_open(&stream, &scfg, &xp);
+  if (st != HML_OK) {
+    xp.ops->close(&xp);
+    uart_printf("IMU_DONE err_stream=%d\n", (int)st);
+    return;
+  }
+
+  led2_set(true);
+  uint32_t t0 = stm32_millis();
+  uint32_t dgrams = 0u;
+  uint64_t total_bytes = 0u;
+  uint32_t send_errs = 0u;
+  uint32_t i2c_errs = 0u;
+  float *dst = (float *)g_payload_buf;
+
+  for (uint32_t f = 0u; f < frames; f++) {
+    for (uint32_t s = 0u; s < samples_per_frame; s++) {
+      if (!lsm6dsl_read_sample(dst + s * 6u)) {
+        i2c_errs++;
+      }
+    }
+    size_t off = 0u;
+    while (off < frame_size) {
+      size_t chunk = frame_size - off;
+      if (chunk > MAX_FRAG_BYTES) chunk = MAX_FRAG_BYTES;
+      bool first = (off == 0u);
+      bool last = (off + chunk == frame_size);
+      st = hml_stream_send_frag(stream, g_payload_buf + off, chunk, first, last, stm32_micros());
+      if (st == HML_OK) {
+        dgrams++;
+        total_bytes += chunk;
+      } else {
+        send_errs++;
+      }
+      off += chunk;
+    }
+  }
+
+  uint32_t elapsed_ms = stm32_millis() - t0;
+  if (elapsed_ms == 0u) elapsed_ms = 1u;
+  (void)hml_stream_close(stream);
+  led2_set(false);
+
+  float temp_c = 0.0f, rh_pct = 0.0f;
+  (void)hts221_read(&temp_c, &rh_pct);
+  uint32_t ok = 0u, retries = 0u, io_errs = 0u;
+  hml_sock_ism_get_stats(&ok, &retries, &io_errs);
+  float goodput_kbs = ((float)total_bytes / 1024.0f) / ((float)elapsed_ms / 1000.0f);
+
+  uart_printf(
+      "IMU_DONE frames=%lu samples=%lu frame_bytes=%u bytes=%lu dgrams=%lu ms=%lu "
+      "goodput_kbs=%.2f temp_c=%.2f rh_pct=%.2f retries=%lu err=%lu i2c_err=%lu\n",
+      (unsigned long)frames, (unsigned long)samples_per_frame, (unsigned)frame_size,
+      (unsigned long)total_bytes, (unsigned long)dgrams, (unsigned long)elapsed_ms,
+      (double)goodput_kbs, (double)temp_c, (double)rh_pct, (unsigned long)retries,
+      (unsigned long)(send_errs + io_errs), (unsigned long)i2c_errs);
+}
+
 static void handle_udp_cmd(const char *cmd, uint32_t peer_ip, uint16_t peer_port) {
   char ip_s[20];
   ism_ip_to_str(peer_ip, ip_s, sizeof(ip_s));
@@ -440,6 +529,13 @@ static void handle_udp_cmd(const char *cmd, uint32_t peer_ip, uint16_t peer_port
     }
     return;
   }
+  if (strncmp(cmd, "IMU:", 4) == 0) {
+    int np = sscanf(cmd + 4, "%u:%u:%u", &a, &b, &c);
+    if (np >= 1) {
+      run_imu_stream(peer_ip, peer_port, a, (np >= 2) ? b : 64u, (np >= 3) ? c : 1200u);
+    }
+    return;
+  }
   uart_printf("TRIG_UNKNOWN %s\n", cmd);
 }
 
@@ -455,6 +551,27 @@ static void handle_uart_cmd(char *line) {
   }
   if (strcmp(line, "CRC") == 0) {
     run_crc_bench();
+    return;
+  }
+  if (strcmp(line, "IMU_TEST") == 0) {
+    float temp_c = 0.0f, rh_pct = 0.0f;
+    bool env_ok = hts221_read(&temp_c, &rh_pct);
+    uart_printf("SENSORS lsm6dsl=0x%02x hts221=0x%02x env_ok=%d temp_c=%.2f rh_pct=%.2f\n",
+                (unsigned)g_lsm_who, (unsigned)g_hts_who, env_ok ? 1 : 0,
+                (double)temp_c, (double)rh_pct);
+    for (int i = 0; i < 5; i++) {
+      float s[6] = { 0 };
+      if (lsm6dsl_read_sample(s)) {
+        float amag = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+        uart_printf(
+            "IMU_SAMPLE[%d] ax=%.4f ay=%.4f az=%.4f amag=%.4f gx=%.2f gy=%.2f gz=%.2f\n",
+            i, (double)s[0], (double)s[1], (double)s[2], (double)amag,
+            (double)s[3], (double)s[4], (double)s[5]);
+      } else {
+        uart_printf("IMU_SAMPLE[%d] ERR\n", i);
+      }
+      stm32_delay_ms(20u);
+    }
     return;
   }
   if (strcmp(line, "REBOOT") == 0) {
@@ -538,6 +655,10 @@ int main(void) {
   } else {
     uart_puts("ISM_FAIL\n");
   }
+  g_lsm_who = lsm6dsl_init();
+  g_hts_who = hts221_init();
+  uart_printf("SENSORS lsm6dsl=0x%02x hts221=0x%02x\n",
+              (unsigned)g_lsm_who, (unsigned)g_hts_who);
   uart_printf("STM32L475_HML_READY heap_used=%u heap_free=%u\n",
               (unsigned)stm32_heap_used(), (unsigned)stm32_heap_free());
 

@@ -44,6 +44,11 @@ void led1_set(bool on);
 void led2_set(bool on);
 void led2_toggle(void);
 
+/* I2C2 (onboard B-L475E-IOT01A sensor bus: PB10=SCL, PB11=SDA, AF4). */
+void i2c2_set_fast_mode(bool fast_400k);
+bool i2c2_write_reg(uint8_t addr7, uint8_t reg, uint8_t val);
+bool i2c2_read_regs(uint8_t addr7, uint8_t reg, uint8_t *out, size_t len);
+
 /* System reset & heap inspection. */
 void stm32_system_reset(void);
 size_t stm32_heap_used(void);

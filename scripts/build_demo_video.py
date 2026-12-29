@@ -157,12 +157,12 @@ SCENES = [
     ),
     Scene(
         7,
-        "Live Physical AI: NL -> Flash & Wi-Fi Control",
+        "Full-Library Physical AI: Auth HMLC + Signed OTA",
         66.0,
         77.0,
         [
-            Caption(66.0, 71.5, "Physical AI on real STM32: plain English generates C11 policy, compiles, flashes in 6.1s & verifies CTRL1_XL."),
-            Caption(71.5, 77.0, "Closed-loop Wi-Fi DLPack senses 48.4° tilt, blinks LD2 at 150 ms & boosts LSM6DSL live to 833 Hz ±4 g (0x78)."),
+            Caption(66.0, 71.5, "100% host_mcu_lite on STM32: DLPack uplink + HMAC-SHA256 HMLC control rejects spoofed & replayed commands."),
+            Caption(71.5, 77.0, "9.5 KB Ed25519 bootloader: wireless HML1 OTA rejects tampered images & auto-rolls back on crash via 8s IWDG."),
         ],
     ),
     Scene(
@@ -221,7 +221,7 @@ def _load_real_imu():
 
 
 IMU_META, IMU_ACC, IMU_GYR, IMU_AMAG = _load_real_imu()
-PAI_LOG = json.loads((IMU_DIR / "physical_ai_demo_log.json").read_text())
+PAI_OTA_LOG = json.loads((IMU_DIR / "physical_ai_ota_demo_log.json").read_text())
 
 
 def _draw_chrome(img: Image.Image, scene: Scene, t: float) -> None:
@@ -648,137 +648,99 @@ def _scene_6(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:
 
 
 def _scene_7_physical_ai(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:
-    d.text((88, 118), "Physical AI on STM32L475: Synthesize -> Flash & Live Control", font=F_TITLE, fill=TXT)
+    d.text((88, 118), "Full-Library Physical AI: Auth Control & Signed OTA", font=F_TITLE, fill=TXT)
     d.text(
         (88, 186),
-        "Real B-L475E-IOT01A benchtop demo  ·  immutable MCU safety guardrails  ·  0 edits to C11 core",
+        "100% host_mcu_lite on STM32L475  ·  0 Option Bytes  ·  0 edits to src/  ·  9.5 KB Ed25519 bootloader",
         font=F_BODY,
         fill=MUTED,
     )
 
-    pa = PAI_LOG["policy_a"]
-    pb = PAI_LOG["policy_b"]
-    cl = PAI_LOG["closed_loop"]
-    pa_st = pa["flash"]["status"]
-    pb_st = pb["flash"]["status"]
-    bb = cl["burst_before"]
-    ba = cl["burst_after"]
+    c2 = PAI_OTA_LOG["choice2_hmlc_auth"]
+    c3 = PAI_OTA_LOG["choice3_signed_ota"]
+    fac = PAI_OTA_LOG["factory"]
+    s1 = c2["sense_before"]
+    s2 = c2["sense_after"]
+    sb = c3["valid_slot_b"]
+    rb = c3["iwdg_auto_rollback"]
+    t_rej = c3["tamper_rejected"]
+    w_rej = c3["wrong_key_rejected"]
 
-    # Left Card: Loop A — Plain English -> C11 Policy -> ST-LINK Flash
+    # Left Card: Choice 2 — Authenticated Binary HMLC Control + DLPack
     _rrect(d, [88, 228, 944, 886], 18, fill=CARD, outline=BLUE, width=2)
-    d.text((118, 250), "LOOP A · PLAIN ENGLISH -> C11 -> ST-LINK FLASH", font=F_TINY, fill=BLUE)
+    d.text((118, 250), "CHOICE 2 · AUTHENTICATED HMLC CONTROL (UDP 55102)", font=F_TINY, fill=BLUE)
 
-    # Policy A box
-    _rrect(d, [118, 294, 914, 512], 14, fill=(10, 14, 20), outline=GREEN, width=2)
-    d.text((142, 312), "POLICY A  (compiled & flashed in " + f"{pa['flash']['elapsed_s']:.2f} s)", font=F_SMALL_B, fill=GREEN)
-    _rrect(d, [762, 308, 892, 342], 12, fill=(16, 40, 26), outline=GREEN, width=2)
-    _text_center(d, 827, 325, "ALERT = 0", F_TINY, GREEN)
-    d.text((142, 354), '"416 Hz +-2g, blink LD2 400 ms, tilt > 60 deg"', font=F_MONO, fill=TXT)
-    d.text((142, 396), f"bin: {pa['build']['bin_bytes']:,} B   |   0 compiler warnings", font=F_MONO_SM, fill=MUTED)
-    d.text(
-        (142, 430),
-        f"readback: ctrl1_xl={pa_st['ctrl1_xl']}  ld2={pa_st['ld2']}  tilt={pa_st['tilt']} deg",
-        font=F_MONO_SM,
-        fill=CYAN,
-    )
-    d.text(
-        (142, 464),
-        f"|a|={pa_st['amag']} g   HTS221: {pa_st['temp']} C / {pa_st['rh']} %RH",
-        font=F_MONO_SM,
-        fill=MUTED,
-    )
+    _rrect(d, [118, 294, 914, 524], 14, fill=(10, 14, 20), outline=CYAN, width=2)
+    d.text((142, 312), "SENSOR UPLINK + BINARY HMLC DOWNLINK", font=F_SMALL_B, fill=CYAN)
+    d.text((142, 352), f"Sense 1: {s1['frames']}/10 DLPack  tilt={s1['tilt_mean_deg']:.2f} deg  |a|={s1['amag_mean_g']:.4f}g", font=F_MONO_SM, fill=GREEN)
+    d.text((142, 386), f"HMLC POKE: LD2=BLINK 150ms, IMU=833Hz +-4g -> {c2['imu_ctrl1_after']}", font=F_MONO_SM, fill=TXT)
+    d.text((142, 420), f"Sense 2: {s2['frames']}/10 DLPack  |a|={s2['amag_mean_g']:.4f}g  (errors=0)", font=F_MONO_SM, fill=GREEN)
+    d.text((142, 454), f"Unmodified hml_ctrl_codec.o: 274 B Flash / 0 B RAM", font=F_MONO_SM, fill=MUTED)
+    d.text((142, 488), f"Bootloader: {fac['boot_bytes']:,} B / 32 KB (Ed25519 + SHA-256)", font=F_MONO_SM, fill=BLUE)
 
-    # Animated transition arrow between Policy A and Policy B
-    mid_x = 260
-    arr_col = _mix(MUTED, AMBER, _ease((lt - 0.8) / 0.8))
-    d.line([(mid_x, 522), (mid_x, 560)], fill=arr_col, width=4)
-    d.polygon([(mid_x - 10, 554), (mid_x + 10, 554), (mid_x, 570)], fill=arr_col)
-    d.text((mid_x + 22, 532), "Re-synthesize & re-flash (board unmoved)", font=F_SMALL_B, fill=arr_col)
-
-    # Policy B box
-    pb_alpha = _ease((lt - 1.1) / 0.6)
-    pb_outline = _mix(BORDER, AMBER, pb_alpha)
-    _rrect(d, [118, 578, 914, 796], 14, fill=(10, 14, 20), outline=pb_outline, width=2)
-    d.text((142, 596), "POLICY B  (compiled & flashed in " + f"{pb['flash']['elapsed_s']:.2f} s)", font=F_SMALL_B, fill=AMBER)
-    _rrect(d, [762, 592, 892, 626], 12, fill=(48, 32, 12), outline=AMBER, width=2)
-    _text_center(d, 827, 609, "ALERT = 1", F_TINY, AMBER)
-    d.text((142, 638), '"208 Hz +-4g, blink LD2 250 ms, tilt > 15 deg"', font=F_MONO, fill=TXT)
-    d.text((142, 680), f"bin: {pb['build']['bin_bytes']:,} B   |   CTRL1_XL: 0x60 -> {pb_st['ctrl1_xl']}", font=F_MONO_SM, fill=AMBER)
-    d.text(
-        (142, 714),
-        f"readback: ctrl1_xl={pb_st['ctrl1_xl']}  ld2={pb_st['ld2']} {pb_st['blink_ms']}ms  tilt={pb_st['tilt']} deg",
-        font=F_MONO_SM,
-        fill=CYAN,
-    )
-    d.text(
-        (142, 748),
-        f"|a|={pb_st['amag']} g  (0.122 mg/LSB rescaling verified)",
-        font=F_MONO_SM,
-        fill=GREEN,
-    )
-
-    # Immutable guardrails strip
-    _rrect(d, [118, 814, 914, 862], 12, fill=CARD_ALT, outline=BORDER, width=1)
-    d.text(
-        (138, 827),
-        "Clamps: ODR 104-833Hz | FS 2-16g | blink 50-5000ms | tilt 3-85deg",
-        font=F_MONO_SM,
-        fill=MUTED,
-    )
-
-    # Right Card: Loop B — Live Wi-Fi Closed-Loop (Zero Re-Flash)
-    _rrect(d, [976, 228, W - 88, 886], 18, fill=CARD, outline=GREEN, width=2)
-    d.text((1006, 250), "LOOP B · LIVE WI-FI CLOSED-LOOP (ZERO RE-FLASH)", font=F_TINY, fill=GREEN)
-
-    # Top hardware status strip: CTRL1_XL switch + animated blinking LD2 LED
-    boosted = lt >= 3.2
-    _rrect(d, [1006, 294, W - 118, 382], 14, fill=(10, 14, 20), outline=PURPLE if boosted else BORDER, width=2)
-    reg_txt = "0x58 -> 0x78" if boosted else "0x58 (208 Hz)"
-    reg_col = PURPLE if boosted else CYAN
-    d.text((1030, 310), "LSM6DSL CTRL1_XL (I2C2 0x6A)", font=F_TINY, fill=MUTED)
-    d.text((1030, 336), f"{reg_txt}   {'833 Hz +-4g' if boosted else '208 Hz +-4g'}", font=F_H3, fill=reg_col)
-
-    # Animated blinking LD2 (PB14) circle
-    blink_period = 0.30 if boosted else 0.50
-    led_on = int(lt / blink_period) % 2 == 0
-    cx, cy = W - 196, 338
-    if led_on:
-        d.ellipse([cx - 28, cy - 28, cx + 28, cy + 28], fill=(22, 68, 34))
-        d.ellipse([cx - 18, cy - 18, cx + 18, cy + 18], fill=GREEN, outline=(210, 255, 220), width=2)
-    else:
-        d.ellipse([cx - 18, cy - 18, cx + 18, cy + 18], fill=(28, 36, 32), outline=DIM, width=2)
-    d.text((W - 372, 314), "LD2 (PB14)", font=F_TINY, fill=MUTED)
-    d.text((W - 372, 338), "BLINK 150ms" if boosted else "BLINK 250ms", font=F_SMALL_B, fill=GREEN if led_on else MUTED)
-
-    # Dark live transcript terminal
-    _rrect(d, [1006, 404, W - 118, 796], 14, fill=(10, 14, 20), outline=BORDER, width=2)
-    d.text((1030, 424), f"VERIFIED TRANSCRIPT  ({cl['device_ip']}:{55102}, SPI3 20 MHz)", font=F_TINY, fill=BLUE)
-    term = [
-        ("Sense 1 (HmlDLPackReceiver -> NumPy):", BLUE),
-        (f"  {bb['frames']}/{bb['frames']} frames ({bb['samples']} samples, errors={bb['rx_stats']['errors']})", GREEN),
-        (f"  tilt={bb['tilt_mean_deg']:.2f} deg  |a|={bb['amag_mean_g']:.4f}+/-{bb['amag_std_g']:.4f} g  gyro={bb['gyro_peak_dps']:.2f} dps", TXT),
-        ("", TXT),
-        (f"Decide: {bb['tilt_mean_deg']:.2f} > {cl['tilt_thresh_deg']:.1f} deg -> {cl['decision']}", AMBER),
-        ("TX UDP 55102: ACT:LED2:BLINK:150 -> ACT_OK (150 ms)", CYAN),
-        (f"TX UDP 55102: ACT:IMU:833:4      -> ACT_OK ctrl1_xl={cl['status_after']['ctrl1_xl']}", PURPLE),
-        ("", TXT),
-        ("Sense 2 (post-reconfig, 833 Hz +-4g):", BLUE),
-        (f"  {ba['frames']}/{ba['frames']} frames ({ba['samples']} samples, errors={ba['rx_stats']['errors']}, {ba['rx_elapsed_s']:.2f} s)", GREEN),
-        (f"  tilt={ba['tilt_mean_deg']:.2f} deg  |a|={ba['amag_mean_g']:.4f}+/-{ba['amag_std_g']:.4f} g", TXT),
-        (f"  physics_verified={cl['physics_verified']}  (0.122 mg/LSB OK)", GREEN),
+    _rrect(d, [118, 548, 914, 796], 14, fill=(10, 14, 20), outline=GREEN, width=2)
+    d.text((142, 568), "ON-DEVICE SECURITY REJECTIONS (LIVE WI-FI)", font=F_SMALL_B, fill=GREEN)
+    checks = [
+        (f"Unauthenticated HMLC POKE", f"REJECT ({c2['no_auth_err']})", CORAL),
+        (f"Corrupted HMAC-SHA256 tag", f"REJECT ({c2['bad_mac_err']})", CORAL),
+        (f"Replayed old valid seq #4", f"REJECT ({c2['replay_err']})", AMBER),
+        (f"Valid HMAC + fresh seq #5", f"ACCEPT ({c2['imu_ctrl1_after']})", GREEN),
     ]
-    n_show = int(max(3, min(len(term), (lt / 5.2) * len(term) + 3)))
+    for i, (lbl, badge, col) in enumerate(checks):
+        ry = 614 + i * 42
+        d.text((142, ry), lbl, font=F_MONO_SM, fill=TXT)
+        _rrect(d, [694, ry - 6, 892, ry + 26], 10, fill=CARD_ALT, outline=col, width=2)
+        _text_center(d, 793, ry + 10, badge, F_TINY, col)
+
+    _rrect(d, [118, 814, 914, 862], 12, fill=CARD_ALT, outline=BORDER, width=1)
+    ast = c2["auth_stats"]
+    d.text((142, 827), f"On-chip stats: ok={ast['ok']}  auth_fail={ast['auth_fail']}  replay_fail={ast['replay_fail']}", font=F_MONO_SM, fill=CYAN)
+
+    # Right Card: Choice 3 — Wireless Ed25519 HML1 Dual-Bank A/B OTA + IWDG Rollback
+    _rrect(d, [976, 228, W - 88, 886], 18, fill=CARD, outline=GREEN, width=2)
+    d.text((1006, 250), "CHOICE 3 · WIRELESS ED25519 HML1 A/B OTA (NO USB)", font=F_TINY, fill=GREEN)
+
+    # Top slot state indicator with animated LED
+    rolled = lt >= 4.2
+    _rrect(d, [1006, 294, W - 118, 382], 14, fill=(10, 14, 20), outline=PURPLE if rolled else GREEN, width=2)
+    d.text((1030, 310), "STM32L475 DUAL-BANK FLASH  (1 MB, 0 OPTION BYTES)", font=F_TINY, fill=MUTED)
+    d.text(
+        (1030, 336),
+        "Slot A hang -> IWDG ROLLBACK -> Slot B" if rolled else "Slot A (ver=1) -> wireless -> Slot B (ver=2)",
+        font=F_H3,
+        fill=AMBER if rolled else GREEN,
+    )
+    led_on = int(lt / 0.30) % 2 == 0
+    cx, cy = W - 180, 338
+    if led_on:
+        d.ellipse([cx - 26, cy - 26, cx + 26, cy + 26], fill=(22, 68, 34))
+        d.ellipse([cx - 17, cy - 17, cx + 17, cy + 17], fill=GREEN, outline=(210, 255, 220), width=2)
+    else:
+        d.ellipse([cx - 17, cy - 17, cx + 17, cy + 17], fill=(28, 36, 32), outline=DIM, width=2)
+
+    # Live OTA verification log terminal
+    _rrect(d, [1006, 404, W - 118, 796], 14, fill=(10, 14, 20), outline=BORDER, width=2)
+    d.text((1030, 424), "LIVE WIRELESS OTA & IWDG ROLLBACK TRANSCRIPT", font=F_TINY, fill=BLUE)
+    term = [
+        ("3a. 1-bit tampered firmware (66 HML1 chunks):", BLUE),
+        (f"    {t_rej['total_bytes']:,} B in {t_rej['transfer_s']:.2f}s -> REJECT ({t_rej['err_code']})", CORAL),
+        ("3b. Wrong Ed25519 key (66 HML1 chunks):", BLUE),
+        (f"    {w_rej['total_bytes']:,} B in {w_rej['transfer_s']:.2f}s -> REJECT ({w_rej['err_code']})", CORAL),
+        ("3c. Valid signed Policy B -> Bank 2 Slot B:", BLUE),
+        (f"    {sb['total_bytes']:,} B in {sb['transfer_s']:.2f}s -> TRIAL slot=B iwdg=8s", TXT),
+        (f"    OTA_CONFIRMED slot=B ver=2  ctrl1_xl={sb['ctrl1_xl_after']}", GREEN),
+        (f"    DLPack live: 10/10 frames  |a|={sb['dlpack_after']['amag_mean_g']:.4f}g", GREEN),
+        ("3d. Signed fault-inject HANG -> Slot A:", BLUE),
+        (f"    {rb['push']['total_bytes']:,} B -> TRIAL slot=A -> intentional hang", AMBER),
+        (f"    IWDG fired -> ROLLBACK to slot=B count=1 ({rb['elapsed_s']:.1f}s)", PURPLE),
+        ("    Active Policy B restored cleanly (0 bricks!)", GREEN),
+    ]
+    n_show = int(max(4, min(len(term), (lt / 4.8) * len(term) + 4)))
     for i, (ln, col) in enumerate(term[:n_show]):
         d.text((1030, 456 + i * 27), ln, font=F_MONO_SM, fill=col)
 
-    # Bottom honest scope strip
-    _rrect(d, [1006, 814, W - 118, 862], 12, fill=(38, 28, 14), outline=AMBER, width=1)
-    d.text(
-        (1030, 827),
-        "Benchtop prototype: local ST-LINK flash + unauth LAN UDP 55102",
-        font=F_MONO_SM,
-        fill=AMBER,
-    )
+    _rrect(d, [1006, 814, W - 118, 862], 12, fill=(16, 40, 26), outline=GREEN, width=1)
+    d.text((1030, 827), "Private keys gitignored (.keys/) | Placeholder in repo only", font=F_MONO_SM, fill=GREEN)
 
 
 def _scene_8(d: ImageDraw.ImageDraw, lt: float, dur: float) -> None:

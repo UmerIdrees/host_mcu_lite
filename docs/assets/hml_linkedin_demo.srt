@@ -60,13 +60,13 @@ CNN accuracy, plus real STM32 IMU replay.
 
 13
 00:01:06,000 --> 00:01:11,500
-Physical AI on real STM32: plain English generates C11 policy,
-compiles, flashes in 6.1s & verifies CTRL1_XL.
+100% host_mcu_lite on STM32: DLPack uplink + HMAC-SHA256 HMLC
+control rejects spoofed & replayed commands.
 
 14
 00:01:11,500 --> 00:01:17,000
-Closed-loop Wi-Fi DLPack senses 48.4° tilt, blinks LD2 at 150 ms &
-boosts LSM6DSL live to 833 Hz ±4 g (0x78).
+9.5 KB Ed25519 bootloader: wireless HML1 OTA rejects tampered images
+& auto-rolls back on crash via 8s IWDG.
 
 15
 00:01:17,000 --> 00:01:21,500

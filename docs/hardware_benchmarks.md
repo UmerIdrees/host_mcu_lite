@@ -8,11 +8,12 @@ Measured results from physical hardware runs (**no simulations, no loopback clai
 
 | Target | Details |
 | :--- | :--- |
-| **MCU Sender (Real Silicon)** | **ESP8266EX / Ai-Thinker ESP-12F**, CH340 USB (`1a86:7523`), 4 MB flash, 26 MHz crystal, **MicroPython v1.29.0** (`2026-08-24`), table-driven `@micropython.viper` CRC-16/CCITT (2 KB native-code buffer; `~6.6 KB` free SDK C heap, `~20–33 KB` free GC heap). |
-| **MCU Network Path** | Shared 2.4 GHz Wi-Fi LAN → VirtualBox NAT (`enp0s3` `10.0.2.15/24`) with UDP hole-punching (`55101` ↔ `55102`) → Ubuntu 26.04 LTS x86_64 host receiver (`hml_host` C11 / `HmlDLPackReceiver` Python). |
+| **STM32 MCU Sender (Real Silicon — Native C11 `src/`)** | **STMicroelectronics `B-L475E-IOT01A`** (`STM32L475VGT6`, ARM Cortex-M4F @ **80 MHz**, 1 MB Flash, 96 KB SRAM1 + 32 KB SRAM2) + **Inventek `ISM43362-M3G-L44-SPI`** (`C3.5.2.5.STM`, 802.11 b/g/n) on **SPI3 @ 20 MHz**. Zero-SDK bare-metal C11 firmware (`arm-none-eabi-gcc 14.2.1 -Os`) linking the **6 unmodified `host_mcu_lite` C11 files** (`hml_stream.c`, `hml_transport.c`, `hml_protocol.c`, `hml_crc.c`, `hml_udp.c`, `hml_rocev2.c`; `74,096 B` free SRAM1 heap at idle). |
+| **ESP8266 MCU Sender (Real Silicon — MicroPython+Viper)** | **ESP8266EX / Ai-Thinker ESP-12F**, CH340 USB (`1a86:7523`), 4 MB flash, 26 MHz crystal, **MicroPython v1.29.0** (`2026-08-24`), table-driven `@micropython.viper` CRC-16/CCITT (2 KB native-code buffer; `~6.6 KB` free SDK C heap, `~20–33 KB` free GC heap). |
+| **MCU Network Path** | Shared 2.4 GHz Wi-Fi LAN → VirtualBox NAT (`enp0s3` `10.0.2.15/24`) with UDP hole-punching (`55101`/`14791` ↔ `55102`) → Ubuntu 26.04 LTS x86_64 host receiver (`hml_host` C11 / `hml_host_roce` C11 / `HmlDLPackReceiver` Python). |
 | **GPU Host (Manual Colab Run)** | **Google Colab NVIDIA Tesla T4** (15,360 MiB VRAM, Driver `580.82.07`, **CUDA `13.0`**), Python 3.13, PyTorch CUDA, `HmlDLPackReceiver(tier="auto")` (`gpu_indirect`, `kDLCUDA`). *(Note: automated GitHub Actions CI remains CPU-only.)* |
 
-Reproduce the ESP8266EX measurements with [examples/esp8266_micropython/upload_and_bench.py](../examples/esp8266_micropython/upload_and_bench.py), and the T4 GPU run with [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipynb).
+Reproduce the STM32L475VGT6 C11 measurements with [examples/stm32l475_wifi/flash_and_bench.py](../examples/stm32l475_wifi/flash_and_bench.py), the ESP8266EX measurements with [examples/esp8266_micropython/upload_and_bench.py](../examples/esp8266_micropython/upload_and_bench.py), and the T4 GPU run with [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipynb).
 
 ---
 
@@ -147,7 +148,99 @@ Viper golden vectors verified on ESP8266EX: `CRC-16=0x29B1`, `IEEE CRC-32=0xCBF4
 
 ---
 
-## 7. Manual Google Colab NVIDIA Tesla T4 GPU Run (2026-12-27)
+## 7. Real STM32L475VGT6 (`B-L475E-IOT01A`) Native C11 + Wi-Fi Full Benchmark (2026-12-29)
+
+Physical **STM32L475VGT6** (ARM Cortex-M4F @ 80 MHz) running a zero-SDK bare-metal C11 firmware ([examples/stm32l475_wifi/](../examples/stm32l475_wifi/)) that links the **unmodified `host_mcu_lite` C11 sources** (`src/core/hml_stream.c`, `src/core/hml_transport.c`, `src/protocol/hml_protocol.c`, `src/protocol/hml_crc.c`, `src/transports/udp/hml_udp.c`, `src/transports/rocev2/hml_rocev2.c`) directly over the onboard **Inventek ISM43362-M3G-L44** 802.11 b/g/n SPI3 Wi-Fi module (`C3.5.2.5.STM`, flashed via ST-LINK/V2.1 `DIS_L4IOT`).
+
+### 7.1 Measured Cortex-M4F Code Footprint (`arm-none-eabi-gcc 14.2.1 -Os`)
+
+| Object (`-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -Os`) | `.text` (Flash) | `.data` | `.bss` (RAM) |
+| :--- | ---: | ---: | ---: |
+| `src/core/hml_stream.o` | `416 B` | `0 B` | `0 B` |
+| `src/core/hml_transport.o` | `160 B` | `0 B` | `32 B` |
+| `src/protocol/hml_protocol.o` | `692 B` | `0 B` | `0 B` |
+| `src/protocol/hml_crc.o` | `104 B` | `0 B` | `0 B` |
+| `src/transports/udp/hml_udp.o` | `430 B` | `0 B` | `0 B` |
+| **Core + Protocol + T0 UDP Subtotal** | **`1,802 B`** | **`0 B`** | **`32 B`** |
+| `src/transports/rocev2/hml_rocev2.o` *(incl. 1 KB CRC-32 LUT)* | **`3,711 B`** | `0 B` | `12 B` |
+| Full standalone firmware (`stm32l475_hml_wifi.elf`, incl. newlib-nano, `sinf`, SPI3/ISM43362, CLI) | `48,188 B` | `576 B` | `40,016 B` *(incl. 24 KB heap/stack reserve; `74,096 B` free SRAM1 at idle)* |
+
+### 7.2 On-Silicon 80 MHz DWT Cycle-Exact Microbenchmarks
+
+Golden vectors verified on physical STM32L475VGT6: `hml_crc16("123456789") = 0x29B1`, `hml_crc32_ieee("123456789") = 0xCBF43926`, `HML_ROCE_ICRC_SEED = 0xDEBB20E3`.
+
+| Unmodified C11 Function | Payload | Cycles @ 80 MHz | Time | Throughput |
+| :--- | ---: | ---: | ---: | ---: |
+| `hml_proto_frame_fill()` (28 B header + header CRC-16) | `1,024 / 1,428 B` | `2,119` | **`26.49 µs`** | — |
+| `hml_crc16()` (compact 104 B bit-by-bit loop) | `1,024 B` | `74,835` | `935.4 µs` | `1.09 MB/s` |
+| `hml_crc16()` (compact 104 B bit-by-bit loop) | `1,428 B` | `104,348` | `1,304.3 µs` | `1.09 MB/s` |
+| `hml_crc32_ieee()` (compact bit-by-bit loop) | `1,024 B` | `57,415` | `717.7 µs` | `1.43 MB/s` |
+| `hml_crc32_ieee()` (compact bit-by-bit loop) | `1,428 B` | `80,056` | `1,000.7 µs` | `1.43 MB/s` |
+| **`hml_roce_build_datagram()`** *(IPv4+UDP+BTH+RETH+memcpy+256-LUT Annex A17 ICRC)* | **`1,024 B`** (`1,084 B` wire) | **`20,346`** | **`254.3 µs`** | **`4.03 MB/s`** |
+
+### 7.3 Live STM32L475VGT6 → Host Sensor E2E & DLPack Verification
+
+| Receiver | Frames OK | Loss | Verification |
+| :--- | ---: | ---: | :--- |
+| **C11 `hml_host`** (`20 × 1,024 B`, `256 × float32` Cortex-M4F `sinf`) | **20 / 20** (`20,480 B`) | **0.00%** | `waveform_ok=True`, `max_abs_err=0.000012`, `anom_peak=3.492`, `gaps=0`, `crc_fail=0`, `tx=57.97 KB/s` |
+| **Python `HmlDLPackReceiver --live`** (`--tier cpu`) | **20 / 20** (`20,480 B`) | **0.00%** | `PASS: frames=20 bytes=20480 errors=0 active_tier=cpu elapsed_ms=1454.3` |
+
+*(SPI3 clock scaling check before the full run: raising SPI3 from `10 MHz` to `20 MHz` boosted `HML 4,096 B × 40` from `356.35 KB/s` to `419.95 KB/s` (`+17.8%`) and `RoCEv2 2,501 B × 40` from `340.40 KB/s` to `405.37 KB/s` (`+19.1%`) with `retries=0, err=0`. All runs below used `20 MHz` SPI3.)*
+
+### 7.4 Full T0 HML v1 UDP vs. Plain Raw UDP Sweep & Sustained Soaks (`20 MHz` SPI3, `task-3037`)
+
+| Frame Size | Protocol | `sleep_ms` | Frames OK | Loss % | Frags / Dgrams | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `gaps` / `crc` / `proto` | MCU Retries / Errs |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 B | **HML v1 (C11)** | `0 ms` | **`250 / 250`** | **0.00%** | `250 / 250` | `393.1` | **`393.08 KB/s`** | **`3.403 Mbps`** | `3.97%` | **`0 / 0 / 0`** | `0 / 0` |
+| 1,024 B | Raw UDP | `0 ms` | `250 / 250` | **0.00%** | `250 / 250` | `641.0` | **`646.03 KB/s`** | **`5.436 Mbps`** | — | n/a | `0 / 0` |
+| 4,096 B | **HML v1 (C11)** | `20 ms` | `150 / 150` | **0.00%** | `450 / 450` | `103.9` | `138.57 KB/s` | `1.183 Mbps` | `0.86%` | **`0 / 0 / 0`** | `0 / 0` |
+| 4,096 B | **HML v1 (C11)** | `10 ms` | `150 / 150` | **0.00%** | `450 / 450` | `158.5` | `211.27 KB/s` | `1.804 Mbps` | `1.36%` | **`0 / 0 / 0`** | `0 / 0` |
+| 4,096 B | **HML v1 (C11)** | `5 ms` | `145 / 150` | `3.33%` | `444 / 450` | `201.6` | `268.15 KB/s` | `2.290 Mbps` | `2.26%` | `0 / 0 / 0` | `42 / 0` |
+| 4,096 B | **HML v1 (C11)** | `2 ms` | `148 / 150` | `1.33%` | `447 / 450` | `270.6` | `359.22 KB/s` | `3.068 Mbps` | `2.28%` | `1 / 0 / 0` | `0 / 0` |
+| 4,096 B | **HML v1 (C11)** | `0 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `314.9` | **`419.87 KB/s`** | **`3.586 Mbps`** | `2.93%` | **`0 / 0 / 0`** | `0 / 0` |
+| 4,096 B | Raw UDP | `10 ms` | `150 / 150` | **0.00%** | `450 / 450` | `200.9` | `269.43 KB/s` | `2.252 Mbps` | — | n/a | `0 / 0` |
+| 4,096 B | Raw UDP | `0 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `532.5` | **`714.22 KB/s`** | **`5.970 Mbps`** | — | n/a | `0 / 0` |
+| 9,000 B | **HML v1 (C11)** | `20 ms` | `80 / 80` | **0.00%** | `560 / 560` | `171.8` | `215.68 KB/s` | `1.847 Mbps` | `1.99%` | **`0 / 0 / 0`** | `0 / 0` |
+| 9,000 B | **HML v1 (C11)** | `10 ms` | `80 / 80` | **0.00%** | `560 / 560` | `226.7` | `284.67 KB/s` | `2.437 Mbps` | `2.11%` | **`0 / 0 / 0`** | `0 / 0` |
+| 9,000 B | **HML v1 (C11)** | `0 ms` | **`80 / 80`** | **0.00%** | `560 / 560` | `330.6` | **`415.07 KB/s`** | **`3.554 Mbps`** | `2.25%` | **`0 / 0 / 0`** | `0 / 0` |
+| 9,000 B | Raw UDP | `20 ms` | `80 / 80` | **0.00%** | `560 / 560` | `220.4` | `278.43 KB/s` | `2.330 Mbps` | — | n/a | `0 / 0` |
+| 9,000 B | Raw UDP | `0 ms` | `79 / 80` | `1.25%` | `558 / 560` | `553.6` | `699.10 KB/s` | `5.851 Mbps` | — | n/a | `0 / 0` |
+| **`HML_SOAK` `4,096 B`** | **HML v1 (C11)** | `0 ms` (`14.30 s`) | **`1,498 / 1,500`** | **`0.13%`** | **`4,497 / 4,500`** | **`314.6`** | **`419.17 KB/s`** | **`3.580 Mbps`** | **`2.88%` / `20,844 KB`** | `1` / **`0 / 0`** | **`0 / 0`** (`heap_free=72,296 B`) |
+| **`RAW_SOAK` `4,096 B`** | Raw UDP | `0 ms` (`8.47 s`) | `1,495 / 1,500` | `0.33%` | `4,492 / 4,500` | `530.5` | **`711.50 KB/s`** | **`5.947 Mbps`** | — | n/a | `7 / 2` |
+
+### 7.5 Live STM32L475VGT6 T1a IBTA Annex A17 RoCEv2 (`src/transports/rocev2/hml_rocev2.c`, `20 MHz` SPI3)
+
+| Test (`PMTU=1024`) | Frames OK | Loss % | Pkts Recv | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `icrc` / `proto` / `gaps` / `bad_crc` / `bad_len` | MCU Retries / Errs |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Live `.pcap` (`2 × 2,501 B`, `zlib.crc32`) | **2 / 2** | **0.00%** | **8 / 8** | — | — | — | — | `8/8` independent ICRC **[OK]** (`PadCnt=3`, `0x2B ImmDt`) | `0 / 0` |
+| `2,501 B` (`PadCnt=3`, `sl=0 ms`) | **`100 / 100`** | **0.00%** | **`400 / 400`** | **`664.5`** | **`405.71 KB/s`** | **`3.791 Mbps`** | `4.68%` | **`0 / 0 / 0 / 0 / 0`** | `0 / 0` |
+| `4,096 B` (`sl=10 ms`) | **`150 / 150`** | **0.00%** | **`750 / 750`** | `273.1` | `218.50 KB/s` | `1.982 Mbps` | `2.21%` | **`0 / 0 / 0 / 0 / 0`** | `0 / 0` |
+| `4,096 B` (`sl=5 ms`) | `141 / 150` | `6.00%` | `709 / 750` | `335.4` | `266.79 KB/s` | `2.422 Mbps` | `2.04%` | **`0 / 0 / 0 / 0 / 0`** | `90 / 62` |
+| `4,096 B` (`sl=0 ms`) | `146 / 150` | `2.67%` | `732 / 750` | **`516.2`** | **`409.73 KB/s`** | **`3.720 Mbps`** | `3.03%` | **`0 / 0 / 0 / 0`** / `1` | `46 / 28` |
+| `9,000 B` (`sl=10 ms`) | `77 / 80` | `3.75%` | `775 / 800` | `328.4` | `284.64 KB/s` | `2.563 Mbps` | `1.60%` | **`0 / 0 / 0 / 0`** / `1` | `50 / 39` |
+| `9,000 B` (`sl=0 ms`) | `51 / 80` | `36.25%` | `523 / 800` | `259.8` | `201.81 KB/s` | `1.836 Mbps` | `1.69%` | **`0 / 0 / 0 / 0`** / `8` | `491 / 407` |
+| **`ROCE_SOAK` `4,096 B` (`sl=0 ms`, `11.46 s`)** | `845 / 1,000` | `15.50%` | **`4,259 / 5,000`** | `371.5` | **`289.89 KB/s`** | **`2.636 Mbps`** | **`1.59%` / `21,100 KB`** | **`0 / 0 / 0 / 0`** / `30` | `1,785 / 1,163` (`heap_free=70,600 B`) |
+
+> **Why `bad_len=30` with `bad_crc=0` & `icrc_err=0` in `ROCE_SOAK`:** Under sustained `~500 pps` `sl=0` saturation, the ISM43362 SPI Wi-Fi queue occasionally returned TX errors (`err=1,163`) on a middle `1,024 B` fragment; `hml_rocev2.c` did not advance `frame_bytes` or `PSN` on the failed fragment, and when the final fragment + EOF metadata succeeded, `roce_emit_meta()` wrote the exact shorter byte count + matching IEEE CRC-32 (`bad_crc=0`), allowing `hml_host_roce` to flag all 30 truncated frames via `bad_len` with **zero silent corruption**. At `sl=10 ms` (`4,096 B × 150`) and `2,501 B × 100 sl=0`, loss, `bad_len`, `bad_crc`, `icrc_err`, and `proto_err` were all **`0`**.
+>
+> **Hardware `NVIC_SystemReset()` finding:** In Suite F, the STM32 cleanly emitted `20/20` frames (`crc_fail=0, proto_fail=0`), performed a real `NVIC_SystemReset()`, and rejoined Wi-Fi (`rejoined=True`), but unsolicited post-reboot `DIRECT_HML` (`P6=1` client mode) was dropped by VirtualBox NAT because `ISM43362 C3.5.2.5.STM` ignores `P2=55102` on the wire in `P6=1` client mode (only `P5=1` server mode preserves source port `55102`).
+
+### 7.6 Physical MCU Side-by-Side Summary (`78,245` Combined Live Wi-Fi Packets)
+
+| Metric | **STM32L475VGT6 (`B-L475E-IOT01A`, Native C11 `src/`)** | **ESP8266EX (`ESP-12F`, MicroPython + Viper)** |
+| :--- | :--- | :--- |
+| **Sender Implementation** | **Unmodified C11 `src/` core + UDP + RoCEv2** (`1,802 B` T0 / `3,711 B` RoCEv2) | Wire-compatible MicroPython v1.29.0 + Viper CRC (`2 KB` native buf) |
+| **Peak `4,096 B` T0 HML v1** | **`419.87 KB/s`** (`3.586 Mbps`, **`0.00%` loss**) | `332.7 KB/s` (`2.842 Mbps`, `0.67%` loss) |
+| **Sustained `4,096 B` HML Soak (`sl=0`)** | **`419.17 KB/s`** (**`0.13%` loss**, `1,498/1,500`, `0` MCU errs) | `197.71 KB/s` (`16.53%` loss, `1,252/1,500`) |
+| **Peak `9,000 B` T0 HML v1 (`sl=0`)** | **`415.07 KB/s`** (**`0.00%` loss**, `80/80`) | `113.5 KB/s` (`43.75%` loss, `45/80`) |
+| **Peak `4,096 B` Raw UDP Baseline** | **`714.22 KB/s`** (`5.970 Mbps`, `0.00%` loss; soak `711.5 KB/s`, `0.33%` loss) | `543.0 KB/s` (`4.539 Mbps`, `0.67%` loss; soak `318.1 KB/s`, `15.05%` loss) |
+| **Peak T1a RoCEv2 (`4,096 B / 2,501 B`)** | **`409.73 KB/s`** (`3.72 Mbps`) / **`405.71 KB/s`** (`664.5 pps`, **`0.00%` loss**) | `145.7–154.3 KB/s` (`1.32 Mbps`, `184.3 pps`) |
+| **Sustained `4,096 B` RoCEv2 Soak (`sl=0`)** | **`289.89 KB/s`** (`2.636 Mbps`, `4,259/5,000` pkts, `0 icrc_err / 0 bad_crc`) | `126.69 KB/s` (`1.155 Mbps`, `7,219/7,500` pkts, `0 icrc_err / 0 bad_crc`) |
+| **Live Packets Verified (`0` silent corruption)** | **`23,635`** (`8,719` HML + `8,156` RoCEv2 + `6,760` Raw) | **`54,610`** (`26,549` HML + `20,310` RoCEv2 + `7,751` Raw) |
+
+---
+
+## 8. Manual Google Colab NVIDIA Tesla T4 GPU Run (2026-12-27)
 
 Running [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipynb) on a free Google Colab **Tesla T4** (`Driver 580.82.07`, `CUDA 13.0`, Python 3.13):
 
@@ -160,8 +253,8 @@ Running [notebooks/hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipy
 
 ---
 
-## 8. Honest Caveats
+## 9. Honest Caveats
 
-- The ESP8266EX run exercises the **MicroPython + Viper wire-compatible HML v1 and T1a RoCEv2 senders** (`examples/esp8266_micropython/`), **not** the C ESP-IDF (`ports/esp_idf/`) or FreeRTOS+lwIP (`ports/freertos_lwip/`) ports. Those C ports remain cross-compiled and awaiting physical **ESP32 / STM32** silicon.
-- Wi-Fi numbers include a **VirtualBox NAT** hop on a shared 2.4 GHz network, which adds jitter compared to direct LAN or wired Ethernet.
+- **Native C11 `src/` is now proven on physical STM32L475VGT6 silicon** (`examples/stm32l475_wifi/`, linking `src/core/`, `src/protocol/`, `src/transports/udp/`, and `src/transports/rocev2/` unmodified over ISM43362 SPI Wi-Fi). The **ESP8266EX** run exercises the MicroPython + Viper wire-compatible senders (`examples/esp8266_micropython/`). The **RTOS C ports** (`ports/esp_idf/` and `ports/freertos_lwip/`) remain cross-compiled in CI (`-Os -Werror`) and awaiting physical ESP32 / FreeRTOS Ethernet silicon.
+- Wi-Fi numbers include a **VirtualBox NAT** hop on a shared 2.4 GHz network, which adds jitter compared to direct LAN or wired Ethernet, and `hml_crc16()` in `src/protocol/hml_crc.c` intentionally uses a 104 B bit-by-bit loop (`1.09 MB/s` @ 80 MHz) to minimize Flash — explaining why `HML` reaches `~420 KB/s` vs. `~714 KB/s` plain Raw UDP on STM32L475.
 - The **Tesla T4 GPU** run was executed manually in Google Colab (single-container loopback UDP, `gpu_indirect`); **automated CI remains CPU-only**, and **physical ConnectX / `nvidia-peermem` GPUDirect RDMA** remains untested.

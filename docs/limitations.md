@@ -101,9 +101,15 @@ host-buildable stub:
   by `tests/m5_ports/check_mcu_ports_compile.sh` (run in CI), alongside 5
   multi-vendor Cortex-M Renode ELFs and an ESP-IDF v5 + Wokwi project in
   `examples/esp32_sender/`.
-* **Neither port has been flashed or benchmarked on physical ESP32/STM32 silicon.**
-* **No measured task stack depths, hardware throughput, latency, or power figures
-  exist for any MCU port.**
+* **Real ESP8266EX (ESP-12F) Wi-Fi testing is recorded** in
+  [hardware_benchmarks.md](hardware_benchmarks.md) (`examples/esp8266_micropython/`,
+  MicroPython v1.29.0 + Viper CRC: `12,903` live HML v1 fragments, `0 crc_fail / 0 proto_fail`,
+  `20/20` C11 `hml_host` & `20/20` Python DLPack, `306–329 KB/s` peak burst vs.
+  `531–588 KB/s` raw UDP, `155.7 KB/s` sustained 50.6 s at `1.01%` TX `ENOMEM` loss).
+* **Neither C port (`ports/esp_idf/`, `ports/freertos_lwip/`) has been flashed
+  or benchmarked on physical ESP32/STM32 silicon.**
+* **No measured C-port task stack depths, ESP32/STM32 throughput, latency, or
+  power figures exist yet.**
 
 Also: the FreeRTOS raw-PCB RX queue defaults to **8 datagrams** (~11 KiB,
 configurable at compile time via `HML_PORT_FREERTOS_RXQ_LEN`), locks all

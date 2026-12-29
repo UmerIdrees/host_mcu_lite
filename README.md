@@ -29,6 +29,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | **MCU Footprint (ARM Cortex-M4 `-Os`)** | **1,804 B Flash / 32 B `.bss`** sender core (`12,404 B` full lib + `756 B` ESP-IDF / `844 B` FreeRTOS ports; excludes RTOS/lwIP/Wi-Fi stack) | `bash tests/m5_ports/check_mcu_ports_compile.sh` |
 | **Memory Safety & Test Suite** | **73 CTest** (`65 pass, 8 Renode skip`) · **ASan+UBSan+LSan 100% pass** · **17 fuzz/soak tests** · zero warnings under strict `-Wall -Wextra -Wpedantic -Wshadow -Wnull-dereference -Wformat=2 -Werror` | `ctest --test-dir build --output-on-failure` |
+| **Real ESP8266EX Wi-Fi Benchmark** | **12,903 live HML v1 frags**, **`0` `crc_fail` / `0` `proto_fail`** · `20/20` C11 `hml_host` & `20/20` Python DLPack (`0%` loss) · `306–329 KB/s` burst vs. `531–588 KB/s` raw UDP · `155.7 KB/s` sustained 50.6 s (`1.01%` TX `ENOMEM` loss) · Viper CRC **264–286×** | [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md) |
+| **Live GPU DLPack (Manual Colab T4)** | **`200/200` frames** (`4,096 B`, `gpu_indirect`, `kDLCUDA`), **`errors=0`**, **`100.0%` CNN accuracy** (manual Colab run; automated CI is CPU-only) | [hml_colab_gpu_demo.ipynb](notebooks/hml_colab_gpu_demo.ipynb) |
 | **Live Emulated MCU -> TAP -> DLPack E2E** | **STM32F767ZI** (Synopsys MAC + lwIP 2.2.1) -> Linux `tap0` -> **`4/4` C++ Holoscan & `4/4` Python DLPack** frames (real kernel ARP, zero mocks) | `./renode/scripts/run_renode_tap_live_e2e.sh` |
 | **Experimental RoCEv2 Wire Interop** | Verified live against **Linux 6.18 `rdma_rxe`** (`--wire udp` & `--wire raw`, `7,503/7,503 B`, `0` errors) + Wireshark PCAP export | `sudo ./host/soft_roce/run_lab.sh` |
 
@@ -72,14 +74,14 @@ Run the receiver and sender in two terminals (`--clock-synced` enables same-host
 Also included:
 - **Zero-heap static-buffer reassembly:** `./build/examples/hello/hello_hml` ([examples/hello/hello_hml.c](examples/hello/hello_hml.c))
 - **ESP32 Wi-Fi UDP sender (ESP-IDF v5 + Wokwi):** [examples/esp32_sender/](examples/esp32_sender/README.md)
-- **Manual Colab T4 GPU notebook (untested in CI):** [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb)
+- **Colab T4 GPU notebook (verified manually 2026-12-27; CI is CPU-only):** [Open in Google Colab](https://colab.research.google.com/github/UmerIdrees/host_mcu_lite/blob/main/notebooks/hml_colab_gpu_demo.ipynb)
 - **6-way matrix & bridge lifecycle:** `./tests/matrix/test_6way_matrix.sh` and `./build/src/bridge/hml_bridge_demo --lifecycle`
 
 ## What This Is Not
 
 - **Independent MIT project** — not an NVIDIA product, not a stock Holoscan drop-in, and implements none of `hololink`, BOOTP, ECB, or `DataChannel`.
-- **No physical ESP32/STM32 silicon benchmarks yet** — the real ESP-IDF and FreeRTOS+lwIP ports cross-compile cleanly under `-Werror`, and live UDP works in Renode, but physical board bring-up is the next step.
-- **No physical GPU or ConnectX RDMA NIC tested in CI** — automated CI is CPU-only (`kDLCPU`); CUDA GPU-Indirect (`kDLCUDA`) compiles conditionally when `<cuda_runtime.h>` is present, and RoCEv2 is verified live on Linux `rdma_rxe`, not physical ConnectX silicon.
+- **ESP32/STM32 C-port silicon benchmarks are still pending** — real **ESP8266EX (ESP-12F)** Wi-Fi hardware is now tested via MicroPython + Viper CRC ([docs/hardware_benchmarks.md](docs/hardware_benchmarks.md)), and the C ESP-IDF / FreeRTOS+lwIP ports cross-compile cleanly under `-Werror` and run live in Renode, but physical ESP32/STM32 C-port bring-up is the next step.
+- **No GPU or ConnectX RDMA NIC in CI** — automated CI is CPU-only (`kDLCPU`). CUDA GPU-Indirect (`kDLCUDA`) was verified manually on a Google Colab Tesla T4 (`200/200` frames, `0` errors), and RoCEv2 is verified live on Linux `rdma_rxe`, not physical ConnectX / `nvidia-peermem` GPUDirect RDMA.
 - **No control-plane authentication or encryption yet** — UDP control port `55102` is for trusted links only (see [docs/control_security.md](docs/control_security.md)).
 - **Default heap reassembly targets host RAM** — `hml_reasm_open()` allocates host-sized buffers; constrained MCUs should use the `1,804 B` sender profile or caller-supplied static buffers via `hml_reasm_open_buffers()`.
 
@@ -94,6 +96,7 @@ See [docs/limitations.md](docs/limitations.md) for the complete list of hard lim
 | **Build, CLI, Testing, Fuzzing & Soak** | [docs/testing.md](docs/testing.md) · [docs/fuzzing.md](docs/fuzzing.md) · [docs/soak.md](docs/soak.md) |
 | **Install & Packaging** | [docs/install.md](docs/install.md) |
 | **Server Bring-Up, GPU Pipeline & Soft-RoCE Lab** | [docs/server_bringup_guide.md](docs/server_bringup_guide.md) · [docs/gpu_host_pipeline.md](docs/gpu_host_pipeline.md) · [docs/soft_roce_lab.md](docs/soft_roce_lab.md) |
+| **Real Hardware Benchmarks** | [docs/hardware_benchmarks.md](docs/hardware_benchmarks.md) · [examples/esp8266_micropython/README.md](examples/esp8266_micropython/README.md) |
 | **MCU Porting & ESP32 Sender** | [docs/porting.md](docs/porting.md) · [examples/esp32_sender/README.md](examples/esp32_sender/README.md) |
 | **Renode Emulation** | [docs/renode.md](docs/renode.md) · [docs/renode_multi_vendor.md](docs/renode_multi_vendor.md) |
 | **Limitations, Latency & Security** | [docs/limitations.md](docs/limitations.md) · [docs/latency.md](docs/latency.md) · [docs/control_security.md](docs/control_security.md) |

@@ -248,6 +248,20 @@ Bare-metal `I2C2` (`PB10`/`PB11`, 400 kHz @ 80 MHz PCLK1, [lsm6dsl_hts221.c](../
 | **Peak `4,096 B` Raw UDP Baseline** | **`714.22 KB/s`** (`5.970 Mbps`, `0.00%` loss; soak `711.5 KB/s`, `0.33%` loss) | `543.0 KB/s` (`4.539 Mbps`, `0.67%` loss; soak `318.1 KB/s`, `15.05%` loss) |
 | **Peak T1a RoCEv2 (`4,096 B / 2,501 B`)** | **`409.73 KB/s`** (`3.72 Mbps`) / **`405.71 KB/s`** (`664.5 pps`, **`0.00%` loss**) | `145.7–154.3 KB/s` (`1.32 Mbps`, `184.3 pps`) |
 | **Sustained `4,096 B` RoCEv2 Soak (`sl=0`)** | **`289.89 KB/s`** (`2.636 Mbps`, `4,259/5,000` pkts, `0 icrc_err / 0 bad_crc`) | `126.69 KB/s` (`1.155 Mbps`, `7,219/7,500` pkts, `0 icrc_err / 0 bad_crc`) |
+
+### 7.7 Live Physical AI Benchtop Demo (`physical_ai_agent.py --demo-all`, `2026-12-29`)
+
+Verified end-to-end on physical **`STM32L475VGT6` (`B-L475E-IOT01A`)** with zero edits to `src/` or `include/` (isolated C11 `hml_*.o` sizes unchanged at **`1,802 B` Flash / `32 B` `.bss`** T0 UDP and **`3,711 B` Flash / `12 B` `.bss`** T1a RoCEv2; full transcript in [physical_ai_demo_log.json](../examples/stm32l475_wifi/data/physical_ai_demo_log.json)):
+
+| Stage | Action / Command | Measured Silicon Result | Hardware Verification |
+| :--- | :--- | :--- | :--- |
+| **Policy A (NL → Flash)** | `"Read LSM6DSL at 416 Hz +-2g, blink LD2 at 400 ms when tilt exceeds 60 degrees"` | Built `55,512 B` `.bin` (`0` compiler warnings), flashed in **`7.84 s`** | `ctrl1_xl=0x60` (`416 Hz ±2 g`), `ld2=OFF`, **`alert=0`**, `tilt=48.48°`, `\|a\|=1.0160 g`, `16.97 °C`, `68.87 %RH` |
+| **Policy B (NL → Re-Flash)** | `"Read LSM6DSL at 208 Hz +-4g, blink LD2 at 250 ms when board tilt exceeds 15 degrees"` | Built `55,504 B` `.bin` (`0` compiler warnings), flashed in **`6.10 s`** | `ctrl1_xl=0x58` (`208 Hz ±4 g`), `ld2=BLINK 250 ms`, **`alert=1`**, `tilt=48.28°`, `\|a\|=1.0172 g` (`0.122 mg/LSB` rescaling OK) |
+| **Closed-Loop Sense 1 (Wi-Fi)** | `IMU:10:64` → Python `HmlDLPackReceiver` (`SPI3` 20 MHz) | **`10/10` frames** (`640` samples, `15,360 B`, `errors=0`, `3.81 s`) | `tilt=48.37°`, `\|a\|=1.0159 ± 0.0018 g`, `gyro_peak=3.51 dps` |
+| **Decide & Actuate (Wi-Fi UDP)** | `ACT:LED2:BLINK:150` + `ACT:IMU:833:4` over port `55102` | `ACT_OK ld2=BLINK blink_ms=150 guard=0` · `ACT_OK imu_odr=833 imu_fs=4 ctrl1_xl=0x78` | Live `ACT:STATUS` readback confirmed **`ctrl1_xl=0x78`** (`833 Hz ±4 g`), `ld2=BLINK 150 ms` |
+| **Closed-Loop Sense 2 (Wi-Fi)** | `IMU:10:64` → Python `HmlDLPackReceiver` (post-reconfig) | **`10/10` frames** (`640` samples, `15,360 B`, `errors=0`, `1.60 s`) | `tilt=48.16°`, **`\|a\|=1.0195 ± 0.0029 g`** (`physics_verified=true`) |
+
+> **Honest scope note:** Policy synthesis uses a deterministic natural-language parser + local ST-LINK mass-storage flashing (`DIS_L4IOT`) rather than an LLM + remote signed A/B OTA, and UDP port `55102` is unauthenticated (trusted bench LAN only). Immutable hardware bounds (`ODR ∈ {104,208,416,833} Hz`, `FS ∈ {2,4,8,16} g`, `blink ∈ [50,5000] ms`, `tilt ∈ [3.0,85.0]°`) are enforced on both host and MCU.
 | **Live Packets Verified (`0` silent corruption)** | **`23,635`** (`8,719` HML + `8,156` RoCEv2 + `6,760` Raw) | **`54,610`** (`26,549` HML + `20,310` RoCEv2 + `7,751` Raw) |
 
 ---

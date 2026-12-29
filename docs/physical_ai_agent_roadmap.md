@@ -1,12 +1,20 @@
 # Host MCU Lite (`hml`) — Physical AI & Software-Defined Field MCU Roadmap
 
 > [!IMPORTANT]
-> **STATUS: PROPOSED ARCHITECTURE & ROADMAP (NOT IMPLEMENTED IN `v0.2.0`).**
-> Everything described in Phases 2–4 below (AI-agent orchestration, sandboxed
-> bytecode/WASM modules, signed A/B OTA firmware updates, encrypted/authenticated
-> control) is a **planned future architecture**, not shipped functionality.
-> For what is actually built and verified today, see [ship_checklist.md](ship_checklist.md)
-> and [limitations.md](limitations.md).
+> **STATUS: BENCHTOP PROTOTYPE VERIFIED ON STM32L475VGT6; FIELD ARCHITECTURE IS ROADMAP.**
+> A live benchtop Physical AI prototype is implemented and verified on physical
+> `B-L475E-IOT01A` (`STM32L475VGT6`) silicon in
+> [examples/stm32l475_wifi/physical_ai_agent.py](../examples/stm32l475_wifi/physical_ai_agent.py)
+> (deterministic plain-English → `physical_ai_policy.h` → `arm-none-eabi-gcc` →
+> local ST-LINK flash in `6.1–7.8 s` with `CTRL1_XL` readback `0x60 -> 0x58`
+> and `alert=0 -> alert=1`, plus zero-reflash live Wi-Fi DLPack
+> Sense → Decide → Actuate switching `LSM6DSL` to `833 Hz ±4 g` / `0x78` and
+> `LD2` blink `150 ms`; log in
+> [physical_ai_demo_log.json](../examples/stm32l475_wifi/data/physical_ai_demo_log.json)).
+> Production features in Phases 2–4 below (sandboxed bytecode/WASM modules,
+> signed remote A/B OTA with rollback, encrypted/authenticated control) remain
+> **planned future architecture**, not shipped functionality. For hard limits,
+> see [ship_checklist.md](ship_checklist.md) and [limitations.md](limitations.md).
 
 ---
 

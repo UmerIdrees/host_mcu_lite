@@ -248,6 +248,7 @@ Bare-metal `I2C2` (`PB10`/`PB11`, 400 kHz @ 80 MHz PCLK1, [lsm6dsl_hts221.c](../
 | **Peak `4,096 B` Raw UDP Baseline** | **`714.22 KB/s`** (`5.970 Mbps`, `0.00%` loss; soak `711.5 KB/s`, `0.33%` loss) | `543.0 KB/s` (`4.539 Mbps`, `0.67%` loss; soak `318.1 KB/s`, `15.05%` loss) |
 | **Peak T1a RoCEv2 (`4,096 B / 2,501 B`)** | **`409.73 KB/s`** (`3.72 Mbps`) / **`405.71 KB/s`** (`664.5 pps`, **`0.00%` loss**) | `145.7–154.3 KB/s` (`1.32 Mbps`, `184.3 pps`) |
 | **Sustained `4,096 B` RoCEv2 Soak (`sl=0`)** | **`289.89 KB/s`** (`2.636 Mbps`, `4,259/5,000` pkts, `0 icrc_err / 0 bad_crc`) | `126.69 KB/s` (`1.155 Mbps`, `7,219/7,500` pkts, `0 icrc_err / 0 bad_crc`) |
+| **Live Packets Verified (`0` silent corruption)** | **`23,635`** (`8,719` HML + `8,156` RoCEv2 + `6,760` Raw) | **`54,610`** (`26,549` HML + `20,310` RoCEv2 + `7,751` Raw) |
 
 ### 7.7 Live Physical AI Benchtop Demo (`physical_ai_agent.py --demo-all`, `2026-12-29`)
 
@@ -262,7 +263,27 @@ Verified end-to-end on physical **`STM32L475VGT6` (`B-L475E-IOT01A`)** with zero
 | **Closed-Loop Sense 2 (Wi-Fi)** | `IMU:10:64` → Python `HmlDLPackReceiver` (post-reconfig) | **`10/10` frames** (`640` samples, `15,360 B`, `errors=0`, `1.60 s`) | `tilt=48.16°`, **`\|a\|=1.0195 ± 0.0029 g`** (`physics_verified=true`) |
 
 > **Honest scope note:** Policy synthesis uses a deterministic natural-language parser + local ST-LINK mass-storage flashing (`DIS_L4IOT`) rather than an LLM + remote signed A/B OTA, and UDP port `55102` is unauthenticated (trusted bench LAN only). Immutable hardware bounds (`ODR ∈ {104,208,416,833} Hz`, `FS ∈ {2,4,8,16} g`, `blink ∈ [50,5000] ms`, `tilt ∈ [3.0,85.0]°`) are enforced on both host and MCU.
-| **Live Packets Verified (`0` silent corruption)** | **`23,635`** (`8,719` HML + `8,156` RoCEv2 + `6,760` Raw) | **`54,610`** (`26,549` HML + `20,310` RoCEv2 + `7,751` Raw) |
+
+### 7.8 Full-Library Physical AI: Authenticated `HMLC` Control + Ed25519-Signed Wireless `HML1` A/B OTA (`2026-12-29`)
+
+Verified end-to-end on the **same physical `STM32L475VGT6` (`B-L475E-IOT01A`)** with **zero edits to `src/` or `include/`**, **zero Option Bytes writes**, and **zero SWD pin changes** (full sanitized transcript in [physical_ai_ota_demo_log.json](../examples/stm32l475_wifi/data/physical_ai_ota_demo_log.json)):
+
+- **Bootloader & unmodified codec sizes (`-Os`, ARM Cortex-M4F, `0` compiler warnings):**
+  - Immutable dual-bank Ed25519 bootloader (`hml_boot.bin`, `0x08000000`): **`9,536 B` Flash (`9.3 KB / 32 KB`) / `4 B` `.bss`**
+  - Unmodified `src/control/hml_ctrl_codec.o`: **`274 B` Flash / `0 B` `.bss`**
+  - Pure-C11 `ota_crypto.o` (`SHA-256`, `HMAC-SHA256`, `SHA-512`, RFC 8032 `Ed25519`, `CRC-32`): **`6,568 B` Flash / `0 B` `.bss`** (host ASan+UBSan clean)
+  - Factory image (`boot + signed Slot A Policy A`): **`100,320 B`** (one-time ST-LINK flash in **`6.76 s`**)
+
+| Proof Stage | Transport / Mechanism | Live Silicon Result |
+| :--- | :--- | :--- |
+| **Cold Boot Verify** | `hml_boot` (`Ed25519 + SHA-256`) | `HML_BOOT verify A=OK B=NO` → `ACTIVE slot=A ver=1 rollbacks=0` (`heap_free=71,920 B`) |
+| **Choice 2 — Sense 1** | `HML1` UDP → `HmlDLPackReceiver` | **`10/10` frames** (`640` samples, `15,360 B`, `errors=0`), `tilt=34.79°`, `\|a\|=1.0157 g` |
+| **Choice 2 — Negative Auth** | `HMLC` (`hml_ctrl_codec.c`) + `HMAC-SHA256` | Unauth rejected **`0xa1`** · bad HMAC rejected **`0xa2`** · replay rejected **`0xa3`** (`ok=7, fail=2, replay=1`) |
+| **Choice 2 — Live Actuate** | Auth `HMLC` `POKE` (`LD2`, `IMU_CFG`) | `ctrl1_xl=0x78` (`833 Hz ±4 g`), `LD2=BLINK 150 ms` → Sense 2 **`10/10` frames**, `\|a\|=1.0184 g` |
+| **Choice 3a — 1-Bit Tamper** | `67,544 B` (`66` `HML1` chunks) over Wi-Fi | `2.40 s` (`27.48 KB/s`) → **`OTA_REJECT_SIG` (`0xa4`)**, active Slot A untouched |
+| **Choice 3b — Wrong Key** | `67,544 B` (`66` `HML1` chunks) over Wi-Fi | `2.34 s` (`28.19 KB/s`) → **`OTA_REJECT_SIG` (`0xa4`)**, active Slot A untouched |
+| **Choice 3c — Valid Wireless OTA** | Signed Policy B over `HML1` → Bank 2 `Slot B` | `67,544 B` in `4.59 s` (`14.37 KB/s`, `verify=1.03 s`) → `TRIAL slot=B ver=2 iwdg=8s` → **`OTA_CONFIRMED slot=B`** · `ctrl1_xl=0x58` · `alert=1` · DLPack **`10/10`** (`\|a\|=1.0154 g`) |
+| **Choice 3d — Live `IWDG` Rollback** | Signed fault-inject hang → `Slot A` | `67,536 B` in `2.26 s` → `TRIAL slot=A ver=3 iwdg=8s` → intentional hang → hardware `IWDG` reset → **`HML_BOOT ROLLBACK to slot=B count=1`** (**`13.39 s`** total), Policy B restored |
 
 ---
 

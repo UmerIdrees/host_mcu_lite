@@ -130,9 +130,10 @@ See [porting.md](porting.md) §7 and [backpressure.md](backpressure.md) §2.4.
 
 ---
 
-## 4. Security: **no authentication, no encryption**
+## 4. Security: **core control plane has no auth/encryption** *(reference auth+OTA in STM32L475 example)*
 
-The control plane (UDP 55102) is **completely unauthenticated and unencrypted.**
+The core control plane (`src/control/hml_control.c`, UDP 55102) is **unauthenticated and unencrypted.**
+The standalone `examples/stm32l475_wifi/` reference firmware layers `HMAC-SHA256` + replay protection onto `HMLC` and adds a `9.5 KB` Ed25519 dual-bank A/B OTA bootloader (`0` Option Bytes, verified live in [hardware_benchmarks.md](hardware_benchmarks.md) §7.8), but encryption (DTLS/Noise) and core-library authentication are **not** built into `src/control/`.
 Anyone who can reach the port can `SET_DEST` (redirect the stream), `POKE`
 (write a device register), `READBACK` (read one), and `START`/`STOP`/`RESET`.
 Both the device and the client bind `HML_IP_ANY` (0.0.0.0), so there is no
@@ -297,7 +298,7 @@ than in the protocol.
 1. **Not a Holoscan drop-in.** No BOOTP/ECB/hololink/`DataChannel`. Use `hml_host` or `HmlReceiverOp` / `hml_dlpack_receiver.py`.
 2. **RoCEv2 is live-verified on Linux 6.18 `rdma_rxe`, not yet on ConnectX silicon.** Physical ConnectX NIC + `nvidia-peermem` GPUDirect RDMA remain hardware-deferred.
 3. **Bare-metal C11 `src/` + real onboard sensors are silicon-verified on STM32L475VGT6 (`B-L475E-IOT01A`), while `ports/freertos_lwip/` is cross-compiled only.** Sender-only profile is `1,802 B` Flash on Cortex-M4F and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` defaults to 2 MiB host heap and physical wired-Ethernet FreeRTOS silicon runs are still pending.
-4. **Control plane is open.** No auth, no encryption, trusted link only.
+4. **Core control plane is open.** No auth/encryption in `src/control/hml_control.c`; trusted link only (benchtop `HMAC-SHA256` + Ed25519 A/B OTA reference lives in `examples/stm32l475_wifi/`).
 5. **Latency is loopback-only**, and `p99` is really `max`.
 
 ---

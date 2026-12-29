@@ -17,9 +17,17 @@ Zero vendor SDK/HAL dependencies and zero hardcoded Wi-Fi credentials.
 | `main.c` | Interactive CLI (`INFO`, `CRC`, `IMU_TEST`, `ACT:*`, `WIFI`, `SPI`, `AT`, `DIRECT_HML`, `REBOOT`), autonomous tilt guard, & UDP trigger/actuation server (`55102`) |
 | `Makefile` | Builds `build/stm32l475_hml_wifi.{elf,bin}` and prints isolated `arm-none-eabi-size` |
 | `flash_and_bench.py` | Full-scale live Wi-Fi benchmark & `--imu-capture` harness (T0 HML, Raw UDP, real IMU, Python DLPack, T1a RoCEv2, PCAP, reboot) |
-| `physical_ai_agent.py` | Physical AI host agent: natural-language → `physical_ai_policy.h` → build → ST-LINK flash → readback, plus live Wi-Fi DLPack Sense → Decide → Actuate loop |
+| `physical_ai_agent.py` | Physical AI host agent: `--keygen`, `--build-factory`, `--demo-full-library` (auth `HMLC` + wireless Ed25519 `HML1` OTA + `IWDG` rollback), `--synthesize`, `--closed-loop` |
+| `hml_ota_ctrl.py` | Host-side authenticated `HMLC` binary client (`HMAC-SHA256` + replay seq) & Ed25519-signed `HML1` OTA pusher |
+| `ota_format.h` | Dual-bank Flash layout (`0x08000000` boot, `0x08008000` Slot A, `0x08080000` Slot B), `hml_ota_hdr_t`, `hml_ota_state_t`, `HMLC` register map |
+| `ota_crypto.{h,c}` | Zero-heap pure-C11 `SHA-256`, `HMAC-SHA256`, `SHA-512`, RFC 8032 `Ed25519` verify, IEEE `CRC-32` (`6,568 B` Flash) |
+| `stm32l4_flash.{h,c}` | RM0351 dual-bank Flash driver (**zero Option Bytes**; software bounds reject writes outside inactive slot / metadata) |
+| `boot/{boot_main.c,stm32l475_boot.ld}` | `9,536 B` immutable Ed25519 dual-bank bootloader with `8 s` hardware `IWDG` trial/auto-rollback |
+| `ota_keys.h` | Safe compile-time placeholder header (run `--keygen` to generate gitignored `.keys/ota_keys.h`) |
+| `test_ota_host.c` | Host ASan+UBSan unit test for `SHA-256`, `HMAC-SHA256`, RFC 8032 `Ed25519` #1/#2/#3, and A/B rollback state machine |
 | `data/stm32_lsm6dsl_capture.{bin,json}` | Committed real physical IMU capture (`30 × 64 × 6 float32` = `46,080 B`, `0` CRC/I2C errors) replayed in Colab Cell 7 |
-| `data/physical_ai_demo_log.json` | Sanitized live silicon transcript of Policy A (`ctrl1_xl=0x60`), Policy B (`ctrl1_xl=0x58`), and Wi-Fi closed-loop DLPack boost (`ctrl1_xl=0x78`) |
+| `data/physical_ai_demo_log.json` | Sanitized transcript of Policy A/B ST-LINK demo |
+| `data/physical_ai_ota_demo_log.json` | Sanitized live silicon transcript of **Choice 2 (auth `HMLC`) + Choice 3 (wireless Ed25519 `HML1` A/B OTA + `IWDG` auto-rollback)** |
 
 ## Build
 
@@ -74,6 +82,19 @@ Supported live `ACT:` commands (UART & UDP `55102`, trusted bench LAN only — u
 - `ACT:IMU:<odr_hz>:<fs_g>` — reconfigure `LSM6DSL` over `I2C2` (`{104,208,416,833} Hz`, `±{2,4,8,16} g`) with register readback
 - `ACT:GUARD:<0|1>:<thresh_deg>:<blink_ms>` — configure autonomous on-MCU tilt guard (`[3.0, 85.0]°`)
 
-> **Caveat (benchtop prototype):** Policy synthesis flashes locally over ST-LINK mass storage (`DIS_L4IOT`), and UDP port `55102` is unauthenticated/unencrypted. Signed dual-bank A/B OTA and authenticated control are planned roadmap items — see [docs/physical_ai_agent_roadmap.md](../../docs/physical_ai_agent_roadmap.md).
+## Full-Library Physical AI Demo (Auth `HMLC` + Signed Wireless `HML1` A/B OTA)
 
-Measured results are documented in [docs/hardware_benchmarks.md](../../docs/hardware_benchmarks.md).
+Generate local Ed25519 + HMAC-SHA256 keys (stored in gitignored `.keys/`), build & flash the `9.3 KB` bootloader once, and run the complete authenticated control + wireless OTA + tamper/wrong-key/rollback proof:
+
+```bash
+python3 examples/stm32l475_wifi/physical_ai_agent.py --selftest
+python3 examples/stm32l475_wifi/physical_ai_agent.py --keygen
+STM32_WIFI_SSID="your-ssid" STM32_WIFI_PASS="your-pass" \
+  python3 examples/stm32l475_wifi/physical_ai_agent.py --demo-full-library --connect-wifi --spi-br 1 --frames 10 --samples 64
+```
+
+Safety guarantee: **zero Option Bytes** (`OPTKEYR`/`OPTR`/`WRP`/`PCROP`/`BFB2`) and **zero SWD pin changes** — ST-LINK/V2.1 recovery remains available at all times.
+
+> **Caveat:** Key material in `examples/stm32l475_wifi/ota_keys.h` is a public compile-time placeholder; real deployments must generate per-fleet keys (`--keygen`), enable encrypted transport (DTLS/Noise), and protect private keys outside the host.
+
+Measured results are documented in [docs/hardware_benchmarks.md](../../docs/hardware_benchmarks.md) (§7.7–§7.8).

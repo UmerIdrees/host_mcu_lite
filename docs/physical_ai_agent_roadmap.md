@@ -1,19 +1,16 @@
 # Host MCU Lite (`hml`) — Physical AI & Software-Defined Field MCU Roadmap
 
 > [!IMPORTANT]
-> **STATUS: BENCHTOP PROTOTYPE VERIFIED ON STM32L475VGT6; FIELD ARCHITECTURE IS ROADMAP.**
-> A live benchtop Physical AI prototype is implemented and verified on physical
-> `B-L475E-IOT01A` (`STM32L475VGT6`) silicon in
-> [examples/stm32l475_wifi/physical_ai_agent.py](../examples/stm32l475_wifi/physical_ai_agent.py)
-> (deterministic plain-English → `physical_ai_policy.h` → `arm-none-eabi-gcc` →
-> local ST-LINK flash in `6.1–7.8 s` with `CTRL1_XL` readback `0x60 -> 0x58`
-> and `alert=0 -> alert=1`, plus zero-reflash live Wi-Fi DLPack
-> Sense → Decide → Actuate switching `LSM6DSL` to `833 Hz ±4 g` / `0x78` and
-> `LD2` blink `150 ms`; log in
-> [physical_ai_demo_log.json](../examples/stm32l475_wifi/data/physical_ai_demo_log.json)).
-> Production features in Phases 2–4 below (sandboxed bytecode/WASM modules,
-> signed remote A/B OTA with rollback, encrypted/authenticated control) remain
-> **planned future architecture**, not shipped functionality. For hard limits,
+> **STATUS: BENCHTOP FULL-LOOP PROTOTYPE VERIFIED ON STM32L475VGT6; FLEET SECURITY/SANDBOX IS ROADMAP.**
+> Both **Choice 2 (authenticated binary `HMLC` control with `HMAC-SHA256` + replay protection)**
+> and **Choice 3 (wireless Ed25519-signed dual-bank A/B OTA over `HML1` framed UDP with `8 s` `IWDG` auto-rollback)**
+> are now implemented and **live-verified on physical `B-L475E-IOT01A` (`STM32L475VGT6`) silicon** in
+> [examples/stm32l475_wifi/](../examples/stm32l475_wifi/README.md) (`9,536 B` bootloader, `0` Option Bytes,
+> `no_auth=0xa1`, `bad_mac=0xa2`, `replay=0xa3`, `tamper=0xa4`, `wrong_key=0xa4`, wireless Bank 2 `Slot B` OTA
+> `67,544 B` confirmed in `4.59 s`, live `IWDG` auto-rollback to `Slot B` in `13.39 s`; sanitized transcript in
+> [physical_ai_ota_demo_log.json](../examples/stm32l475_wifi/data/physical_ai_ota_demo_log.json)).
+> Fleet-scale items (DTLS encryption, WAMR/bytecode hot-reload sandbox, hardware key provisioning, and core
+> `src/control/hml_control.c` authentication) remain **planned future architecture**. For hard limits,
 > see [ship_checklist.md](ship_checklist.md) and [limitations.md](limitations.md).
 
 ---

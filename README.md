@@ -8,7 +8,11 @@
 Getting high-rate microcontroller sensor frames (IMU, audio, vibration, thermal) into PyTorch, NumPy, or NVIDIA Holoscan tensors usually means either heavy middleware or brittle raw UDP with silent drops and corruption. **Host MCU Lite** solves this with a `1,804 B` Flash pure-C11 sender, dual CRC-16 checks, exact loss/gap counters, automatic reboot recovery, a reference-counted DLPack zero-copy host bridge, and an experimental IBTA Annex A17 RoCEv2 path for wired Ethernet MCU fleets.
 
 <p align="center">
-  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite overview: problem, 28-byte HML v1 wire protocol in 1,804 B Flash, ref-counted DLPack pipeline, live Renode TAP + Linux rdma_rxe verification, roadmap, and quickstart" width="900" />
+  <img src="docs/assets/hml_overview.gif" alt="Host MCU Lite overview: 1,802 B C11 sender, 28-byte HML v1 protocol, real STM32L475 LSM6DSL IMU stream, 78,245 live Wi-Fi packets across two MCUs, experimental RoCEv2, and zero-copy DLPack on Colab T4 GPU" width="900" />
+</p>
+
+<p align="center">
+  <a href="docs/assets/hml_linkedin_demo.mp4"><strong>Watch 75-second 1080p Demo Video (MP4, burned-in subtitles)</strong></a> · <a href="docs/assets/hml_linkedin_demo.srt">SRT Captions</a>
 </p>
 
 ## Architecture

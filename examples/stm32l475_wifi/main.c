@@ -1,4 +1,5 @@
 #include "hml/hml_crc.h"
+#include "hml/hml_ctrl.h"
 #include "hml/hml_port.h"
 #include "hml/hml_protocol.h"
 #include "hml/hml_sock.h"
@@ -8,8 +9,19 @@
 #include "hml_udp_priv.h"
 #include "ism43362.h"
 #include "lsm6dsl_hts221.h"
+#include "ota_crypto.h"
+#include "ota_format.h"
+#include <ota_keys.h>
 #include "physical_ai_policy.h"
+#include "stm32l4_flash.h"
 #include "stm32l475_hal_min.h"
+
+#ifndef APP_SLOT_ID
+#define APP_SLOT_ID 0u
+#endif
+#ifndef APP_FW_VERSION
+#define APP_FW_VERSION 1u
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -272,9 +284,26 @@ static void handle_act_cmd(const char *cmd, char *reply, size_t cap) {
 
 static uint8_t g_payload_buf[MAX_BENCH_BUF] __attribute__((aligned(4)));
 static uint8_t g_raw_dgram[HML_MAX_FRAG_SIZE] __attribute__((aligned(4)));
-static uint8_t g_trig_buf[256];
+static uint8_t g_trig_buf[1504] __attribute__((aligned(4)));
+static uint8_t g_ctrl_tx[544] __attribute__((aligned(4)));
 static char g_uart_line[192];
 static size_t g_uart_len = 0u;
+
+/* ---- Authenticated HMLC Control & Wireless HML1 OTA State --------------- */
+static uint32_t g_ctrl_last_seq = 0u;
+static uint32_t g_auth_ok = 0u;
+static uint32_t g_auth_fail = 0u;
+static uint32_t g_replay_fail = 0u;
+static uint32_t g_ota_sig_fail = 0u;
+
+static bool     g_ota_active = false;
+static uint32_t g_ota_target_slot = HML_SLOT_NONE;
+static uint32_t g_ota_session_id = 0u;
+static uint32_t g_ota_total_bytes = 0u;
+static uint32_t g_ota_staged_bytes = 0u;
+static uint32_t g_ota_chunks_rx = 0u;
+static bool     g_pending_reboot = false;
+static uint32_t g_reboot_at_ms = 0u;
 
 /* ---- Deterministic pattern & waveform generators ------------------------ */
 
@@ -712,6 +741,383 @@ static void run_imu_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frames
       (unsigned long)(send_errs + io_errs), (unsigned long)i2c_errs);
 }
 
+/* ---- Authenticated Binary HMLC Control & Wireless HML1 OTA -------------- */
+
+static void send_hmlc_resp(uint8_t op, bool ok, const uint8_t *payload, uint16_t plen) {
+  hml_ctrl_msg r;
+  r.op = op;
+  r.flags = (uint16_t)(HML_CTRL_FLAG_RESP | (ok ? HML_CTRL_FLAG_ACK : HML_CTRL_FLAG_ERR));
+  r.payload = payload;
+  r.payload_len = plen;
+  uint16_t out_n = 0u;
+  hml_ctrl_fill(&r, g_ctrl_tx, (uint16_t)sizeof(g_ctrl_tx), &out_n);
+  if (out_n > 0u) {
+    (void)ism_udp_send(g_ctrl_tx, out_n);
+  }
+}
+
+static void send_hmlc_err(uint8_t op, uint8_t code) {
+  send_hmlc_resp(op, false, &code, 1u);
+}
+
+static uint32_t reg_read(uint32_t addr, bool *ok) {
+  *ok = true;
+  switch (addr) {
+    case HML_REG_LD1:
+      return g_ld1_on ? 1u : 0u;
+    case HML_REG_LD2_MODE:
+      return (uint32_t)g_ld2_mode;
+    case HML_REG_LD2_BLINK_MS:
+      return g_ld2_blink_ms;
+    case HML_REG_IMU_CFG: {
+      uint16_t odr = 0u;
+      uint8_t fs = 0u, ctrl1 = 0u;
+      if (g_lsm_who == 0x6Au) (void)lsm6dsl_get_cfg(&odr, &fs, &ctrl1);
+      return ((uint32_t)odr << 16) | (uint32_t)fs;
+    }
+    case HML_REG_IMU_CTRL1_XL: {
+      uint16_t odr = 0u;
+      uint8_t fs = 0u, ctrl1 = 0u;
+      if (g_lsm_who != 0x6Au || !lsm6dsl_get_cfg(&odr, &fs, &ctrl1)) {
+        *ok = false;
+        return 0u;
+      }
+      return (uint32_t)ctrl1;
+    }
+    case HML_REG_GUARD_CFG: {
+      uint32_t en = g_guard_enabled ? 1u : 0u;
+      uint32_t tx10 = (uint32_t)(g_guard_tilt_deg * 10.0f) & 0x7FFFu;
+      uint32_t bms = g_guard_blink_ms & 0xFFFFu;
+      return (en << 31) | (tx10 << 16) | bms;
+    }
+    case HML_REG_LIVE_TILT_X100:
+      (void)sample_tilt(NULL, NULL);
+      return (uint32_t)(g_last_tilt_deg * 100.0f);
+    case HML_REG_LIVE_AMAG_X1000:
+      (void)sample_tilt(NULL, NULL);
+      return (uint32_t)(g_last_amag_g * 1000.0f);
+    case HML_REG_TEMP_RH: {
+      float tc = 0.0f, rh = 0.0f;
+      (void)hts221_read(&tc, &rh);
+      int16_t tx = (int16_t)(tc * 100.0f);
+      uint16_t rx = (uint16_t)(rh * 100.0f);
+      return ((uint32_t)(uint16_t)tx << 16) | (uint32_t)rx;
+    }
+    case HML_REG_AUTH_STATS:
+      return ((g_auth_ok & 0xFFFu) << 20) |
+             ((g_auth_fail & 0x3FFu) << 10) |
+             (g_replay_fail & 0x3FFu);
+    case HML_REG_OTA_INFO: {
+      hml_ota_state_t st;
+      (void)ota_state_load(&st);
+      uint32_t slot = APP_SLOT_ID ? (uint32_t)APP_SLOT_ID : st.active_slot;
+      return ((slot & 0xFu) << 28) |
+             ((st.confirmed & 0xFu) << 24) |
+             ((st.rollback_count & 0xFFu) << 16) |
+             (APP_FW_VERSION & 0xFFFFu);
+    }
+    case HML_REG_OTA_SIG_FAILS:
+      return g_ota_sig_fail;
+    case HML_REG_OTA_STAGED:
+      return g_ota_staged_bytes;
+    default:
+      *ok = false;
+      return 0u;
+  }
+}
+
+static uint32_t reg_poke(uint32_t addr, uint32_t val, uint8_t *err_out) {
+  *err_out = 0u;
+  switch (addr) {
+    case HML_REG_LD1:
+      g_ld1_on = (val != 0u);
+      led1_set(g_ld1_on);
+      return g_ld1_on ? 1u : 0u;
+    case HML_REG_LD2_MODE:
+      if (val > 2u) { *err_out = HML_CTRL_ERR_STATE; return 0u; }
+      g_guard_enabled = false;
+      g_ld2_mode = (led2_mode_t)val;
+      if (g_ld2_mode == LED_MODE_BLINK) {
+        g_ld2_phase = true;
+        g_ld2_last_ms = stm32_millis();
+      }
+      apply_led2_state();
+      return (uint32_t)g_ld2_mode;
+    case HML_REG_LD2_BLINK_MS:
+      g_ld2_blink_ms = clamp_u32(val, PAI_BLINK_MIN_MS, PAI_BLINK_MAX_MS);
+      return g_ld2_blink_ms;
+    case HML_REG_IMU_CFG: {
+      uint16_t odr = (uint16_t)(val >> 16);
+      uint8_t fs = (uint8_t)(val & 0xFFu);
+      if (g_lsm_who != 0x6Au || !lsm6dsl_configure(odr, fs)) {
+        *err_out = HML_CTRL_ERR_STATE;
+        return 0u;
+      }
+      uint16_t rb_odr = 0u;
+      uint8_t rb_fs = 0u, rb_ctrl1 = 0u;
+      (void)lsm6dsl_get_cfg(&rb_odr, &rb_fs, &rb_ctrl1);
+      uart_printf("HMLC_IMU odr=%u fs=%u ctrl1_xl=0x%02x\n",
+                  (unsigned)rb_odr, (unsigned)rb_fs, (unsigned)rb_ctrl1);
+      return (uint32_t)rb_ctrl1;
+    }
+    case HML_REG_GUARD_CFG:
+      g_guard_enabled = ((val >> 31) != 0u);
+      g_guard_tilt_deg = clamp_f((float)((val >> 16) & 0x7FFFu) / 10.0f,
+                                 PAI_TILT_MIN_DEG, PAI_TILT_MAX_DEG);
+      g_guard_blink_ms = clamp_u32(val & 0xFFFFu, PAI_BLINK_MIN_MS, PAI_BLINK_MAX_MS);
+      g_ld2_blink_ms = g_guard_blink_ms;
+      if (!g_guard_enabled) {
+        g_guard_alert = false;
+      } else {
+        eval_tilt_guard(false);
+      }
+      return val;
+    case HML_REG_OTA_BEGIN: {
+      if (APP_SLOT_ID != HML_SLOT_A && APP_SLOT_ID != HML_SLOT_B) {
+        *err_out = HML_CTRL_ERR_STATE;
+        return 0u;
+      }
+      uint32_t total = val;
+      if (total < (HML_SLOT_HDR_SIZE + 256u) ||
+          total > (HML_SLOT_HDR_SIZE + HML_SLOT_MAX_IMG)) {
+        *err_out = HML_CTRL_ERR_STATE;
+        return 0u;
+      }
+      uint32_t target = ota_other_slot((uint32_t)APP_SLOT_ID);
+      uint32_t base = ota_slot_base(target);
+      uint32_t end = ota_slot_end(target);
+      uart_printf("OTA_BEGIN target=%c bytes=%lu\n",
+                  target == HML_SLOT_A ? 'A' : 'B', (unsigned long)total);
+      if (!stm32_flash_erase_range(base, total, base, end)) {
+        uart_printf("OTA_BEGIN_FAIL target=%c sr=0x%08lx\n",
+                    target == HML_SLOT_A ? 'A' : 'B',
+                    (unsigned long)stm32_flash_last_err());
+        *err_out = HML_CTRL_ERR_FLASH;
+        return 0u;
+      }
+      uart_printf("OTA_BEGIN_OK target=%c sr=0x%08lx\n",
+                  target == HML_SLOT_A ? 'A' : 'B',
+                  (unsigned long)stm32_flash_last_err());
+      g_ota_active = true;
+      g_ota_target_slot = target;
+      g_ota_session_id++;
+      if (g_ota_session_id == 0u) g_ota_session_id = 1u;
+      g_ota_total_bytes = total;
+      g_ota_staged_bytes = 0u;
+      g_ota_chunks_rx = 0u;
+      return (g_ota_session_id << 16) | target;
+    }
+    case HML_REG_OTA_COMMIT: {
+      if (!g_ota_active || g_ota_staged_bytes < g_ota_total_bytes) {
+        *err_out = HML_CTRL_ERR_STATE;
+        return 0u;
+      }
+      hml_ota_hdr_t hdr;
+      if (!ota_verify_slot(g_ota_target_slot, HML_OTA_ED25519_PUBKEY, &hdr)) {
+        g_ota_sig_fail++;
+        g_ota_active = false;
+        uart_printf("OTA_REJECT_SIG slot=%c fails=%lu\n",
+                    g_ota_target_slot == HML_SLOT_A ? 'A' : 'B',
+                    (unsigned long)g_ota_sig_fail);
+        *err_out = HML_CTRL_ERR_BADSIG;
+        return 0u;
+      }
+      hml_ota_state_t st;
+      (void)ota_state_load(&st);
+      st.seq += 1u;
+      st.active_slot = (uint32_t)APP_SLOT_ID;
+      st.pending_slot = g_ota_target_slot;
+      st.trial_boots = 0u;
+      st.confirmed = 0u;
+      if (!ota_state_save(&st)) {
+        *err_out = HML_CTRL_ERR_FLASH;
+        return 0u;
+      }
+      g_ota_active = false;
+      uart_printf("OTA_COMMIT_OK slot=%c ver=%lu policy=%s chunks=%lu\n",
+                  g_ota_target_slot == HML_SLOT_A ? 'A' : 'B',
+                  (unsigned long)hdr.fw_version, hdr.policy_name,
+                  (unsigned long)g_ota_chunks_rx);
+      return (g_ota_target_slot << 16) | (hdr.fw_version & 0xFFFFu);
+    }
+    case HML_REG_OTA_REBOOT:
+      if (val != HML_OTA_REBOOT_MAGIC) {
+        *err_out = HML_CTRL_ERR_STATE;
+        return 0u;
+      }
+      g_pending_reboot = true;
+      g_reboot_at_ms = stm32_millis() + 120u;
+      uart_puts("OTA_REBOOT_SCHEDULED\n");
+      return 1u;
+    default:
+      *err_out = HML_CTRL_ERR_STATE;
+      return 0u;
+  }
+}
+
+static void handle_hml_ctrl_dgram(const uint8_t *buf, size_t len, uint32_t pip, uint16_t pport) {
+  hml_ctrl_msg m;
+  const uint8_t *pl = NULL;
+  if (hml_ctrl_parse(buf, len, &m, &pl) != HML_OK) {
+    g_auth_fail++;
+    return;
+  }
+  if ((m.flags & HML_CTRL_FLAG_RESP) != 0u || (m.flags & HML_CTRL_FLAG_REQ) == 0u) {
+    return;
+  }
+  (void)pip;
+  (void)pport;
+
+  /* Require HMAC-SHA256 authentication + monotonic replay protection. */
+  if ((m.flags & HML_CTRL_FLAG_AUTH) == 0u || m.payload_len < HML_CTRL_AUTH_OVH) {
+    g_auth_fail++;
+    uart_printf("HMLC_REJECT no_auth op=0x%02x fails=%lu\n",
+                (unsigned)m.op, (unsigned long)g_auth_fail);
+    send_hmlc_err(m.op, HML_CTRL_ERR_NOAUTH);
+    return;
+  }
+
+  size_t inner_len = (size_t)m.payload_len - HML_CTRL_AUTH_OVH;
+  const uint8_t *seq_ptr = pl;
+  const uint8_t *inner = pl + HML_CTRL_AUTH_SEQ;
+  const uint8_t *tag = inner + inner_len;
+
+  /* Compute HMAC-SHA256 over [hdr 12B || seq 4B || inner]. */
+  uint8_t mac_in[12u + HML_CTRL_AUTH_SEQ + HML_CTRL_MAX_PAYLOAD];
+  memcpy(mac_in, buf, 12u);
+  memcpy(mac_in + 12u, seq_ptr, HML_CTRL_AUTH_SEQ + inner_len);
+  uint8_t mac[32];
+  ota_hmac_sha256(HML_CTRL_PSK, sizeof(HML_CTRL_PSK),
+                  mac_in, 12u + HML_CTRL_AUTH_SEQ + inner_len, mac);
+  if (!ota_ct_memeq(mac, tag, HML_CTRL_AUTH_TAG)) {
+    g_auth_fail++;
+    uart_printf("HMLC_REJECT bad_mac op=0x%02x fails=%lu\n",
+                (unsigned)m.op, (unsigned long)g_auth_fail);
+    send_hmlc_err(m.op, HML_CTRL_ERR_BADMAC);
+    return;
+  }
+
+  uint32_t seq = hml_get_be32(seq_ptr);
+  if (seq <= g_ctrl_last_seq) {
+    g_replay_fail++;
+    uart_printf("HMLC_REJECT replay seq=%lu last=%lu replays=%lu\n",
+                (unsigned long)seq, (unsigned long)g_ctrl_last_seq,
+                (unsigned long)g_replay_fail);
+    send_hmlc_err(m.op, HML_CTRL_ERR_REPLAY);
+    return;
+  }
+  g_ctrl_last_seq = seq;
+  g_auth_ok++;
+
+  uint8_t resp[16];
+  switch (m.op) {
+    case HML_OP_PING:
+      send_hmlc_resp(HML_OP_PING, true, inner, (uint16_t)inner_len);
+      break;
+    case HML_OP_GET_CAPS:
+      hml_put_be32(resp + 0, 0x4C343735u); /* "L475" */
+      hml_put_be32(resp + 4, 0x00000007u); /* UDP + CTRL_AUTH + SIGNED_OTA */
+      hml_put_be32(resp + 8, (uint32_t)APP_FW_VERSION);
+      send_hmlc_resp(HML_OP_GET_CAPS, true, resp, 12u);
+      break;
+    case HML_OP_STATUS: {
+      uint8_t st = g_guard_alert ? 1u : 0u;
+      send_hmlc_resp(HML_OP_STATUS, true, &st, 1u);
+      break;
+    }
+    case HML_OP_READBACK: {
+      if (inner_len != 4u) {
+        send_hmlc_err(HML_OP_READBACK, (uint8_t)HML_ERR_PROTO);
+        break;
+      }
+      uint32_t addr = hml_get_be32(inner);
+      bool ok = false;
+      uint32_t val = reg_read(addr, &ok);
+      if (!ok) {
+        send_hmlc_err(HML_OP_READBACK, HML_CTRL_ERR_STATE);
+        break;
+      }
+      hml_put_be32(resp + 0, addr);
+      hml_put_be32(resp + 4, val);
+      send_hmlc_resp(HML_OP_READBACK, true, resp, 8u);
+      break;
+    }
+    case HML_OP_POKE: {
+      if (inner_len != 8u) {
+        send_hmlc_err(HML_OP_POKE, (uint8_t)HML_ERR_PROTO);
+        break;
+      }
+      uint32_t addr = hml_get_be32(inner);
+      uint32_t val = hml_get_be32(inner + 4);
+      uint8_t ecode = 0u;
+      uint32_t rval = reg_poke(addr, val, &ecode);
+      if (ecode != 0u) {
+        send_hmlc_err(HML_OP_POKE, ecode);
+        break;
+      }
+      hml_put_be32(resp + 0, addr);
+      hml_put_be32(resp + 4, rval);
+      send_hmlc_resp(HML_OP_POKE, true, resp, 8u);
+      break;
+    }
+    default:
+      send_hmlc_err(HML_OP_ERROR, (uint8_t)HML_ERR_NOTSUP);
+      break;
+  }
+}
+
+static void handle_hml_ota_dgram(const uint8_t *buf, size_t len) {
+  hml_frame_hdr fh;
+  const uint8_t *pl = NULL;
+  if (hml_proto_frame_parse(buf, len, &fh, &pl) != HML_OK) return;
+  if (fh.stream_id != HML_OTA_STREAM_ID) return;
+  if (!g_ota_active || fh.payload_len < 8u) {
+    send_hmlc_err(HML_OP_POKE, HML_CTRL_ERR_STATE);
+    return;
+  }
+  /* Verify HML1 trailing payload CRC-16. */
+  uint16_t want_crc = hml_get_be16(pl + fh.payload_len);
+  if (hml_crc16(pl, fh.payload_len) != want_crc) {
+    send_hmlc_err(HML_OP_POKE, (uint8_t)HML_ERR_CRC);
+    return;
+  }
+
+  uint32_t sid = hml_get_be32(pl + 0);
+  uint32_t off = hml_get_be32(pl + 4);
+  const uint8_t *chunk = pl + 8;
+  size_t clen = (size_t)fh.payload_len - 8u;
+
+  if (sid != g_ota_session_id || (off & 7u) != 0u ||
+      off >= g_ota_total_bytes || clen > (size_t)(g_ota_total_bytes - off)) {
+    send_hmlc_err(HML_OP_POKE, HML_CTRL_ERR_STATE);
+    return;
+  }
+  uint32_t base = ota_slot_base(g_ota_target_slot);
+  uint32_t end = ota_slot_end(g_ota_target_slot);
+  /* Idempotent retry: if this exact chunk is already staged in Flash, re-ACK without re-writing. */
+  if (off + (uint32_t)clen <= g_ota_staged_bytes &&
+      memcmp((const void *)(base + off), chunk, clen) == 0) {
+    uint8_t resp[8];
+    hml_put_be32(resp + 0, off);
+    hml_put_be32(resp + 4, g_ota_staged_bytes);
+    send_hmlc_resp(HML_OP_POKE, true, resp, 8u);
+    return;
+  }
+  if (!stm32_flash_write64(base + off, chunk, clen, base, end)) {
+    send_hmlc_err(HML_OP_POKE, HML_CTRL_ERR_FLASH);
+    return;
+  }
+  if (off + (uint32_t)clen > g_ota_staged_bytes) {
+    g_ota_staged_bytes = off + (uint32_t)clen;
+  }
+  g_ota_chunks_rx++;
+
+  uint8_t resp[8];
+  hml_put_be32(resp + 0, off);
+  hml_put_be32(resp + 4, g_ota_staged_bytes);
+  send_hmlc_resp(HML_OP_POKE, true, resp, 8u);
+}
+
 static void handle_udp_cmd(const char *cmd, uint32_t peer_ip, uint16_t peer_port) {
   char ip_s[20];
   ism_ip_to_str(peer_ip, ip_s, sizeof(ip_s));
@@ -921,10 +1327,41 @@ int main(void) {
     (void)lsm6dsl_get_cfg(&boot_odr, &boot_fs, &boot_ctrl1);
     eval_tilt_guard(false);
   }
+  /* Auto-confirm trial OTA boot once hardware init passes (or hang if fault-inject). */
+#if (APP_SLOT_ID == HML_SLOT_A) || (APP_SLOT_ID == HML_SLOT_B)
+  {
+    hml_ota_state_t ost;
+    (void)ota_state_load(&ost);
+    if (ost.pending_slot == (uint32_t)APP_SLOT_ID && ost.confirmed == 0u) {
+#ifdef PAI_FAULT_INJECT_HANG
+      uart_printf("PAI_FAULT_INJECT hanging slot=%c before confirm (IWDG rollback expected)\n",
+                  APP_SLOT_ID == HML_SLOT_A ? 'A' : 'B');
+      while (1) {
+        /* Intentionally do NOT kick IWDG -> hardware resets in ~8 s -> rollback! */
+      }
+#else
+      if (g_lsm_who == 0x6Au) {
+        ost.seq += 1u;
+        ost.active_slot = (uint32_t)APP_SLOT_ID;
+        ost.pending_slot = HML_SLOT_NONE;
+        ost.trial_boots = 0u;
+        ost.confirmed = 1u;
+        (void)ota_state_save(&ost);
+        uart_printf("OTA_CONFIRMED slot=%c ver=%lu rollbacks=%lu\n",
+                    APP_SLOT_ID == HML_SLOT_A ? 'A' : 'B',
+                    (unsigned long)APP_FW_VERSION,
+                    (unsigned long)ost.rollback_count);
+      }
+#endif
+    }
+  }
+#endif
+
   uart_printf(
-      "PAI_POLICY name=%s odr=%u fs=%u ctrl1_xl=0x%02x thresh=%.1f blink_ms=%lu "
+      "PAI_POLICY name=%s slot=%u ver=%lu odr=%u fs=%u ctrl1_xl=0x%02x thresh=%.1f blink_ms=%lu "
       "guard=%d ld1=%d ld2=%s alert=%d tilt=%.2f\n",
-      PAI_POLICY_NAME, (unsigned)boot_odr, (unsigned)boot_fs, (unsigned)boot_ctrl1,
+      PAI_POLICY_NAME, (unsigned)APP_SLOT_ID, (unsigned long)APP_FW_VERSION,
+      (unsigned)boot_odr, (unsigned)boot_fs, (unsigned)boot_ctrl1,
       (double)g_guard_tilt_deg, (unsigned long)g_guard_blink_ms,
       g_guard_enabled ? 1 : 0, g_ld1_on ? 1 : 0, led2_mode_str(),
       g_guard_alert ? 1 : 0, (double)g_last_tilt_deg);
@@ -935,7 +1372,11 @@ int main(void) {
   uint32_t last_poll_ms = 0u;
   uint32_t last_guard_ms = 0u;
   while (1) {
+    stm32_iwdg_kick();
     uint32_t now_ms = stm32_millis();
+    if (g_pending_reboot && (int32_t)(now_ms - g_reboot_at_ms) >= 0) {
+      stm32_system_reset();
+    }
     tick_led2_blink(now_ms);
     if (uart_readline_nb(g_uart_line, sizeof(g_uart_line), &g_uart_len)) {
       handle_uart_cmd(g_uart_line);
@@ -951,8 +1392,19 @@ int main(void) {
       uint32_t pip = 0u;
       uint16_t pport = 0u;
       int n = ism_udp_server_poll(g_trig_buf, sizeof(g_trig_buf), &pip, &pport);
+      if (n >= 4) {
+        uint32_t magic = hml_get_be32(g_trig_buf);
+        if (magic == HML_MAGIC_CTRL) {
+          handle_hml_ctrl_dgram(g_trig_buf, (size_t)n, pip, pport);
+          continue;
+        }
+        if (magic == HML_MAGIC_FRAME) {
+          handle_hml_ota_dgram(g_trig_buf, (size_t)n);
+          continue;
+        }
+      }
       if (n > 0) {
-        /* Trim trailing whitespace/newlines. */
+        /* Trim trailing whitespace/newlines for ASCII CLI trigger commands. */
         while (n > 0 && (g_trig_buf[n - 1] == '\r' || g_trig_buf[n - 1] == '\n' ||
                          g_trig_buf[n - 1] == ' ')) {
           g_trig_buf[--n] = '\0';

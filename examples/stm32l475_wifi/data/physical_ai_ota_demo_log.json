@@ -1,0 +1,223 @@
+{
+  "board": "STMicroelectronics B-L475E-IOT01A",
+  "mcu": "STM32L475VGT6 (ARM Cortex-M4F @ 80 MHz, 1 MB Dual-Bank Flash)",
+  "sensor": "LSM6DSL 6-axis IMU (I2C2 0x6A) + HTS221 (0x5F)",
+  "timestamp_utc": "2026-12-29T19:53:42Z",
+  "keys": {
+    "pubkey_prefix": "a858bbae4b453641",
+    "note": "private key & PSK gitignored in .keys/"
+  },
+  "factory": {
+    "boot_bytes": 9536,
+    "factory_bytes": 100320,
+    "policy_a": {
+      "name": "read_lsm6dsl_416_hz_416hz",
+      "odr_hz": 416,
+      "fs_g": 2,
+      "expected_ctrl1_xl": "0x60",
+      "tilt_thresh_deg": 60.0,
+      "blink_ms": 400,
+      "ld1_default": 0,
+      "auto_guard": 1,
+      "guardrail_notes": []
+    },
+    "flash_s": 6.76,
+    "boot_lines": [
+      "HML_BOOT v1 Ed25519 Dual-Bank Bootloader",
+      "HML_BOOT verify A=OK B=NO",
+      "HML_BOOT ACTIVE slot=A ver=1 rollbacks=0",
+      "STM32L475_HML_BOOT freq=80000000 spi_hz=10000000",
+      "ISM_OK fw=ISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi OK",
+      "SENSORS lsm6dsl=0x6a hts221=0xbc",
+      "PAI_POLICY name=read_lsm6dsl_416_hz_416hz slot=1 ver=1 odr=416 fs=2 ctrl1_xl=0x60 thresh=60.0 blink_ms=400 guard=1 ld1=0 ld2=OFF alert=0 tilt=34.80",
+      "STM32L475_HML_READY heap_used=232 heap_free=71920"
+    ]
+  },
+  "choice2_hmlc_auth": {
+    "device_ip": "192.168.100.139",
+    "caps_ok": true,
+    "sense_before": {
+      "frames": 10,
+      "samples": 640,
+      "ax_mean_g": 0.4446,
+      "ay_mean_g": -0.3716,
+      "az_mean_g": 0.8341,
+      "amag_mean_g": 1.0157,
+      "amag_std_g": 0.0018,
+      "tilt_mean_deg": 34.79,
+      "tilt_std_deg": 0.08,
+      "gyro_peak_dps": 3.43,
+      "rx_elapsed_s": 2.328,
+      "rx_stats": {
+        "frames": 10,
+        "bytes": 15360,
+        "errors": 0,
+        "last_latency_us": 150864.915
+      }
+    },
+    "no_auth_rejected": true,
+    "no_auth_err": "0xa1",
+    "bad_mac_rejected": true,
+    "bad_mac_err": "0xa2",
+    "replay_rejected": true,
+    "replay_err": "0xa3",
+    "imu_ctrl1_after": "0x78",
+    "auth_stats": {
+      "ok": 7,
+      "auth_fail": 2,
+      "replay_fail": 1
+    },
+    "sense_after": {
+      "frames": 10,
+      "samples": 640,
+      "ax_mean_g": 0.4424,
+      "ay_mean_g": -0.3715,
+      "az_mean_g": 0.8386,
+      "amag_mean_g": 1.0184,
+      "amag_std_g": 0.0022,
+      "tilt_mean_deg": 34.56,
+      "tilt_std_deg": 0.12,
+      "gyro_peak_dps": 3.59,
+      "rx_elapsed_s": 1.603,
+      "rx_stats": {
+        "frames": 10,
+        "bytes": 15360,
+        "errors": 0,
+        "last_latency_us": 68197.146
+      }
+    },
+    "physics_verified": true
+  },
+  "choice3_signed_ota": {
+    "tamper_rejected": {
+      "ok": false,
+      "stage": "commit",
+      "target_slot": "B",
+      "total_bytes": 67544,
+      "chunks": 66,
+      "transfer_s": 2.4,
+      "verify_s": 1.0,
+      "kbps": 27.48,
+      "commit_val": "0x0",
+      "err_code": "0xa4"
+    },
+    "wrong_key_rejected": {
+      "ok": false,
+      "stage": "commit",
+      "target_slot": "B",
+      "total_bytes": 67544,
+      "chunks": 66,
+      "transfer_s": 2.34,
+      "verify_s": 0.94,
+      "kbps": 28.19,
+      "commit_val": "0x0",
+      "err_code": "0xa4"
+    },
+    "valid_slot_b": {
+      "ok": true,
+      "stage": "commit",
+      "target_slot": "B",
+      "total_bytes": 67544,
+      "chunks": 66,
+      "transfer_s": 4.59,
+      "verify_s": 1.03,
+      "kbps": 14.37,
+      "commit_val": "0x20002",
+      "err_code": "0x0",
+      "policy_b": {
+        "name": "read_lsm6dsl_208_hz_208hz",
+        "odr_hz": 208,
+        "fs_g": 4,
+        "expected_ctrl1_xl": "0x58",
+        "tilt_thresh_deg": 15.0,
+        "blink_ms": 250,
+        "ld1_default": 0,
+        "auto_guard": 1,
+        "guardrail_notes": []
+      },
+      "boot_lines": [
+        "536 bytes=15360 dgrams=20 ms=1527 goodput_kbs=9.82 temp_c=19.72 rh_pct=58.41 retries=0 err=0 i2c_err=0",
+        "HMLC_REJECT no_auth op=0x09 fails=1",
+        "HMLC_REJECT bad_mac op=0x09 fails=2",
+        "HMLC_IMU odr=833 fs=4 ctrl1_xl=0x78",
+        "HMLC_REJECT replay seq=4 last=5 replays=1",
+        "DEST 192.168.100.28 63894",
+        "IMU_DONE frames=10 samples=64 frame_bytes=1536 bytes=15360 dgrams=20 ms=787 goodput_kbs=19.06 temp_c=19.74 rh_pct=58.44 retries=0 err=0 i2c_err=0",
+        "OTA_BEGIN target=B bytes=67544",
+        "OTA_BEGIN_OK target=B sr=0x00000000",
+        "OTA_REJECT_SIG slot=B fails=1",
+        "OTA_BEGIN target=B bytes=67544",
+        "OTA_BEGIN_OK target=B sr=0x00000000",
+        "OTA_REJECT_SIG slot=B fails=2",
+        "OTA_BEGIN target=B bytes=67544",
+        "OTA_BEGIN_OK target=B sr=0x00000000",
+        "OTA_COMMIT_OK slot=B ver=2 policy=read_lsm6dsl_208_hz_208hz chunks=66",
+        "OTA_REBOOT_SCHEDULED",
+        "HML_BOOT v1 Ed25519 Dual-Bank Bootloader",
+        "HML_BOOT verify A=OK B=OK",
+        "HML_BOOT TRIAL slot=B ver=2 iwdg=8s",
+        "STM32L475_HML_BOOT freq=80000000 spi_hz=10000000",
+        "ISM_OK fw=ISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi OK",
+        "SENSORS lsm6dsl=0x6a hts221=0xbc",
+        "OTA_CONFIRMED slot=B ver=2 rollbacks=0",
+        "PAI_POLICY name=read_lsm6dsl_208_hz_208hz slot=2 ver=2 odr=208 fs=4 ctrl1_xl=0x58 thresh=15.0 blink_ms=250 guard=1 ld1=0 ld2=BLINK alert=1 tilt=34.44",
+        "STM32L475_HML_READY heap_used=232 heap_free=71920"
+      ],
+      "ctrl1_xl_after": "0x58",
+      "ota_info_after": "0x21000002",
+      "dlpack_after": {
+        "frames": 10,
+        "samples": 640,
+        "ax_mean_g": 0.4394,
+        "ay_mean_g": -0.3727,
+        "az_mean_g": 0.8361,
+        "amag_mean_g": 1.0154,
+        "amag_std_g": 0.001,
+        "tilt_mean_deg": 34.57,
+        "tilt_std_deg": 0.06,
+        "gyro_peak_dps": 3.47,
+        "rx_elapsed_s": 3.804,
+        "rx_stats": {
+          "frames": 10,
+          "bytes": 15360,
+          "errors": 0,
+          "last_latency_us": 299528.719
+        }
+      }
+    },
+    "iwdg_auto_rollback": {
+      "push": {
+        "ok": true,
+        "stage": "commit",
+        "target_slot": "A",
+        "total_bytes": 67536,
+        "chunks": 66,
+        "transfer_s": 2.26,
+        "verify_s": 1.03,
+        "kbps": 29.18,
+        "commit_val": "0x10003",
+        "err_code": "0x0"
+      },
+      "elapsed_s": 13.39,
+      "rollback_to_slot_b": true,
+      "boot_lines": [
+        "=fault_inject_hang_v3 chunks=66",
+        "OTA_REBOOT_SCHEDULED",
+        "HML_BOOT v1 Ed25519 Dual-Bank Bootloader",
+        "HML_BOOT verify A=OK B=OK",
+        "HML_BOOT TRIAL slot=A ver=3 iwdg=8s",
+        "STM32L475_HML_BOOT freq=80000000 spi_hz=10000000",
+        "ISM_OK fw=ISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi OK",
+        "SENSORS lsm6dsl=0x6a hts221=0xbc",
+        "PAI_FAULT_INJECT hanging slot=A before confirm (IWDG rollback expected)",
+        "HML_BOOT v1 Ed25519 Dual-Bank Bootloader",
+        "HML_BOOT verify A=OK B=OK",
+        "HML_BOOT ROLLBACK to slot=B count=1",
+        "ISM_OK fw=ISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi OK",
+        "SENSORS lsm6dsl=0x6a hts221=0xbc",
+        "PAI_POLICY name=read_lsm6dsl_208_hz_208hz slot=2 ver=2 odr=208 fs=4 ctrl1_xl=0x58 thresh=15.0 blink_ms=250 guard=1 ld1=0 ld2=BLINK alert=1 tilt=34.70",
+        "STM32L475_HML_READY heap_used=232 heap_free=71920"
+      ]
+    }
+  }
+}

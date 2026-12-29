@@ -13,8 +13,10 @@
 #define REG16(addr) (*(volatile uint16_t *)(addr))
 
 /* Cortex-M4 Core Peripherals */
+#define SCB_VTOR        REG32(0xE000ED08u)
 #define SCB_AIRCR       REG32(0xE000ED0Cu)
 #define SCB_CPACR       REG32(0xE000ED88u)
+#define IWDG_KR         REG32(0x40003000u)
 #define SYSTICK_CTRL    REG32(0xE000E010u)
 #define SYSTICK_LOAD    REG32(0xE000E014u)
 #define SYSTICK_VAL     REG32(0xE000E018u)
@@ -101,6 +103,7 @@ static char *g_heap_end = NULL;
 void Reset_Handler(void);
 void SysTick_Handler(void);
 void USART1_IRQHandler(void);
+void HardFault_Handler(void);
 void Default_Handler(void);
 
 static volatile uint8_t g_uart_rx_ring[256];
@@ -112,10 +115,10 @@ static void (*const g_vectors[54])(void) = {
     [0]  = (void (*)(void))(&_estack), /* Initial MSP */
     [1]  = Reset_Handler,              /* Reset */
     [2]  = Default_Handler,            /* NMI */
-    [3]  = Default_Handler,            /* HardFault */
-    [4]  = Default_Handler,            /* MemManage */
-    [5]  = Default_Handler,            /* BusFault */
-    [6]  = Default_Handler,            /* UsageFault */
+    [3]  = HardFault_Handler,          /* HardFault */
+    [4]  = HardFault_Handler,          /* MemManage */
+    [5]  = HardFault_Handler,          /* BusFault */
+    [6]  = HardFault_Handler,          /* UsageFault */
     [11] = Default_Handler,            /* SVCall */
     [12] = Default_Handler,            /* DebugMon */
     [14] = Default_Handler,            /* PendSV */
@@ -138,6 +141,43 @@ void USART1_IRQHandler(void) {
   }
 }
 
+static void fault_putc(char c) {
+  while ((USART1_ISR & (1u << 7)) == 0u) {}
+  USART1_TDR = (uint32_t)(uint8_t)c;
+}
+
+static void fault_puts(const char *s) {
+  while (*s) {
+    if (*s == '\n') fault_putc('\r');
+    fault_putc(*s++);
+  }
+}
+
+static void fault_put_hex32(uint32_t v) {
+  static const char hx[] = "0123456789abcdef";
+  fault_puts("0x");
+  for (int i = 7; i >= 0; i--) {
+    fault_putc(hx[(v >> (i * 4)) & 0xFu]);
+  }
+}
+
+void HardFault_Handler(void) {
+  uint32_t cfsr = REG32(0xE000ED28u);
+  uint32_t hfsr = REG32(0xE000ED2Cu);
+  uint32_t mmfar = REG32(0xE000ED34u);
+  uint32_t bfar = REG32(0xE000ED38u);
+  fault_puts("\nFAULT CFSR=");
+  fault_put_hex32(cfsr);
+  fault_puts(" HFSR=");
+  fault_put_hex32(hfsr);
+  fault_puts(" MMFAR=");
+  fault_put_hex32(mmfar);
+  fault_puts(" BFAR=");
+  fault_put_hex32(bfar);
+  fault_puts("\n");
+  while (1) {}
+}
+
 void Default_Handler(void) {
   while (1) {
     /* Hang for debugger / reset */
@@ -152,6 +192,8 @@ void SysTick_Handler(void) {
 }
 
 void Reset_Handler(void) {
+  /* Point VTOR at this image's vector table (works at 0x08000000, Slot A, or Slot B). */
+  SCB_VTOR = (uint32_t)(uintptr_t)&g_vectors[0];
   /* CRITICAL: enable FPU (CP10, CP11 full access) BEFORE any C code uses VFP. */
   SCB_CPACR |= (0xFu << 20);
   __asm__ volatile("dsb; isb" ::: "memory");
@@ -224,6 +266,11 @@ void stm32_board_init(void) {
   /* 2. Enable HSI16 (16 MHz) and wait until ready. */
   RCC_CR |= (1u << 8);
   while ((RCC_CR & (1u << 10)) == 0u) {
+  }
+
+  /* 2b. Switch SYSCLK back to HSI16 if a bootloader already enabled PLL. */
+  RCC_CFGR = (RCC_CFGR & ~3u) | 1u; /* SW = HSI16 (01b) */
+  while (((RCC_CFGR >> 2) & 3u) != 1u) {
   }
 
   /* 3. Disable PLL before reconfiguring (if active). */
@@ -321,6 +368,9 @@ void stm32_board_init(void) {
     gpio_set_speed(GPIOB_BASE, pin, 3u);
   }
   i2c2_set_fast_mode(true); /* 400 kHz @ 80 MHz PCLK1 */
+
+  /* Re-enable interrupts (bootloader masks PRIMASK around VTOR/MSP handoff). */
+  __asm__ volatile("cpsie i" ::: "memory");
 }
 
 /* ---- Timing & hml_clock_us() -------------------------------------------- */
@@ -354,6 +404,7 @@ void stm32_delay_us(uint32_t us) {
 void stm32_delay_ms(uint32_t ms) {
   uint32_t start = g_ms_ticks;
   while ((uint32_t)(g_ms_ticks - start) < ms) {
+    stm32_iwdg_kick();
   }
 }
 
@@ -530,6 +581,11 @@ bool i2c2_read_regs(uint8_t addr7, uint8_t reg, uint8_t *out, size_t len) {
 }
 
 /* ---- System Reset & Heap ------------------------------------------------ */
+
+void stm32_iwdg_kick(void) {
+  /* Safe no-op if bootloader did not arm IWDG; reloads counter if armed. */
+  IWDG_KR = 0xAAAAu;
+}
 
 void stm32_system_reset(void) {
   __asm__ volatile("dsb" ::: "memory");

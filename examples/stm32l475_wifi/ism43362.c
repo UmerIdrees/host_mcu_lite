@@ -12,6 +12,7 @@ static uint8_t g_rx_buf[1600];
 static bool wait_drdy(bool want_high, uint32_t timeout_ms) {
   uint32_t start = stm32_millis();
   while ((uint32_t)(stm32_millis() - start) < timeout_ms) {
+    stm32_iwdg_kick();
     if (ism_pin_drdy() == want_high) return true;
   }
   return ism_pin_drdy() == want_high;
@@ -221,7 +222,7 @@ bool ism_udp_server_start(uint16_t local_port) {
   if (ism_at("P1=1\r", (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
   snprintf(cmd, sizeof(cmd), "P2=%u\r", (unsigned)local_port);
   if (ism_at(cmd, (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
-  if (ism_at("R1=256\r", (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
+  if (ism_at("R1=1460\r", (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
   if (ism_at("R2=50\r", (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
   if (ism_at("R3=0\r", (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
   if (ism_at("S2=1000\r", (char *)g_rx_buf, sizeof(g_rx_buf), 1000u) <= 0) return false;
@@ -311,32 +312,40 @@ int ism_udp_server_poll(uint8_t *buf, size_t cap, uint32_t *peer_ip, uint16_t *p
   int n = ism_at("R0\r", (char *)g_rx_buf, sizeof(g_rx_buf), 300u);
   if (n <= 0) return 0;
 
-  /* Find start after leading "\r\n". */
+  /* Trim trailing SPI pad (0x15 NAK) and whitespace after "\r\n> ". */
+  int end = n;
+  while (end > 0 && (g_rx_buf[end - 1] == 0x15u || g_rx_buf[end - 1] == ' ' ||
+                     g_rx_buf[end - 1] == '>' || g_rx_buf[end - 1] == '\0')) {
+    end--;
+  }
+  /* Find leading "\r\n" skipping any leading 0x15 pad. */
   int start = 0;
-  while (start + 1 < n && (g_rx_buf[start] == '\r' || g_rx_buf[start] == '\n')) start++;
-  if (start >= n) return 0;
+  while (start < end && (g_rx_buf[start] == 0x15u || g_rx_buf[start] == '\r' ||
+                         g_rx_buf[start] == '\n')) {
+    start++;
+  }
+  if (start >= end) return 0;
 
-  /* Find trailing "\r\nOK" or "ERROR". */
+  /* Binary-safe: scan BACKWARD from end for the trailing "\r\nOK" marker so
+   * arbitrary binary bytes (HMLC / HML1 OTA chunks) containing "\r\n" never
+   * truncate the datagram. */
   int ok_pos = -1;
-  for (int i = start; i + 1 < n; i++) {
-    if (g_rx_buf[i] == '\r' && g_rx_buf[i + 1] == '\n') {
-      if (i + 3 < n && g_rx_buf[i + 2] == 'O' && g_rx_buf[i + 3] == 'K') {
-        ok_pos = i;
-        break;
-      }
-      if (i + 6 < n && memcmp(g_rx_buf + i + 2, "ERROR", 5) == 0) {
-        return 0;
-      }
+  for (int i = end - 4; i >= start; i--) {
+    if (g_rx_buf[i] == '\r' && g_rx_buf[i + 1] == '\n' &&
+        g_rx_buf[i + 2] == 'O' && g_rx_buf[i + 3] == 'K') {
+      ok_pos = i;
+      break;
     }
   }
   if (ok_pos <= start) return 0;
+  if ((ok_pos - start) >= 5 && memcmp(g_rx_buf + start, "ERROR", 5) == 0) return 0;
 
   int dlen = ok_pos - start;
   if (dlen <= 0) return 0;
   if (buf && cap > 0u) {
-    size_t copy = ((size_t)dlen < cap - 1u) ? (size_t)dlen : (cap - 1u);
+    size_t copy = ((size_t)dlen < cap) ? (size_t)dlen : cap;
     memcpy(buf, g_rx_buf + start, copy);
-    buf[copy] = '\0';
+    if (copy < cap) buf[copy] = '\0';
   }
 
   /* Query peer IP/port via P? while UDP server still holds last sender. */

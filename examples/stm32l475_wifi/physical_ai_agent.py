@@ -550,6 +550,255 @@ def run_closed_loop(
     }
 
 
+def _wait_for_patterns(serial_port: str, done_tokens: tuple[str, ...], timeout_s: float = 25.0) -> list[str]:
+    import serial
+
+    lines: list[str] = []
+    deadline = time.time() + timeout_s
+    partial = ""
+    while time.time() < deadline:
+        if not pathlib.Path(serial_port).exists():
+            time.sleep(0.15)
+            continue
+        try:
+            with serial.Serial(serial_port, 115200, timeout=0.2) as ser:
+                while time.time() < deadline:
+                    chunk = ser.read(4096)
+                    if chunk:
+                        partial += chunk.decode(errors="replace")
+                        while "\n" in partial:
+                            ln, partial = partial.split("\n", 1)
+                            ln = ln.strip()
+                            if ln:
+                                lines.append(ln)
+                                if any(tok in ln for tok in done_tokens):
+                                    return lines
+                    else:
+                        time.sleep(0.03)
+        except serial.SerialException:
+            time.sleep(0.15)
+    return lines
+
+
+def _build_slot_bin(slot_target: str, prompt: str, fw_version: int, fault_hang: bool = False) -> tuple[dict[str, Any], bytes]:
+    policy = parse_nl_policy(prompt)
+    write_policy_header(policy, prompt)
+    cmd = ["make", "-C", str(SCRIPT_DIR), slot_target, f"FW_VERSION={fw_version}"]
+    if fault_hang:
+        cmd.append("FAULT_INJECT_HANG=1")
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"make {slot_target} failed:\n{proc.stdout}\n{proc.stderr}")
+    bin_file = SCRIPT_DIR / "build" / ("stm32l475_slot_a.bin" if slot_target == "slot-a" else "stm32l475_slot_b.bin")
+    return policy, bin_file.read_bytes()
+
+
+def run_full_library_demo(
+    serial_port: str,
+    mount_dir: str | None,
+    connect_wifi: bool,
+    spi_br: int,
+    frames: int,
+    samples: int,
+) -> dict[str, Any]:
+    sys.path.insert(0, str(SCRIPT_DIR))
+    import hml_ota_ctrl as ota
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    result: dict[str, Any] = {
+        "board": "STMicroelectronics B-L475E-IOT01A",
+        "mcu": "STM32L475VGT6 (ARM Cortex-M4F @ 80 MHz, 1 MB Dual-Bank Flash)",
+        "sensor": "LSM6DSL 6-axis IMU (I2C2 0x6A) + HTS221 (0x5F)",
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+    # 1. Generate local gitignored Ed25519 + PSK keys and build factory image.
+    key_info = ota.generate_keys(force=False)
+    priv, _pub, psk = ota.load_keys()
+    prompt_a = "Read LSM6DSL at 416 Hz +-2g, blink LD2 at 400 ms when tilt exceeds 60 degrees"
+    prompt_b = "Read LSM6DSL at 208 Hz +-4g, blink LD2 at 250 ms when board tilt exceeds 15 degrees"
+    policy_a = parse_nl_policy(prompt_a)
+    write_policy_header(policy_a, prompt_a)
+    factory_path = ota.build_factory_image(fw_version=1, policy_name=policy_a["name"])
+    boot_size = (SCRIPT_DIR / "build" / "hml_boot.bin").stat().st_size
+    result["keys"] = {"pubkey_prefix": key_info["pubkey_prefix"], "note": "private key & PSK gitignored in .keys/"}
+    result["factory"] = {"boot_bytes": boot_size, "factory_bytes": factory_path.stat().st_size, "policy_a": policy_a}
+
+    print(f"\n[DEMO] [##..................]  10% One-time ST-LINK flash of {boot_size:,} B Ed25519 bootloader + signed Slot A...")
+    flash_s = flash_factory_s = ota.flash_factory_stlink(factory_path, _detect_mount_dir(mount_dir))
+    boot_lines = _wait_for_patterns(serial_port, ("STM32L475_HML_READY",), timeout_s=20.0)
+    if not any("HML_BOOT" in ln for ln in boot_lines):
+        # Grab status via UART if banner scrolled past before serial attached.
+        import serial
+        with serial.Serial(serial_port, 115200, timeout=0.2) as ser:
+            st_buf = _uart_cmd(ser, "ACT:STATUS", "ACT_STATUS", timeout=4.0)
+            boot_lines.extend(ln.strip() for ln in st_buf.splitlines() if ln.strip())
+    print(f"[DEMO] Factory flashed in {flash_s}s | lines={len(boot_lines)}")
+    for ln in boot_lines:
+        if any(k in ln for k in ("HML_BOOT", "PAI_POLICY", "OTA_CONFIRMED", "ACT_STATUS", "READY")):
+            print(f"       {ln}")
+    result["factory"]["flash_s"] = flash_s
+    result["factory"]["boot_lines"] = boot_lines
+
+    # 2. Join Wi-Fi & run Choice 2: Authenticated Binary HMLC Control + DLPack.
+    print("\n[DEMO] [#####...............]  25% Connecting Wi-Fi for Choice 2 (Authenticated HMLC Control)...")
+    ip = _ensure_wifi(serial_port, connect_wifi=connect_wifi, spi_br=spi_br)
+    client = ota.HmlCtrlClient(ip=ip, psk=psk)
+    ok_caps, caps_res = False, client.send_op(ota.HML_OP_GET_CAPS)
+    ok_caps = caps_res["ok"]
+    print(f"[DEMO] HMLC GET_CAPS ok={ok_caps} payload={caps_res['payload'].hex()}")
+
+    ok_info, ota_info_0, _ = client.read_reg(ota.HML_REG_OTA_INFO)
+    print(f"[DEMO] HMLC OTA_INFO ok={ok_info} val=0x{ota_info_0:08x}")
+
+    burst_1 = _receive_imu_dlpack_safe(ip, frames=frames, samples=samples)
+    print(f"[DEMO] DLPack Sense 1: {burst_1['frames']}/{frames} frames, tilt={burst_1['tilt_mean_deg']}deg, |a|={burst_1['amag_mean_g']}g")
+
+    # Negative security tests (MUST be rejected with zero state change!).
+    ok_noauth, _, r_noauth = client.poke_reg(ota.HML_REG_LD1, 0, authenticated=False)
+    ok_badmac, _, r_badmac = client.poke_reg(ota.HML_REG_LD1, 0, corrupt_mac=True)
+    # Positive authenticated HMLC control (LD2=BLINK:150 + IMU=833 Hz +-4g).
+    ok_bms, bms_val, _ = client.poke_reg(ota.HML_REG_LD2_BLINK_MS, 150)
+    ok_ld2, ld2_val, _ = client.poke_reg(ota.HML_REG_LD2_MODE, 2)
+    last_good_seq = client.seq - 1
+    ok_imu, imu_ctrl1, _ = client.poke_reg(ota.HML_REG_IMU_CFG, (833 << 16) | 4)
+    # Replay the previously accepted sequence number!
+    ok_replay, _, r_replay = client.poke_reg(ota.HML_REG_IMU_CFG, (104 << 16) | 2, seq_override=last_good_seq)
+    ok_rb, ctrl1_rb, _ = client.read_reg(ota.HML_REG_IMU_CTRL1_XL)
+    ok_as, auth_stats, _ = client.read_reg(ota.HML_REG_AUTH_STATS)
+    auth_ok = (auth_stats >> 20) & 0xFFF
+    auth_fail = (auth_stats >> 10) & 0x3FF
+    replay_fail = auth_stats & 0x3FF
+
+    print(
+        f"[DEMO] HMLC Auth: no_auth_err=0x{r_noauth.get('err_code',0):02x} "
+        f"bad_mac_err=0x{r_badmac.get('err_code',0):02x} "
+        f"replay_err=0x{r_replay.get('err_code',0):02x} "
+        f"ctrl1_xl=0x{ctrl1_rb:02x} stats=(ok={auth_ok},fail={auth_fail},replay={replay_fail})"
+    )
+    assert not ok_noauth and r_noauth.get("err_code") == ota.HML_CTRL_ERR_NOAUTH
+    assert not ok_badmac and r_badmac.get("err_code") == ota.HML_CTRL_ERR_BADMAC
+    assert ok_bms and bms_val == 150 and ok_ld2 and ld2_val == 2
+    assert ok_imu and imu_ctrl1 == 0x78 and ok_rb and ctrl1_rb == 0x78
+    assert not ok_replay and r_replay.get("err_code") == ota.HML_CTRL_ERR_REPLAY
+
+    burst_2 = _receive_imu_dlpack_safe(ip, frames=frames, samples=samples)
+    print(f"[DEMO] DLPack Sense 2: {burst_2['frames']}/{frames} frames (833 Hz +-4g), |a|={burst_2['amag_mean_g']}g")
+
+    result["choice2_hmlc_auth"] = {
+        "device_ip": ip,
+        "caps_ok": ok_caps,
+        "sense_before": burst_1,
+        "no_auth_rejected": True,
+        "no_auth_err": f"0x{r_noauth['err_code']:02x}",
+        "bad_mac_rejected": True,
+        "bad_mac_err": f"0x{r_badmac['err_code']:02x}",
+        "replay_rejected": True,
+        "replay_err": f"0x{r_replay['err_code']:02x}",
+        "imu_ctrl1_after": f"0x{ctrl1_rb:02x}",
+        "auth_stats": {"ok": auth_ok, "auth_fail": auth_fail, "replay_fail": replay_fail},
+        "sense_after": burst_2,
+        "physics_verified": bool(0.85 <= burst_2["amag_mean_g"] <= 1.15),
+    }
+
+    # 3. Choice 3: Wireless Ed25519-Signed HML1 Dual-Bank A/B OTA (NO USB cable!)
+    print("\n[DEMO] [##########..........]  50% Building Policy B for Bank 2 (Slot B @ 0x08080200)...")
+    policy_b, slot_b_bin = _build_slot_bin("slot-b", prompt_b, fw_version=2, fault_hang=False)
+
+    # 3a. 1-bit tamper rejection over live Wi-Fi!
+    print("[DEMO] [###########.........]  55% Test 3a: Pushing 1-bit-tampered image wirelessly (expect REJECT)...")
+    tamper_res = ota.ota_push_wireless(
+        client, ota.HML_SLOT_B, slot_b_bin, fw_version=2, policy_name=policy_b["name"],
+        priv_key=priv, tamper_bit=True,
+    )
+    print(f"[DEMO] Test 3a result: ok={tamper_res.get('ok')} err={tamper_res.get('err_code', tamper_res)} ({tamper_res.get('transfer_s', 0)}s)")
+    assert not tamper_res.get("ok") and tamper_res.get("err_code") == f"0x{ota.HML_CTRL_ERR_BADSIG:02x}"
+
+    # 3b. Wrong-key Ed25519 rejection over live Wi-Fi!
+    print("[DEMO] [#############.......]  65% Test 3b: Pushing wrong-key image wirelessly (expect REJECT)...")
+    wrong_priv = Ed25519PrivateKey.generate()
+    wrong_key_res = ota.ota_push_wireless(
+        client, ota.HML_SLOT_B, slot_b_bin, fw_version=2, policy_name=policy_b["name"],
+        priv_key=wrong_priv,
+    )
+    print(f"[DEMO] Test 3b result: ok={wrong_key_res.get('ok')} err={wrong_key_res.get('err_code', wrong_key_res)} ({wrong_key_res.get('transfer_s', 0)}s)")
+    assert not wrong_key_res.get("ok") and wrong_key_res.get("err_code") == f"0x{ota.HML_CTRL_ERR_BADSIG:02x}"
+
+    # 3c. Valid Ed25519-signed Policy B -> wireless HML1 push -> reboot into Slot B -> confirm!
+    print("[DEMO] [###############.....]  75% Test 3c: Pushing valid signed Policy B over HML1 Wi-Fi -> Slot B...")
+    valid_res = ota.ota_push_wireless(
+        client, ota.HML_SLOT_B, slot_b_bin, fw_version=2, policy_name=policy_b["name"],
+        priv_key=priv,
+    )
+    print(f"[DEMO] Test 3c commit: ok={valid_res['ok']} {valid_res['total_bytes']:,} B in {valid_res['transfer_s']}s ({valid_res['kbps']} KB/s)")
+    assert valid_res["ok"]
+
+    ok_reb, _, _ = client.poke_reg(ota.HML_REG_OTA_REBOOT, ota.HML_OTA_REBOOT_MAGIC)
+    assert ok_reb
+    slot_b_lines = _wait_for_patterns(serial_port, ("STM32L475_HML_READY",), timeout_s=22.0)
+    for ln in slot_b_lines:
+        if any(k in ln for k in ("HML_BOOT", "OTA_CONFIRMED", "PAI_POLICY", "READY")):
+            print(f"       {ln}")
+    assert any("OTA_CONFIRMED slot=B" in ln for ln in slot_b_lines)
+
+    # Reconnect Wi-Fi on freshly booted Slot B (reset HMLC seq counter = 1 after reboot!).
+    ip_b = _ensure_wifi(serial_port, connect_wifi=connect_wifi, spi_br=spi_br)
+    client_b = ota.HmlCtrlClient(ip=ip_b, psk=psk)
+    ok_rb_b, ctrl1_b, _ = client_b.read_reg(ota.HML_REG_IMU_CTRL1_XL)
+    ok_inf_b, ota_info_b, _ = client_b.read_reg(ota.HML_REG_OTA_INFO)
+    burst_b = _receive_imu_dlpack_safe(ip_b, frames=frames, samples=samples)
+    print(
+        f"[DEMO] Slot B live: ctrl1_xl=0x{ctrl1_b:02x} ota_info=0x{ota_info_b:08x} "
+        f"DLPack={burst_b['frames']}/{frames} |a|={burst_b['amag_mean_g']}g"
+    )
+    assert ctrl1_b == 0x58
+
+    # 3d. Signed fault-inject HANG image -> wireless HML1 push into inactive Slot A -> IWDG auto-rollback to Slot B!
+    print("\n[DEMO] [#################...]  88% Test 3d: Pushing signed FAULT-INJECT HANG image to Slot A (expect IWDG auto-rollback to B)...")
+    _, slot_a_hang = _build_slot_bin("slot-a", prompt_a, fw_version=3, fault_hang=True)
+    hang_res = ota.ota_push_wireless(
+        client_b, ota.HML_SLOT_A, slot_a_hang, fw_version=3, policy_name="fault_inject_hang_v3",
+        priv_key=priv, flags=ota.HML_OTA_FLAG_HANG,
+    )
+    print(f"[DEMO] Test 3d commit: ok={hang_res['ok']} {hang_res['total_bytes']:,} B in {hang_res['transfer_s']}s")
+    assert hang_res["ok"]
+
+    t_rb = time.monotonic()
+    ok_reb2, _, _ = client_b.poke_reg(ota.HML_REG_OTA_REBOOT, ota.HML_OTA_REBOOT_MAGIC)
+    assert ok_reb2
+    # Wait ~18s for: boot Slot A trial -> hang -> 8s IWDG fire -> boot rollback to Slot B!
+    rb_lines = _wait_for_patterns(serial_port, ("HML_BOOT ROLLBACK",), timeout_s=24.0)
+    # Finish reading through STM32L475_HML_READY after rollback
+    rb_lines.extend(_wait_for_patterns(serial_port, ("STM32L475_HML_READY",), timeout_s=15.0))
+    rb_elapsed_s = round(time.monotonic() - t_rb, 2)
+    for ln in rb_lines:
+        if any(k in ln for k in ("HML_BOOT", "PAI_FAULT_INJECT", "PAI_POLICY", "READY")):
+            print(f"       {ln}")
+    rollback_verified = any("HML_BOOT ROLLBACK to slot=B" in ln for ln in rb_lines)
+    assert rollback_verified, f"Did not see HML_BOOT ROLLBACK to slot=B in {rb_lines}"
+
+    result["choice3_signed_ota"] = {
+        "tamper_rejected": tamper_res,
+        "wrong_key_rejected": wrong_key_res,
+        "valid_slot_b": {
+            **valid_res,
+            "policy_b": policy_b,
+            "boot_lines": slot_b_lines,
+            "ctrl1_xl_after": f"0x{ctrl1_b:02x}",
+            "ota_info_after": f"0x{ota_info_b:08x}",
+            "dlpack_after": burst_b,
+        },
+        "iwdg_auto_rollback": {
+            "push": hang_res,
+            "elapsed_s": rb_elapsed_s,
+            "rollback_to_slot_b": rollback_verified,
+            "boot_lines": rb_lines,
+        },
+    }
+    print(f"\n[DEMO] [####################] 100% FULL-LIBRARY PHYSICAL AI DEMO PASSED! (IWDG rollback in {rb_elapsed_s}s)")
+    return result
+
+
 def run_selftest() -> int:
     # 1. Exact non-monotonic LSM6DSL CTRL1_XL encoding checks.
     assert expected_ctrl1_xl(104, 16) == 0x44
@@ -592,13 +841,30 @@ def run_selftest() -> int:
     assert "#define PAI_TILT_THRESH_DEG   15.0f" in hdr
     assert "*/ injected" not in hdr
 
-    print("physical_ai_agent selftest PASS (CTRL1_XL, NL parser, guardrails, header gen)")
+    # 5. Wire-format HMLC / HML1 OTA self-check.
+    sys.path.insert(0, str(SCRIPT_DIR))
+    import hml_ota_ctrl as ota
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    test_psk = b"\x42" * 32
+    pkt = ota.build_hml_ctrl_packet(ota.HML_OP_POKE, b"\x00\x00\x00\x10\x03\x41\x00\x04", test_psk, 7)
+    assert len(pkt) == 12 + 4 + 8 + 16 + 2
+    fr = ota.build_hml1_ota_frame(1, 0, b"A" * 1024, 1)
+    assert len(fr) == 28 + 8 + 1024 + 2
+    pk_tmp = Ed25519PrivateKey.generate()
+    img = ota.sign_ota_image(b"\x01" * 512, ota.HML_SLOT_B, 2, "selftest", priv_key=pk_tmp)
+    assert len(img) == ota.HML_OTA_HDR_SIZE + 512
+
+    print("physical_ai_agent selftest PASS (CTRL1_XL, NL parser, guardrails, header gen, HMLC/HML1/Ed25519)")
     return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Physical AI agent for STM32L475VGT6 + host_mcu_lite")
-    ap.add_argument("--selftest", action="store_true", help="Run offline parser/guardrail/encoding tests")
+    ap.add_argument("--selftest", action="store_true", help="Run offline parser/guardrail/encoding/OTA wire tests")
+    ap.add_argument("--keygen", action="store_true", help="Generate Ed25519 keypair + PSK in gitignored .keys/")
+    ap.add_argument("--build-factory", action="store_true", help="Build hml_boot + signed Slot A factory image")
+    ap.add_argument("--demo-full-library", action="store_true", help="Run Choice 2 (Auth HMLC) + Choice 3 (Signed HML1 OTA + Rollback)")
     ap.add_argument("--synthesize", type=str, default=None, help="Plain-English policy prompt -> physical_ai_policy.h + build")
     ap.add_argument("--flash", action="store_true", help="Flash synthesized binary to ST-LINK DIS_L4IOT drive")
     ap.add_argument("--mount-dir", type=str, default=None, help="Override DIS_L4IOT mount path")
@@ -616,6 +882,33 @@ def main() -> int:
 
     if args.selftest:
         return run_selftest()
+
+    if args.keygen:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        import hml_ota_ctrl as ota
+        print(json.dumps(ota.generate_keys(force=False), indent=2))
+        return 0
+
+    if args.build_factory:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        import hml_ota_ctrl as ota
+        ota.build_factory_image()
+        return 0
+
+    if args.demo_full_library:
+        res = run_full_library_demo(
+            serial_port=args.serial_port,
+            mount_dir=args.mount_dir,
+            connect_wifi=args.connect_wifi,
+            spi_br=args.spi_br,
+            frames=args.frames,
+            samples=args.samples,
+        )
+        out_path = pathlib.Path(args.log_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(res, indent=2) + "\n")
+        print(f"[DEMO] Saved sanitized full-library demo log to {out_path}")
+        return 0
 
     report: dict[str, Any] = {
         "board": "STMicroelectronics B-L475E-IOT01A",

@@ -73,7 +73,7 @@ Remaining hardware gaps:
 
 ---
 
-## 3. MCU readiness: **bare-metal C11 proven on STM32L475 silicon; RTOS ports cross-compiled**
+## 3. MCU readiness: **STM32L475 + ESP-WROOM-32 silicon-verified; wired `freertos_lwip` cross-compiled**
 
 ### 3.1 Reassembly memory and static-buffer profile
 
@@ -92,8 +92,19 @@ Remaining hardware gaps:
 
 ### 3.2 Physical silicon coverage vs. cross-compiled RTOS ports
 
-`ports/freertos_lwip` has a real path **and** a host-buildable stub:
+`ports/esp_idf` is **silicon-verified** on physical ESP-WROOM-32; `ports/freertos_lwip` has a real path **and** a host-buildable stub:
 
+* **Real physical ESP-WROOM-32 (`ESP32-D0WD-V3`, rev `3.1`, ESP-IDF v5.5.7) + `ports/esp_idf/` proof is
+  recorded** in [hardware_benchmarks.md](hardware_benchmarks.md) §9
+  (`examples/esp32_sender/`, linking unmodified C11 `src/` with real
+  `ports/esp_idf/hml_port_esp_real.c` over 2.4 GHz Wi-Fi: `2,335 B` T0 core +
+  `1,284 B` ESP-IDF port = `3,619 B` Flash / `34 B` `.bss`, `4,038 B` RoCEv2,
+  **`21,010` live Wi-Fi packets** including `7,278` T0 HML v1 frags with
+  `0 crc_fail / 0 proto_fail` and `8,488` T1a Annex A17 RoCEv2 pkts with
+  `0 icrc_err / 0 proto_err / 0 bad_crc`, peaking at **`1,187.2 KB/s`
+  (`10.24 Mbps`, `0.07%` loss)** T0 HML soak and **`933.5 KB/s` (`8.60 Mbps`,
+  `0.30%` loss)** RoCEv2 soak, plus live `esp_restart()` reboot recovery
+  `36/40` with `0 gaps / 0 crc_fail`).
 * **Real physical STM32L475VGT6 (`B-L475E-IOT01A`) native C11 Wi-Fi + onboard sensor proof is
   recorded** in [hardware_benchmarks.md](hardware_benchmarks.md) §7
   (`examples/stm32l475_wifi/`, linking the **6 unmodified `src/` C11 files**
@@ -297,7 +308,7 @@ than in the protocol.
 
 1. **Not a Holoscan drop-in.** No BOOTP/ECB/hololink/`DataChannel`. Use `hml_host` or `HmlReceiverOp` / `hml_dlpack_receiver.py`.
 2. **RoCEv2 is live-verified on Linux 6.18 `rdma_rxe`, not yet on ConnectX silicon.** Physical ConnectX NIC + `nvidia-peermem` GPUDirect RDMA remain hardware-deferred.
-3. **Bare-metal C11 `src/` + real onboard sensors are silicon-verified on STM32L475VGT6 (`B-L475E-IOT01A`), while `ports/freertos_lwip/` is cross-compiled only.** Sender-only profile is `1,802 B` Flash on Cortex-M4F and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` defaults to 2 MiB host heap and physical wired-Ethernet FreeRTOS silicon runs are still pending.
+3. **Unmodified C11 `src/` is silicon-verified on both ESP-WROOM-32 (`ports/esp_idf/`, FreeRTOS + lwIP) and STM32L475VGT6 (bare-metal Wi-Fi + real onboard sensors), while `ports/freertos_lwip/` is cross-compiled only.** Sender-only profile is `1,802 B` Flash on Cortex-M4F (`2,335 B` + `1,284 B` port on Xtensa LX6) and `hml_reasm_open_buffers()` avoids heap allocation, but `hml_reasm_open(r, 0)` defaults to 2 MiB host heap and physical wired-Ethernet FreeRTOS silicon runs are still pending.
 4. **Core control plane is open.** No auth/encryption in `src/control/hml_control.c`; trusted link only (benchtop `HMAC-SHA256` + Ed25519 A/B OTA reference lives in `examples/stm32l475_wifi/`).
 5. **Latency is loopback-only**, and `p99` is really `max`.
 

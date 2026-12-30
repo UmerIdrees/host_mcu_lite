@@ -55,3 +55,5 @@ hml_status hml_esp_impl_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, in
 }
 
 void hml_esp_impl_close(hml_sock_t *s) { (void)s; }
+
+void hml_port_esp_set_default_bind_port(uint16_t port) { (void)port; }

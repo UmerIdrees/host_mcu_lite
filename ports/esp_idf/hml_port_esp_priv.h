@@ -20,6 +20,7 @@ hml_status hml_esp_impl_send(hml_sock_t *s, const void *buf, size_t n);
 hml_status hml_esp_impl_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int timeout_ms);
 void       hml_esp_impl_close(hml_sock_t *s);
 uint64_t   hml_esp_impl_clock_us(void);
+void       hml_port_esp_set_default_bind_port(uint16_t port);
 
 /* Prefixed port-view API (always exported for multi-port host API tests). */
 hml_status hml_port_esp_sock_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bind_port,

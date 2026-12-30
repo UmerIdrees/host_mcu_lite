@@ -21,6 +21,10 @@ struct hml_sock {
   struct sockaddr_in dest;
 };
 
+static uint16_t g_default_bind_port = 0u;
+
+void hml_port_esp_set_default_bind_port(uint16_t port) { g_default_bind_port = port; }
+
 hml_status hml_esp_impl_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t bind_port,
                                    bool broadcast) {
   if (out == NULL) return HML_ERR_ARG;
@@ -35,12 +39,13 @@ hml_status hml_esp_impl_udp_create(hml_sock_t **out, uint32_t bind_ip, uint16_t 
     (void)lwip_setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
   }
 
-  if (bind_port != 0u) {
+  uint16_t use_port = (bind_port != 0u) ? bind_port : g_default_bind_port;
+  if (use_port != 0u) {
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(bind_ip);
-    a.sin_port = htons(bind_port);
+    a.sin_port = htons(use_port);
     if (lwip_bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
       (void)lwip_close(fd);
       return HML_ERR_IO;

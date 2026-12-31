@@ -5,6 +5,16 @@ The project uses semantic versioning; `0.x` releases have a pre-1.0 ABI.
 
 ## [Unreleased]
 
+### Changed
+- **Hot-path CRC, UDP, RoCEv2, POSIX, and ESP32 optimizations (pure C11, zero `#ifdef`, zero wire-format changes):**
+  - **Branchless byte-at-a-time `hml_crc16()` (`src/protocol/hml_crc.c`):** replaced the 8-iteration bit-by-bit loop with sparse-polynomial CCITT-16 reduction (`0 B` table; ARM Cortex-M4 `hml_crc.c.o` `104 B → 100 B`; host x86_64 `-O2` `7,008 → 4,200 ns` at `1,428 B`, **`1.67×`** speedup; differential-tested in `tests/m0_m1/test_crc.c` across all 256 1-byte values, 256 2-byte pairs, PRNG buffers up to `1,428 B`, and golden vectors).
+  - **64-byte branchless nibble-LUT `hml_crc32_ieee()` (`src/protocol/hml_crc.c`):** replaced bitwise loop with 16-entry `uint32_t` nibble table (`2.30×` faster on host `-O2`: `19,320 → 8,414 ns` at `1,428 B`; ARM Cortex-M4 `hml_crc.c.o` `172 B`, Xtensa LX6 `197 B`).
+  - **Targeted `memset` in `hml_roce_build_datagram()` (`src/transports/rocev2/hml_rocev2.c`):** zero only the `56–60 B` headers and `0..3 B` alignment pad instead of clearing the full payload before `memcpy()` (`2,902 ns` / `352.9 MB/s` host `-O2`).
+  - **UDP TX fast path (`src/protocol/hml_protocol.c`, `src/transports/udp/hml_udp.c`):** removed redundant 28 B header `memset()` (`hml_protocol.c.o` `692 → 672 B` Cortex-M4, `1,078 → 1,062 B` Xtensa LX6) and fused payload copy + branchless CCITT-16 into a single read pass `udp_copy_and_crc16()` (`5,387 → 3,268 ns` host `-O2`, **`1.65×`** speedup).
+  - **POSIX `hml_sock_recv()` fast path (`ports/posix/hml_port_posix.c`):** attempt non-blocking `recvfrom()` before calling `clock_gettime()` + `poll()`.
+  - **ESP32 Core 1 pinning & Wi-Fi TX buffers (`examples/esp32_sender/`):** pinned `hml_bench_task` to Core 1 (`xTaskCreatePinnedToCore`) to avoid contention with Core 0 `esp_wifi`, and enabled `CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64` + `CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=y` (`ESP-IDF v5.5.7` built `esp32_hml_sender.bin` = `0xb8fe0 B`, `28%` free, `0` warnings; live ESP-WROOM-32 Wi-Fi re-benchmark pending USB reconnect — existing silicon tables remain at the verified pre-optimization baseline).
+  - **Verification:** `35/35` CTest pass, ARM Cortex-M4 `-Os -Werror` (`check_mcu_ports_compile.sh`: Core+Protocol+T0 UDP = `1,884 B`), and live **Renode v1.17.0** Cortex-M4 smoke (`run_smoke.sh --frame-bytes 32768`, `result=PASS failures=0`).
+
 ### Added
 - **Real ESP-WROOM-32 (`ESP32-D0WD-V3`, `ESP-IDF v5.5.7` + FreeRTOS + lwIP + `ports/esp_idf/`) live Wi-Fi benchmark (`examples/esp32_sender/`, `docs/hardware_benchmarks.md` §9):**
   - Added NAT-safe `hml_port_esp_set_default_bind_port()` helper to `ports/esp_idf/` (`hml_port_esp_priv.h`, `hml_port_esp_real.c`, `hml_port_esp_stub.c`) and replaced `examples/esp32_sender/main/esp32_hml_sender.c` with an interactive UART CLI + UDP `55102` benchmark firmware (`WIFI_STORAGE_RAM`, `WIFI_PS_NONE`, `0` compiler warnings under `-Werror`, `0` edits to `src/`/`include/`).

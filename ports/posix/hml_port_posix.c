@@ -98,15 +98,19 @@ hml_status hml_sock_recv(hml_sock_t *s, void *buf, size_t cap, size_t *n, int ti
   if (!s || !buf || !n) return HML_ERR_ARG;
   *n = 0;
 
-  if (timeout_ms == 0) {
-    ssize_t r = recvfrom(s->fd, buf, cap, 0, NULL, NULL);
-    if (r < 0) {
-      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return HML_ERR_AGAIN;
-      return HML_ERR_IO;
-    }
-    *n = (size_t)r;
+  /* Fast path: drain queued datagrams with a single recvfrom() syscall
+   * before paying for clock_gettime() + poll(). */
+  ssize_t r0 = recvfrom(s->fd, buf, cap, 0, NULL, NULL);
+  if (r0 >= 0) {
+    *n = (size_t)r0;
     return HML_OK;
   }
+  if (timeout_ms == 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return HML_ERR_AGAIN;
+    return HML_ERR_IO;
+  }
+  if (errno == EINTR) return HML_ERR_AGAIN;
+  if (errno != EAGAIN && errno != EWOULDBLOCK) return HML_ERR_IO;
 
   uint64_t deadline = (timeout_ms > 0) ? (hml_clock_us() + (uint64_t)timeout_ms * 1000ull) : 0ull;
   for (;;) {

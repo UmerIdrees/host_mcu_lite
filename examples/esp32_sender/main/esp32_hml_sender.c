@@ -716,20 +716,8 @@ static void handle_uart_cmd(char *line) {
   fflush(stdout);
 }
 
-void app_main(void) {
-  esp_err_t ret = nvs_flash_init();
-  if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-    ESP_ERROR_CHECK(nvs_flash_erase());
-    ret = nvs_flash_init();
-  }
-  ESP_ERROR_CHECK(ret);
-
-  /* Install UART0 driver for clean non-blocking binary-safe CLI reads. */
-  ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0));
-
-  ESP_ERROR_CHECK(hml_udp_register() == HML_OK ? ESP_OK : ESP_FAIL);
-  ESP_ERROR_CHECK(hml_rocev2_register() == HML_OK ? ESP_OK : ESP_FAIL);
-
+static void hml_bench_task(void *arg) {
+  (void)arg;
   esp_chip_info_t ci;
   esp_chip_info(&ci);
   printf("\nESP32_HML_BOOT ver=%s rev=%u cores=%d cpu_mhz=240\n",
@@ -779,4 +767,26 @@ void app_main(void) {
 
     vTaskDelay(pdMS_TO_TICKS(5));
   }
+}
+
+void app_main(void) {
+  esp_err_t ret = nvs_flash_init();
+  if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ESP_ERROR_CHECK(nvs_flash_erase());
+    ret = nvs_flash_init();
+  }
+  ESP_ERROR_CHECK(ret);
+
+  /* Install UART0 driver for clean non-blocking binary-safe CLI reads. */
+  ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0));
+
+  ESP_ERROR_CHECK(hml_udp_register() == HML_OK ? ESP_OK : ESP_FAIL);
+  ESP_ERROR_CHECK(hml_rocev2_register() == HML_OK ? ESP_OK : ESP_FAIL);
+
+  /* Pin HML framing/CRC/TX task to Core 1 so it does not contend with
+   * esp_wifi's MAC task on Core 0 (dual-core ESP32 / ESP32-S3). */
+  BaseType_t ok = xTaskCreatePinnedToCore(
+      hml_bench_task, "hml_bench", 8192, NULL, 5, NULL,
+      (portNUM_PROCESSORS > 1) ? 1 : tskNO_AFFINITY);
+  ESP_ERROR_CHECK(ok == pdPASS ? ESP_OK : ESP_FAIL);
 }

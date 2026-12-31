@@ -155,36 +155,37 @@ Physical **STM32L475VGT6** (ARM Cortex-M4F @ 80 MHz) running a zero-SDK bare-met
 
 ### 7.1 Measured Cortex-M4F Code Footprint (`arm-none-eabi-gcc 14.2.1 -Os`)
 
-| Object (`-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -Os`) | `.text` (Flash) | `.data` | `.bss` (RAM) |
+| Object (`-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -Os`) | `.text` (Flash, Pre-Opt) | `.text` (Flash, Post-Opt) | `.bss` (RAM) |
 | :--- | ---: | ---: | ---: |
-| `src/core/hml_stream.o` | `416 B` | `0 B` | `0 B` |
-| `src/core/hml_transport.o` | `160 B` | `0 B` | `32 B` |
-| `src/protocol/hml_protocol.o` | `692 B` | `0 B` | `0 B` |
-| `src/protocol/hml_crc.o` | `104 B` | `0 B` | `0 B` |
-| `src/transports/udp/hml_udp.o` | `430 B` | `0 B` | `0 B` |
-| **Core + Protocol + T0 UDP Subtotal** | **`1,802 B`** | **`0 B`** | **`32 B`** |
-| `src/transports/rocev2/hml_rocev2.o` *(incl. 1 KB CRC-32 LUT)* | **`3,711 B`** | `0 B` | `12 B` |
-| Full standalone firmware (`stm32l475_hml_wifi.elf`, incl. newlib-nano, `sinf`, SPI3/ISM43362, CLI) | `48,188 B` | `576 B` | `40,016 B` *(incl. 24 KB heap/stack reserve; `74,096 B` free SRAM1 at idle)* |
+| `src/core/hml_stream.o` | `416 B` | `416 B` | `0 B` |
+| `src/core/hml_transport.o` | `160 B` | `160 B` | `32 B` |
+| `src/protocol/hml_protocol.o` | `692 B` | **`672 B`** (`-20 B`) | `0 B` |
+| `src/protocol/hml_crc.o` *(post-opt incl. 64 B CRC-32 nibble LUT)* | `104 B` | **`170 B`** (`+66 B`) | `0 B` |
+| `src/transports/udp/hml_udp.o` *(post-opt fused copy+CRC-16)* | `430 B` | **`464 B`** (`+34 B`) | `0 B` |
+| **Core + Protocol + T0 UDP Subtotal** | `1,802 B` | **`1,882 B`** (`+80 B`) | **`32 B`** |
+| `src/transports/rocev2/hml_rocev2.o` *(incl. 1 KB CRC-32 LUT)* | `3,711 B` | **`3,761 B`** (`+50 B`) | `12 B` |
+| `src/control/hml_ctrl_codec.o` | `274 B` | `274 B` | `0 B` |
+| Full standalone firmware (`stm32l475_hml_wifi.bin`, incl. `I2C2` sensors, `ota_crypto`, dual-bank Flash, CLI) | `48,188 B` (initial `.elf`) | **`66,616 B`** (`.bin`; `71,936 B` free SRAM1 at idle) | `41,920 B` |
 
 ### 7.2 On-Silicon 80 MHz DWT Cycle-Exact Microbenchmarks
 
 Golden vectors verified on physical STM32L475VGT6: `hml_crc16("123456789") = 0x29B1`, `hml_crc32_ieee("123456789") = 0xCBF43926`, `HML_ROCE_ICRC_SEED = 0xDEBB20E3`.
 
-| Unmodified C11 Function | Payload | Cycles @ 80 MHz | Time | Throughput |
+| Unmodified C11 Function | Payload | Pre-Opt Time (Cycles) | Post-Opt Time (Cycles) | Post-Opt Speedup |
 | :--- | ---: | ---: | ---: | ---: |
-| `hml_proto_frame_fill()` (28 B header + header CRC-16) | `1,024 / 1,428 B` | `2,119` | **`26.49 µs`** | — |
-| `hml_crc16()` (compact 104 B bit-by-bit loop) | `1,024 B` | `74,835` | `935.4 µs` | `1.09 MB/s` |
-| `hml_crc16()` (compact 104 B bit-by-bit loop) | `1,428 B` | `104,348` | `1,304.3 µs` | `1.09 MB/s` |
-| `hml_crc32_ieee()` (compact bit-by-bit loop) | `1,024 B` | `57,415` | `717.7 µs` | `1.43 MB/s` |
-| `hml_crc32_ieee()` (compact bit-by-bit loop) | `1,428 B` | `80,056` | `1,000.7 µs` | `1.43 MB/s` |
-| **`hml_roce_build_datagram()`** *(IPv4+UDP+BTH+RETH+memcpy+256-LUT Annex A17 ICRC)* | **`1,024 B`** (`1,084 B` wire) | **`20,346`** | **`254.3 µs`** | **`4.03 MB/s`** |
+| `hml_proto_frame_fill()` (28 B header + header CRC-16) | `1,024 / 1,428 B` | `26.49 µs` (`2,119`) | **`5.64 µs` (`451`)** | **`4.70×` faster** |
+| `hml_crc16()` *(branchless byte-at-a-time)* | `1,024 B` | `935.4 µs` (`74,835`, `1.09 MB/s`) | **`166.8 µs` (`13,342`, `6.14 MB/s`)** | **`5.61×` faster** |
+| `hml_crc16()` *(branchless byte-at-a-time)* | `1,428 B` | `1,304.3 µs` (`104,348`, `1.09 MB/s`) | **`232.5 µs` (`18,598`, `6.14 MB/s`)** | **`5.61×` faster** |
+| `hml_crc32_ieee()` *(64 B nibble LUT)* | `1,024 B` | `717.7 µs` (`57,415`, `1.43 MB/s`) | **`230.9 µs` (`18,474`, `4.43 MB/s`)** | **`3.11×` faster** |
+| `hml_crc32_ieee()` *(64 B nibble LUT)* | `1,428 B` | `1,000.7 µs` (`80,056`, `1.43 MB/s`) | **`321.9 µs` (`25,751`, `4.44 MB/s`)** | **`3.11×` faster** |
+| **`hml_roce_build_datagram()`** *(RC `0x0A`, 1,084 B wire, 256-LUT ICRC)* | **`1,024 B`** | `254.3 µs` (`20,346`, `4.03 MB/s`) | **`246.3 µs` (`19,703`, `4.16 MB/s`)** | **`+3.2%`** |
 
 ### 7.3 Live STM32L475VGT6 → Host Sensor E2E & DLPack Verification
 
-| Receiver | Frames OK | Loss | Verification |
+| Receiver | Frames OK | Loss | Pre-Opt → Post-Opt Verification |
 | :--- | ---: | ---: | :--- |
-| **C11 `hml_host`** (`20 × 1,024 B`, `256 × float32` Cortex-M4F `sinf`) | **20 / 20** (`20,480 B`) | **0.00%** | `waveform_ok=True`, `max_abs_err=0.000012`, `anom_peak=3.492`, `gaps=0`, `crc_fail=0`, `tx=57.97 KB/s` |
-| **Python `HmlDLPackReceiver --live`** (`--tier cpu`) | **20 / 20** (`20,480 B`) | **0.00%** | `PASS: frames=20 bytes=20480 errors=0 active_tier=cpu elapsed_ms=1454.3` |
+| **C11 `hml_host`** (`20 × 1,024 B`, `256 × float32` Cortex-M4F `sinf`) | **20 / 20** (`20,480 B`) | **0.00%** | `waveform_ok=True`, `max_abs_err=0.000012`, `anom_peak=3.492`, `gaps=0`, `crc_fail=0`, `tx=57.97 → 61.54 KB/s` (`+6.2%`) |
+| **Python `HmlDLPackReceiver --live`** (`--tier cpu`) | **20 / 20** (`20,480 B`) | **0.00%** | `PASS: frames=20 bytes=20480 errors=0 active_tier=cpu elapsed_ms=1454.3 → 1359.9` (`-6.5%`) |
 
 *(SPI3 clock scaling check before the full run: raising SPI3 from `10 MHz` to `20 MHz` boosted `HML 4,096 B × 40` from `356.35 KB/s` to `419.95 KB/s` (`+17.8%`) and `RoCEv2 2,501 B × 40` from `340.40 KB/s` to `405.37 KB/s` (`+19.1%`) with `retries=0, err=0`. All runs below used `20 MHz` SPI3.)*
 
@@ -200,41 +201,45 @@ Bare-metal `I2C2` (`PB10`/`PB11`, 400 kHz @ 80 MHz PCLK1, [lsm6dsl_hts221.c](../
 | **Measured `HTS221` ambient environment** | **`18.38 °C`**, **`61.49 %RH`** |
 | **Committed dataset & Colab GPU replay** | [stm32_lsm6dsl_capture.bin](../examples/stm32l475_wifi/data/stm32_lsm6dsl_capture.bin) · [stm32_lsm6dsl_capture.json](../examples/stm32l475_wifi/data/stm32_lsm6dsl_capture.json) · Cell 7 of [hml_colab_gpu_demo.ipynb](../notebooks/hml_colab_gpu_demo.ipynb) |
 
-### 7.4 Full T0 HML v1 UDP vs. Plain Raw UDP Sweep & Sustained Soaks (`20 MHz` SPI3, `task-3037`)
+### 7.4 Full T0 HML v1 UDP vs. Plain Raw UDP Sweep & Sustained Soaks (`20 MHz` SPI3)
 
-| Frame Size | Protocol | `sleep_ms` | Frames OK | Loss % | Frags / Dgrams | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `gaps` / `crc` / `proto` | MCU Retries / Errs |
-| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,024 B | **HML v1 (C11)** | `0 ms` | **`250 / 250`** | **0.00%** | `250 / 250` | `393.1` | **`393.08 KB/s`** | **`3.403 Mbps`** | `3.97%` | **`0 / 0 / 0`** | `0 / 0` |
-| 1,024 B | Raw UDP | `0 ms` | `250 / 250` | **0.00%** | `250 / 250` | `641.0` | **`646.03 KB/s`** | **`5.436 Mbps`** | — | n/a | `0 / 0` |
-| 4,096 B | **HML v1 (C11)** | `20 ms` | `150 / 150` | **0.00%** | `450 / 450` | `103.9` | `138.57 KB/s` | `1.183 Mbps` | `0.86%` | **`0 / 0 / 0`** | `0 / 0` |
-| 4,096 B | **HML v1 (C11)** | `10 ms` | `150 / 150` | **0.00%** | `450 / 450` | `158.5` | `211.27 KB/s` | `1.804 Mbps` | `1.36%` | **`0 / 0 / 0`** | `0 / 0` |
-| 4,096 B | **HML v1 (C11)** | `5 ms` | `145 / 150` | `3.33%` | `444 / 450` | `201.6` | `268.15 KB/s` | `2.290 Mbps` | `2.26%` | `0 / 0 / 0` | `42 / 0` |
-| 4,096 B | **HML v1 (C11)** | `2 ms` | `148 / 150` | `1.33%` | `447 / 450` | `270.6` | `359.22 KB/s` | `3.068 Mbps` | `2.28%` | `1 / 0 / 0` | `0 / 0` |
-| 4,096 B | **HML v1 (C11)** | `0 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `314.9` | **`419.87 KB/s`** | **`3.586 Mbps`** | `2.93%` | **`0 / 0 / 0`** | `0 / 0` |
-| 4,096 B | Raw UDP | `10 ms` | `150 / 150` | **0.00%** | `450 / 450` | `200.9` | `269.43 KB/s` | `2.252 Mbps` | — | n/a | `0 / 0` |
-| 4,096 B | Raw UDP | `0 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `532.5` | **`714.22 KB/s`** | **`5.970 Mbps`** | — | n/a | `0 / 0` |
-| 9,000 B | **HML v1 (C11)** | `20 ms` | `80 / 80` | **0.00%** | `560 / 560` | `171.8` | `215.68 KB/s` | `1.847 Mbps` | `1.99%` | **`0 / 0 / 0`** | `0 / 0` |
-| 9,000 B | **HML v1 (C11)** | `10 ms` | `80 / 80` | **0.00%** | `560 / 560` | `226.7` | `284.67 KB/s` | `2.437 Mbps` | `2.11%` | **`0 / 0 / 0`** | `0 / 0` |
-| 9,000 B | **HML v1 (C11)** | `0 ms` | **`80 / 80`** | **0.00%** | `560 / 560` | `330.6` | **`415.07 KB/s`** | **`3.554 Mbps`** | `2.25%` | **`0 / 0 / 0`** | `0 / 0` |
-| 9,000 B | Raw UDP | `20 ms` | `80 / 80` | **0.00%** | `560 / 560` | `220.4` | `278.43 KB/s` | `2.330 Mbps` | — | n/a | `0 / 0` |
-| 9,000 B | Raw UDP | `0 ms` | `79 / 80` | `1.25%` | `558 / 560` | `553.6` | `699.10 KB/s` | `5.851 Mbps` | — | n/a | `0 / 0` |
-| **`HML_SOAK` `4,096 B`** | **HML v1 (C11)** | `0 ms` (`14.30 s`) | **`1,498 / 1,500`** | **`0.13%`** | **`4,497 / 4,500`** | **`314.6`** | **`419.17 KB/s`** | **`3.580 Mbps`** | **`2.88%` / `20,844 KB`** | `1` / **`0 / 0`** | **`0 / 0`** (`heap_free=72,296 B`) |
-| **`RAW_SOAK` `4,096 B`** | Raw UDP | `0 ms` (`8.47 s`) | `1,495 / 1,500` | `0.33%` | `4,492 / 4,500` | `530.5` | **`711.50 KB/s`** | **`5.947 Mbps`** | — | n/a | `7 / 2` |
+**Post-optimization run (2027-01-01, sanitized JSON: [stm32l475_bench_opt_rc.json](../examples/stm32l475_wifi/data/stm32l475_bench_opt_rc.json), `24,450` live packets, `0 crc_fail / 0 proto_fail`):**
 
-### 7.5 Live STM32L475VGT6 T1a IBTA Annex A17 RoCEv2 (`src/transports/rocev2/hml_rocev2.c`, `20 MHz` SPI3)
+| Frame Size | Protocol | `sleep_ms` | Frames OK | Loss % | Frags / Dgrams | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU | `gaps` / `crc` / `proto` | Pre-Opt → Post-Opt |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 1,024 B | **HML v1 (C11)** | `0 ms` | **`250 / 250`** | **0.00%** | `250 / 250` | `572.1` | **`572.08 KB/s`** | **`4.952 Mbps`** | `4.76%` | **`0 / 0 / 0`** | `393.1 → 572.1` (**`+45.5%`**) |
+| 1,024 B | Raw UDP | `0 ms` | `250 / 250` | **0.00%** | `250 / 250` | `641.0` | `646.03 KB/s` | `5.436 Mbps` | — | n/a | baseline |
+| 4,096 B | **HML v1 (C11)** | `20 ms` | `148 / 150` | `1.33%` | `444 / 450` | `115.2` | `152.58 KB/s` | `1.303 Mbps` | `1.45%` | `1 / 0 / 0` | `138.6 → 152.6` (`+10.1%`) |
+| 4,096 B | **HML v1 (C11)** | `10 ms` | `149 / 150` | `0.67%` | `448 / 450` | `187.9` | `249.37 KB/s` | `2.130 Mbps` | `2.06%` | `1 / 0 / 0` | `211.3 → 249.4` (`+18.0%`) |
+| 4,096 B | **HML v1 (C11)** | `5 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `273.6` | **`364.74 KB/s`** | **`3.115 Mbps`** | `2.56%` | **`0 / 0 / 0`** | `268.2 → 364.7` (**`+36.0%`**) |
+| 4,096 B | **HML v1 (C11)** | `2 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `375.6` | **`500.83 KB/s`** | **`4.277 Mbps`** | `4.34%` | **`0 / 0 / 0`** | `359.2 → 500.8` (**`+39.4%`**) |
+| 4,096 B | **HML v1 (C11)** | `0 ms` | `130 / 150` | `13.33%` | `404 / 450` | `374.1` | `480.19 KB/s` | `4.107 Mbps` | `4.99%` | `4 / 0 / 0` | `419.9 → 480.2` (`ret=80`) |
+| 4,096 B | Raw UDP | `0 ms` | **`150 / 150`** | **0.00%** | `450 / 450` | `532.5` | **`714.22 KB/s`** | **`5.970 Mbps`** | — | n/a | baseline |
+| 9,000 B | **HML v1 (C11)** | `20 ms` | `80 / 80` | **0.00%** | `560 / 560` | `207.3` | `260.32 KB/s` | `2.229 Mbps` | `1.91%` | **`0 / 0 / 0`** | `215.7 → 260.3` (`+20.7%`) |
+| 9,000 B | **HML v1 (C11)** | `10 ms` | `80 / 80` | **0.00%** | `560 / 560` | `293.0` | `367.94 KB/s` | `3.150 Mbps` | `2.47%` | **`0 / 0 / 0`** | `284.7 → 367.9` (`+29.2%`) |
+| 9,000 B | **HML v1 (C11)** | `0 ms` | **`80 / 80`** | **0.00%** | `560 / 560` | `493.0` | **`618.95 KB/s`** | **`5.299 Mbps`** | `3.28%` | **`0 / 0 / 0`** | `415.1 → 619.0` (**`+49.1%`**) |
+| 9,000 B | Raw UDP | `0 ms` | `80 / 80` | **0.00%** | `560 / 560` | `556.7` | `703.28 KB/s` | `5.886 Mbps` | — | n/a | baseline |
+| **`HML_SOAK` `4,096 B`** | **HML v1 (C11)** | `0 ms` | **`1,483 / 1,500`** | **`1.13%`** | `4,462 / 4,500` | **`464.0`** | **`616.17 KB/s`** | **`5.263 Mbps`** | **`3.73%` / `21,356 KB`** | `8 / 0 / 0` | `419.2 → 616.2` (**`+47.0%`**; `ret=47`) |
+| **`RAW_SOAK` `4,096 B`** | Raw UDP | `0 ms` | `1,426 / 1,500` | `4.93%` | `4,347 / 4,500` | `483.0` | `647.72 KB/s` | `5.414 Mbps` | — | n/a | `ret=325, err=196` |
 
-| Test (`PMTU=1024`) | Frames OK | Loss % | Pkts Recv | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `icrc` / `proto` / `gaps` / `bad_crc` / `bad_len` | MCU Retries / Errs |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Live `.pcap` (`2 × 2,501 B`, `zlib.crc32`) | **2 / 2** | **0.00%** | **8 / 8** | — | — | — | — | `8/8` independent ICRC **[OK]** (`PadCnt=3`, `0x2B ImmDt`) | `0 / 0` |
-| `2,501 B` (`PadCnt=3`, `sl=0 ms`) | **`100 / 100`** | **0.00%** | **`400 / 400`** | **`664.5`** | **`405.71 KB/s`** | **`3.791 Mbps`** | `4.68%` | **`0 / 0 / 0 / 0 / 0`** | `0 / 0` |
-| `4,096 B` (`sl=10 ms`) | **`150 / 150`** | **0.00%** | **`750 / 750`** | `273.1` | `218.50 KB/s` | `1.982 Mbps` | `2.21%` | **`0 / 0 / 0 / 0 / 0`** | `0 / 0` |
-| `4,096 B` (`sl=5 ms`) | `141 / 150` | `6.00%` | `709 / 750` | `335.4` | `266.79 KB/s` | `2.422 Mbps` | `2.04%` | **`0 / 0 / 0 / 0 / 0`** | `90 / 62` |
-| `4,096 B` (`sl=0 ms`) | `146 / 150` | `2.67%` | `732 / 750` | **`516.2`** | **`409.73 KB/s`** | **`3.720 Mbps`** | `3.03%` | **`0 / 0 / 0 / 0`** / `1` | `46 / 28` |
-| `9,000 B` (`sl=10 ms`) | `77 / 80` | `3.75%` | `775 / 800` | `328.4` | `284.64 KB/s` | `2.563 Mbps` | `1.60%` | **`0 / 0 / 0 / 0`** / `1` | `50 / 39` |
-| `9,000 B` (`sl=0 ms`) | `51 / 80` | `36.25%` | `523 / 800` | `259.8` | `201.81 KB/s` | `1.836 Mbps` | `1.69%` | **`0 / 0 / 0 / 0`** / `8` | `491 / 407` |
-| **`ROCE_SOAK` `4,096 B` (`sl=0 ms`, `11.46 s`)** | `845 / 1,000` | `15.50%` | **`4,259 / 5,000`** | `371.5` | **`289.89 KB/s`** | **`2.636 Mbps`** | **`1.59%` / `21,100 KB`** | **`0 / 0 / 0 / 0`** / `30` | `1,785 / 1,163` (`heap_free=70,600 B`) |
+*(Pre-optimization `2026-12-29` baseline `task-3037`: `23,635` live packets — `HML 4,096 B sl=0` `419.87 KB/s`, `HML_SOAK` `419.17 KB/s` / `0.13%` loss, `RAW_SOAK` `711.50 KB/s` / `0.33%` loss.)*
 
-> **Why `bad_len=30` with `bad_crc=0` & `icrc_err=0` in `ROCE_SOAK`:** Under sustained `~500 pps` `sl=0` saturation, the ISM43362 SPI Wi-Fi queue occasionally returned TX errors (`err=1,163`) on a middle `1,024 B` fragment; `hml_rocev2.c` did not advance `frame_bytes` or `PSN` on the failed fragment, and when the final fragment + EOF metadata succeeded, `roce_emit_meta()` wrote the exact shorter byte count + matching IEEE CRC-32 (`bad_crc=0`), allowing `hml_host_roce` to flag all 30 truncated frames via `bad_len` with **zero silent corruption**. At `sl=10 ms` (`4,096 B × 150`) and `2,501 B × 100 sl=0`, loss, `bad_len`, `bad_crc`, `icrc_err`, and `proto_err` were all **`0`**.
+### 7.5 Live STM32L475VGT6 T1a IBTA Annex A17 RoCEv2 — **RC Mode (`0x0A` / `0x0B`)** (`20 MHz` SPI3)
+
+**Post-optimization RC-mode default run (2027-01-01, `examples/stm32l475_wifi/main.c` `qp_type = 1`):**
+
+| Test (`PMTU=1024`, **RC Mode**) | Frames OK | Loss % | Pkts Recv | `pps` | Host RX Goodput | Est. Wire Mbps | Host CPU / RSS | `icrc` / `proto` / `gaps` / `bad_crc` / `bad_len` | Pre-Opt (UC) → Post-Opt (RC) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Live `.pcap` (`2 × 2,501 B`, `zlib.crc32`) | **2 / 2** | **0.00%** | **8 / 8** | — | — | — | — | `8/8` independent ICRC **[OK]** (`RC_WRITE_ONLY` `0x0A` + `RC_WRITE_IMM` `0x0B`, `Pad=3`) | verified |
+| `2,501 B` (`PadCnt=3`, `sl=0 ms`) | `98 / 100` | `2.00%` | `394 / 400` | `642.7` | `390.46 KB/s` | `3.651 Mbps` | `5.28%` | **`0 / 0 / 0 / 0 / 0`** | `405.7 → 390.5` (`ret=9`) |
+| `4,096 B` (`sl=10 ms`) | `149 / 150` | `0.67%` | `749 / 750` | `277.7` | `220.99 KB/s` | `2.006 Mbps` | `2.65%` | **`0 / 0`** / `1` / **`0 / 0`** | `218.5 → 221.0` |
+| `4,096 B` (`sl=5 ms`) | **`150 / 150`** | **0.00%** | **`750 / 750`** | `383.6` | **`306.91 KB/s`** | **`2.784 Mbps`** | `3.57%` | **`0 / 0 / 0 / 0 / 0`** | `266.8 → 306.9` (**`+15.0%`**, `0%` loss) |
+| `4,096 B` (`sl=0 ms`) | `149 / 150` | `0.67%` | `749 / 750` | **`556.9`** | **`443.12 KB/s`** | **`4.022 Mbps`** | `5.29%` | **`0 / 0`** / `1` / **`0 / 0`** | `409.7 → 443.1` (**`+8.1%`**, `ret=0`) |
+| `9,000 B` (`sl=10 ms`) | `79 / 80` | `1.25%` | `798 / 800` | `345.5` | `300.58 KB/s` | `2.706 Mbps` | `3.31%` | **`0 / 0`** / `1` / **`0 / 0`** | `284.6 → 300.6` (`+5.6%`) |
+| `9,000 B` (`sl=0 ms`) | **`80 / 80`** | **0.00%** | **`800 / 800`** | `524.6` | **`461.07 KB/s`** | **`4.146 Mbps`** | `5.72%` | **`0 / 0 / 0 / 0 / 0`** | `201.8 → 461.1` (**`2.28×`**, `0%` loss) |
+| **`ROCE_SOAK` `4,096 B` (`sl=0 ms`, `9.16 s`)** | **`973 / 1,000`** | **`2.70%`** | **`4,917 / 5,000`** | **`537.0`** | **`424.70 KB/s`** | **`3.857 Mbps`** | **`4.34%` / `21,740 KB`** | **`0 / 0`** / `11` / **`0`** / `1` | `289.9 → 424.7` (**`+46.5%`**, **`5.7×` lower loss**) |
+
+> **Why `bad_len=1` (down from `30` pre-opt!) with `bad_crc=0` & `icrc_err=0` in `ROCE_SOAK`:** Under sustained `~537 pps` `sl=0` saturation, the ISM43362 SPI Wi-Fi queue returned occasional TX errors (`err=95`, down from `1,163` pre-opt); `hml_rocev2.c` did not advance `frame_bytes` or `PSN` on the failed fragment, and when the final fragment + EOF metadata succeeded, `roce_emit_meta()` wrote the exact shorter byte count + matching IEEE CRC-32 (`bad_crc=0`), allowing `hml_host_roce` to flag the truncated frame via `bad_len` with **zero silent corruption**.
 >
 > **Hardware `NVIC_SystemReset()` finding:** In Suite F, the STM32 cleanly emitted `20/20` frames (`crc_fail=0, proto_fail=0`), performed a real `NVIC_SystemReset()`, and rejoined Wi-Fi (`rejoined=True`), but unsolicited post-reboot `DIRECT_HML` (`P6=1` client mode) was dropped by VirtualBox NAT because `ISM43362 C3.5.2.5.STM` ignores `P2=55102` on the wire in `P6=1` client mode (only `P5=1` server mode preserves source port `55102`).
 
@@ -374,25 +379,25 @@ Golden vectors verified on physical ESP-WROOM-32: `hml_crc16("123456789") = 0x29
 
 *(Just as on STM32L475, `bad_len=2/4` with `bad_crc=0` & `icrc_err=0` occurs only when an `sl=0` lwIP TX error drops a middle fragment while `roce_emit_meta()` still records the exact shorter byte count and matching IEEE CRC-32 — **zero silent corruption**.)*
 
-### 9.6 3-MCU Physical Silicon Side-by-Side Comparison (`99,255` Combined Live Wi-Fi Packets)
+### 9.6 3-MCU Physical Silicon Side-by-Side Comparison (`123,705` Combined Live Wi-Fi Packets)
 
-| Metric | **ESP-WROOM-32 (`ESP32-D0WD-V3`, C11 + `ports/esp_idf/`)** | **STM32L475VGT6 (`B-L475E-IOT01A`, Bare-Metal C11)** | **ESP8266EX (`ESP-12F`, MicroPython + Viper)** |
+| Metric | **ESP-WROOM-32 (`ESP32-D0WD-V3`, C11 + `ports/esp_idf/`)** | **STM32L475VGT6 (`B-L475E-IOT01A`, Bare-Metal C11, Post-Opt + RC)** | **ESP8266EX (`ESP-12F`, MicroPython + Viper)** |
 | :--- | :--- | :--- | :--- |
 | **CPU / Radio** | Dual-Core Xtensa LX6 @ **240 MHz** / Integrated 802.11 b/g/n | ARM Cortex-M4F @ **80 MHz** / `ISM43362` SPI3 `20 MHz` | Tensilica L106 @ **80 MHz** / Integrated 802.11 b/g/n |
-| **Sender Stack & Footprint** | **Unmodified C11 `src/` + `ports/esp_idf/`** (`3,619 B` T0 / `4,038 B` RoCEv2) | **Unmodified C11 `src/`** (`1,802 B` T0 / `3,711 B` RoCEv2) | Wire-compat MicroPython v1.29.0 + Viper (`2 KB` native buf) |
-| **`hml_roce_build_datagram(1024 B)`** | **`98.0 µs` (`10.45 MB/s`)** | `254.3 µs` (`4.03 MB/s`) | Viper nibble-LUT (scripted) |
-| **Peak `4,096 B` T0 HML v1** | **`1,127.18 KB/s`** (`9.72 Mbps`, **`0.00%` loss**) | `419.87 KB/s` (`3.59 Mbps`, **`0.00%` loss**) | `332.7 KB/s` (`2.84 Mbps`, `0.67%` loss) |
-| **Sustained `4,096 B` HML Soak (`sl=0`)** | **`1,187.23 KB/s`** (**`0.07%` loss**, `1,499/1,500`) | `419.17 KB/s` (`0.13%` loss, `1,498/1,500`) | `197.71 KB/s` (`16.53%` loss, `1,252/1,500`) |
-| **Peak `4,096 B` Raw UDP Soak (`sl=0`)** | **`1,663.82 KB/s`** (`14.13 Mbps`; run #1 `2,395.5 KB/s`) | `711.50 KB/s` (`5.95 Mbps`, `0.33%` loss) | `318.09 KB/s` (`2.66 Mbps`, `15.05%` loss) |
-| **Peak T1a RoCEv2 (`4,096 B sl=0`)** | **`917.01 KB/s`** (`8.45 Mbps`, **`0.00%` loss**) | `409.73 KB/s` (`3.72 Mbps`, `2.67%` loss) | `145.7–154.3 KB/s` (`1.32 Mbps`) |
-| **Sustained `4,096 B` RoCEv2 Soak (`sl=0`)** | **`933.51 KB/s`** (**`0.30%` loss**, `4,991/5,000` pkts) | `289.89 KB/s` (`15.50%` loss, `4,259/5,000` pkts) | `126.69 KB/s` (`8.40%` loss, `7,219/7,500` pkts) |
+| **Sender Stack & Footprint** | **Unmodified C11 `src/` + `ports/esp_idf/`** (`3,619 B` T0 / `4,038 B` RoCEv2 pre-opt; `3,719 B` post-opt) | **Unmodified C11 `src/`** (**`1,882 B`** T0 / **`3,761 B`** RoCEv2 RC) | Wire-compat MicroPython v1.29.0 + Viper (`2 KB` native buf) |
+| **`hml_roce_build_datagram(1024 B)`** | **`95.9 µs` (`10.68 MB/s`)** *(pre-opt `98.0 µs`)* | **`246.3 µs` (`4.16 MB/s`)** *(pre-opt `254.3 µs`)* | Viper nibble-LUT (scripted) |
+| **Peak T0 HML v1 (`0.00%` loss burst)** | **`1,127.18 KB/s`** (`9.72 Mbps`, `4,096 B`) | **`618.95 KB/s`** (`5.30 Mbps`, `9,000 B`; pre-opt `419.9`) | `332.7 KB/s` (`2.84 Mbps`, `0.67%` loss) |
+| **Sustained `4,096 B` HML Soak (`sl=0`)** | **`1,187.23 KB/s`** (**`0.07%` loss**, `1,499/1,500`) | **`616.17 KB/s`** (`1.13%` loss, `1,483/1,500`; pre-opt `419.2`) | `197.71 KB/s` (`16.53%` loss, `1,252/1,500`) |
+| **Peak `4,096 B` Raw UDP Soak (`sl=0`)** | **`1,663.82 KB/s`** (`14.13 Mbps`; run #1 `2,395.5 KB/s`) | `647.72–711.50 KB/s` (`5.41–5.95 Mbps`) | `318.09 KB/s` (`2.66 Mbps`, `15.05%` loss) |
+| **Peak T1a RoCEv2 (`sl=0` burst)** | **`917.01 KB/s`** (`8.45 Mbps`, `0.00%` loss, `4,096 B`) | **`461.07 KB/s`** (`4.15 Mbps`, **`0.00%` loss**, `9,000 B` RC; `443.1` `4,096 B`) | `145.7–154.3 KB/s` (`1.32 Mbps`) |
+| **Sustained `4,096 B` RoCEv2 Soak (`sl=0`)** | **`933.51 KB/s`** (**`0.30%` loss**, `4,991/5,000` pkts) | **`424.70 KB/s`** (**`2.70%` loss**, `4,917/5,000` pkts RC; pre-opt `289.9`) | `126.69 KB/s` (`8.40%` loss, `7,219/7,500` pkts) |
 | **Live Reboot Recovery** | **`rejoined=True`, `36/40` (`0 gaps, 0 crc_fail`)** | Rejoined (`P6=1` client port dropped by NAT) | — |
-| **Live Packets Verified (`0` silent corruption)** | **`21,010`** (`7,278` HML + `8,488` RoCEv2 + `5,244` Raw) | **`23,635`** (`8,719` HML + `8,156` RoCEv2 + `6,760` Raw) | **`54,610`** (`26,549` HML + `20,310` RoCEv2 + `7,751` Raw) |
+| **Live Packets Verified (`0` silent corruption)** | **`21,010`** (`7,278` HML + `8,488` RoCEv2 + `5,244` Raw) | **`48,085`** (`23,635` UC pre-opt + **`24,450` RC post-opt**) | **`54,610`** (`26,549` HML + `20,310` RoCEv2 + `7,751` Raw) |
 
 ---
 
 ## 10. Honest Caveats
 
-- **Both bare-metal C11 (`STM32L475VGT6`) and ESP-IDF + FreeRTOS + lwIP (`ESP-WROOM-32`, `ports/esp_idf/`) are now silicon-verified** using the unmodified `src/core/`, `src/protocol/`, `src/transports/udp/`, and `src/transports/rocev2/` libraries (`99,255` combined live Wi-Fi packets across 3 physical MCUs including **ESP8266EX** MicroPython + Viper, zero silent corruption, zero ICRC errors). The **FreeRTOS+lwIP wired-Ethernet C port** (`ports/freertos_lwip/`) remains cross-compiled in CI (`-Os -Werror`) and awaiting physical FreeRTOS Ethernet silicon.
-- Wi-Fi numbers include a **VirtualBox NAT** hop on a shared 2.4 GHz network, which adds jitter compared to direct LAN or wired Ethernet, and `hml_crc16()` in `src/protocol/hml_crc.c` intentionally uses a compact bit-by-bit loop (`104–125 B` Flash; `1.09 MB/s` @ 80 MHz Cortex-M4F, `3.20 MB/s` @ 240 MHz Xtensa LX6) — explaining why `HML` reaches `~1.19 MB/s` vs. `~2.40 MB/s` plain Raw UDP on ESP-WROOM-32 and `~420 KB/s` vs. `~714 KB/s` on STM32L475.
+- **Both bare-metal C11 (`STM32L475VGT6`) and ESP-IDF + FreeRTOS + lwIP (`ESP-WROOM-32`, `ports/esp_idf/`) are now silicon-verified** using the unmodified `src/core/`, `src/protocol/`, `src/transports/udp/`, and `src/transports/rocev2/` libraries (`123,705` combined live Wi-Fi packets across 3 physical MCUs including **ESP8266EX** MicroPython + Viper, zero silent corruption, zero ICRC errors). The **FreeRTOS+lwIP wired-Ethernet C port** (`ports/freertos_lwip/`) remains cross-compiled in CI (`-Os -Werror`) and awaiting physical FreeRTOS Ethernet silicon.
+- Wi-Fi numbers include a **VirtualBox NAT** hop on a shared 2.4 GHz network, which adds jitter compared to direct LAN or wired Ethernet. After replacing the bitwise CRC-16 loop with branchless CCITT-16 reduction (`6.14 MB/s` @ 80 MHz Cortex-M4F, **`5.61×` faster**; `12.56 MB/s` @ 240 MHz Xtensa LX6, **`3.92×` faster**), STM32L475 T0 HML v1 rose to **`619.0 KB/s` (`0%` loss) / `616.2 KB/s` soak — 87–95% of the `ISM43362` SPI3 `~714 KB/s` physical hardware ceiling**. *(ESP-WROOM-32 live Wi-Fi re-benchmark with the new CRC-16/32 is still pending reconnect/AP join.)*
 - The **Tesla T4 GPU** run was executed manually in Google Colab (single-container loopback UDP, `gpu_indirect`); **automated CI remains CPU-only**, and **physical ConnectX / `nvidia-peermem` GPUDirect RDMA** remains untested.

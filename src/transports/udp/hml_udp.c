@@ -47,6 +47,21 @@ static hml_status udp_open(hml_xport_t *x, const hml_dest_cfg *dest, uint16_t st
   return HML_OK;
 }
 
+/* Fused payload copy + branchless CCITT-16 (poly 0x1021, init 0xFFFF):
+ * reads the source payload only once instead of memcpy() + hml_crc16(). */
+static uint16_t udp_copy_and_crc16(uint8_t *dst, const uint8_t *src, size_t n) {
+  if (!src || n == 0u) return 0xFFFFu;
+  uint16_t crc = 0xFFFFu;
+  for (size_t i = 0u; i < n; i++) {
+    uint8_t b = src[i];
+    dst[i] = b;
+    uint16_t x = (uint16_t)((crc >> 8) ^ b);
+    x ^= (uint16_t)(x >> 4);
+    crc = (uint16_t)((uint16_t)(crc << 8) ^ (uint16_t)(x << 12) ^ (uint16_t)(x << 5) ^ x);
+  }
+  return crc;
+}
+
 static hml_status udp_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
                                 const uint8_t *payload, size_t payload_len) {
   if (!x || !hdr) return HML_ERR_ARG;
@@ -59,8 +74,8 @@ static hml_status udp_send_frag(hml_xport_t *x, const hml_frame_hdr *hdr,
   hml_frame_hdr h = *hdr;
   h.payload_len = (uint16_t)payload_len; /* trust the caller's length, not the header */
   hml_proto_frame_fill(&h, im->dgram);
-  if (payload_len > 0) memcpy(im->dgram + HML_OFF_PAYLOAD, payload, payload_len);
-  hml_put_be16(im->dgram + HML_OFF_PAYLOAD + payload_len, hml_crc16(payload, payload_len));
+  uint16_t pay_crc = udp_copy_and_crc16(im->dgram + HML_OFF_PAYLOAD, payload, payload_len);
+  hml_put_be16(im->dgram + HML_OFF_PAYLOAD + payload_len, pay_crc);
 
   size_t n = (size_t)HML_FRAME_HDR_SIZE + payload_len + (size_t)HML_TRAIL_CRC_SIZE;
   hml_status st = hml_sock_send(im->sock, im->dgram, n);

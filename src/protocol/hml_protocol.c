@@ -55,7 +55,7 @@ void hml_proto_frame_fill(const hml_frame_hdr *h, uint8_t *dst) {
   uint16_t plen = h->payload_len;
   if (plen > (uint16_t)HML_MAX_FRAG_PAYLOAD) plen = (uint16_t)HML_MAX_FRAG_PAYLOAD;
 
-  memset(dst, 0, (size_t)HML_FRAME_HDR_SIZE);
+  /* Every byte in [0, HML_FRAME_HDR_SIZE) is explicitly written below. */
   hml_put_be32(dst + HML_OFF_MAGIC, HML_MAGIC_FRAME);
   dst[HML_OFF_VERSION] = (uint8_t)HML_PROTO_VERSION;
   dst[HML_OFF_FLAGS] = h->flags;

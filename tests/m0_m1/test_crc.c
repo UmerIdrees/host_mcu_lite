@@ -15,6 +15,19 @@ static uint16_t ref_crc16_bitwise(const uint8_t *p, size_t n) {
   return crc;
 }
 
+/* Textbook bit-by-bit IEEE 802.3 CRC-32 (reflected, poly 0xEDB88320). */
+static uint32_t ref_crc32_bitwise(const uint8_t *p, size_t n) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < n; i++) {
+    crc ^= p[i];
+    for (int b = 0; b < 8; b++) {
+      if (crc & 1u) crc = (crc >> 1) ^ 0xEDB88320u;
+      else crc >>= 1;
+    }
+  }
+  return ~crc;
+}
+
 int main(void) {
   const char *v = "123456789";
   char a[9];
@@ -46,16 +59,18 @@ int main(void) {
   CHECK(hml_crc16(v, 8) != hml_crc16(v, 9));
   CHECK(hml_crc32_ieee(v, 8) != hml_crc32_ieee(v, 9));
 
-  /* differential check against textbook bitwise CCITT-16: all 1-byte values */
+  /* differential check against textbook bitwise CCITT-16 & IEEE CRC-32: all 1-byte values */
   for (uint32_t i = 0; i < 256u; i++) {
     uint8_t b = (uint8_t)i;
     CHECK_EQ_U32(hml_crc16(&b, 1), ref_crc16_bitwise(&b, 1));
+    CHECK_EQ_U32(hml_crc32_ieee(&b, 1), ref_crc32_bitwise(&b, 1));
   }
 
   /* differential check: 256 two-byte pairs (i, 255 - i) */
   for (uint32_t i = 0; i < 256u; i++) {
     uint8_t pair[2] = {(uint8_t)i, (uint8_t)(255u - i)};
     CHECK_EQ_U32(hml_crc16(pair, 2), ref_crc16_bitwise(pair, 2));
+    CHECK_EQ_U32(hml_crc32_ieee(pair, 2), ref_crc32_bitwise(pair, 2));
   }
 
   /* differential check: deterministic PRNG buffers across realistic sizes */
@@ -71,6 +86,7 @@ int main(void) {
       buf[i] = (uint8_t)(rng & 0xFFu);
     }
     CHECK_EQ_U32(hml_crc16(buf, len), ref_crc16_bitwise(buf, len));
+    CHECK_EQ_U32(hml_crc32_ieee(buf, len), ref_crc32_bitwise(buf, len));
   }
 
   /* ESP32 / STM32 benchmark pattern vectors (seed=1, 1024 B & 1428 B) */
@@ -79,6 +95,8 @@ int main(void) {
   }
   CHECK_EQ_U32(hml_crc16(buf, 1024u), 0xC4B6u);
   CHECK_EQ_U32(hml_crc16(buf, 1428u), 0x0EC5u);
+  CHECK_EQ_U32(hml_crc32_ieee(buf, 1024u), 0x0ADA6E52u);
+  CHECK_EQ_U32(hml_crc32_ieee(buf, 1428u), 0x9871460Au);
 
   TEST_DONE();
 }

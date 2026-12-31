@@ -498,7 +498,7 @@ def _run_roce_pcap(s: serial.Serial, ip: str, pcap_path: pathlib.Path) -> dict:
                   and wire_pay % 4 == 0 and wire_pay - pad == dmalen and calc == wire)
             if ok:
                 verified += 1
-            op_s = {0x2A: "UC_WRITE_ONLY", 0x2B: "UC_WRITE_IMM"}.get(op, hex(op))
+            op_s = {0x2A: "UC_WRITE_ONLY", 0x2B: "UC_WRITE_IMM", 0x0A: "RC_WRITE_ONLY", 0x0B: "RC_WRITE_IMM"}.get(op, hex(op))
             imm_s = f"0x{imm:08x}" if imm is not None else "    -     "
             src_ip = socket.inet_ntoa(pkt[12:16])
             lines.append(

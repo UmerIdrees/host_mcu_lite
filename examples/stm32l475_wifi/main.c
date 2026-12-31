@@ -384,6 +384,7 @@ static void run_crc_bench(void) {
   w.psn = 0x100u;
   w.va = 0x100000ull;
   w.rkey = 0xDEADBEEFu;
+  w.qp_type = 1u; /* RC mode by default */
   const int riters = 100;
   size_t pkt_len = 0u;
   uint32_t t0 = stm32_dwt_cycles();
@@ -594,6 +595,7 @@ static void run_roce_stream(uint32_t peer_ip, uint16_t peer_port, uint32_t frame
     uart_printf("ROCE_DONE err_open=%d\n", (int)st);
     return;
   }
+  (void)hml_roce_set_qp_type(&xp, 1u); /* RC mode (0x0A / 0x0B) by default */
   (void)hml_roce_set_pmtu(&xp, pmtu);
   (void)hml_roce_set_imm_mode(&xp, true, 0u);
   (void)hml_roce_set_meta_mode(&xp, true);

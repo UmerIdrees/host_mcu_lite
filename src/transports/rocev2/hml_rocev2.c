@@ -190,7 +190,8 @@ size_t hml_roce_build_datagram(uint8_t *out, size_t cap, const hml_roce_wire_cfg
   uint8_t *pay = out + (w->has_imm ? HML_ROCE_OFF_IMM_PAYLOAD : HML_ROCE_OFF_PAYLOAD);
   uint8_t *icrc = pay + len + pad_len;
 
-  memset(out, 0, total);
+  /* Zero only the headers [0 .. pay); payload bytes are copied below. */
+  memset(out, 0, (size_t)(pay - out));
 
   /* IPv4: IHL=5 (20 B), DSCP/ECN=0, DF=1 (0x4000), proto=17 (UDP). */
   ip[0] = 0x45u;
@@ -253,7 +254,8 @@ size_t hml_roce_build_datagram(uint8_t *out, size_t cap, const hml_roce_wire_cfg
   }
 
   if (len) memcpy(pay, payload, len);
-  /* Zero padding bytes [pay + len .. icrc) are already zeroed by memset(). */
+  /* Zero only the 0..3 B alignment padding bytes [pay + len .. icrc). */
+  if (pad_len) memset(pay + len, 0, pad_len);
 
   /* IBTA Annex A17 Invariant CRC, stored little-endian. */
   const uint32_t ic = hml_roce_icrc_ipv4(out, (size_t)(icrc - out));
